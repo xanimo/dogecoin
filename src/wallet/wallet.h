@@ -34,6 +34,13 @@
 
 #include <boost/thread.hpp>
 
+#if defined(USE_LIB)
+extern "C" {
+#include "dogecoin/libdogecoin.h"
+}
+#include "support/experimental.h"
+#endif
+
 extern CWallet* pwalletMain;
 
 /**
@@ -744,7 +751,9 @@ public:
     bool Unlock(const SecureString& strWalletPassphrase);
     bool ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase);
     bool EncryptWallet(const SecureString& strWalletPassphrase);
-
+#if defined(USE_LIB)
+    bool EncryptBip39Wallet(const SecureString& strWalletPassphrase, const MNEMONIC mnemonic);
+#endif
     void GetKeyBirthTimes(std::map<CTxDestination, int64_t> &mapKeyBirth) const;
 
     /**
@@ -965,6 +974,11 @@ public:
 
     /* Returns true if HD is enabled */
     bool IsHDEnabled();
+
+#if defined(USE_LIB)
+    /* Generates or imports a BIP39 seed and encrypts the wallet */
+    CPubKey GenerateBip39MasterKey(const MNEMONIC mnemonic, const PASS password);
+#endif
 
     /* Generates a new HD master key (will not be activated) */
     CPubKey GenerateNewHDMasterKey();
