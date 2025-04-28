@@ -19,6 +19,10 @@
 #include <QPoint>
 #include <QSystemTrayIcon>
 
+#ifdef USE_LIB
+#include "support/experimental.h"
+#endif
+
 class ClientModel;
 class NetworkStyle;
 class Notificator;
@@ -101,6 +105,10 @@ private:
     QAction *usedSendingAddressesAction;
     QAction *usedReceivingAddressesAction;
     QAction *importPrivateKeyAction;
+#ifdef USE_LIB
+EXPERIMENTAL_FEATURE
+    QAction *importBip39Action;
+#endif
     QAction *signMessageAction;
     QAction *verifyMessageAction;
     QAction *paperWalletAction;
