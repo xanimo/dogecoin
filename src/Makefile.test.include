@@ -100,6 +100,7 @@ BITCOIN_TESTS =\
   test/dogecoin_tests.cpp \
   test/checksigpq_tests.cpp \
   test/falcon_tests.cpp \
+  test/sphincs_tests.cpp \
   test/getarg_tests.cpp \
   test/hash_tests.cpp \
   test/key_tests.cpp \
