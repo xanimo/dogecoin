@@ -185,6 +185,13 @@ bool Node::ContextualCheckBlock(
         }
     }
 
+    for (const mw::Input& input : block.mweb_block.m_block->GetInputs()) {
+        if (!input.HasCanonicalStealthKeyFeature()) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-mweb-empty-stealthkey",
+                true, "Stealth key feature set without a key");
+        }
+    }
+
     // The HogEx accounting is NOT checked here. It reads the previous block's
     // hogex_hash and mweb_amount, which ConnectBlock only populates when that
     // block connects, and this function runs from AcceptBlock. During a reindex
@@ -378,6 +385,11 @@ bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
             if (!kernel.HasCanonicalPegOutFeature() || !kernel.HasCanonicalExtraDataFeature() ||
                 !kernel.HasCanonicalStealthExcessFeature()) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-mweb-noncanonical-kernel");
+            }
+        }
+        for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            if (!input.HasCanonicalStealthKeyFeature()) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-mweb-empty-stealthkey");
             }
         }
         // Peg-outs become HogEx outputs: each must be a valid output amount, and their sum
