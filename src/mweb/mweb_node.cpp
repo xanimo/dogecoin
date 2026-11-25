@@ -277,11 +277,16 @@ bool Node::CheckHogEx(
         }
     }
 
+    // The fee is read off the kernels of the extension block, and nothing under the block
+    // hash says which kernels those are: a transaction of a peer's own making, with a fee
+    // and no offsets, can be added to the extension block of a valid block and passes
+    // every check made before this one. So a mismatch here may be the copy and not the
+    // block, and is not a verdict on the hash.
     const CAmount mweb_fee = block.mweb_block.m_block->GetTotalFee();
     const CAmount expected_amount = hogex_input_amount - pegout_amount - mweb_fee;
     if (!MoneyRange(expected_amount) || pHogEx->vout.front().nValue != expected_amount) {
         return state.DoS(100, false, REJECT_INVALID, "bad-hogex-amount",
-            false, "HogAddr amount does not match the MWEB balance");
+            true, "HogAddr amount does not match the MWEB balance");
     }
 
     return true;
