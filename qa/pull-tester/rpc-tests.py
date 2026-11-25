@@ -118,6 +118,7 @@ testScripts = [
     'mweb-p2p-relay.py',
     'mweb-short-block.py',
     'mweb-recentrejects.py',
+    'mweb-changed-body.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
     'listtransactions.py',

@@ -1710,6 +1710,7 @@ BOOST_AUTO_TEST_CASE(mweb_hogex_accounting)
         BOOST_CHECK(!MWEB::Node::CheckHogEx(makeBlock(rollover, 80), prevHogExHash,
                                             0, false, state));
         BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-hogex-amount");
+        BOOST_CHECK(state.CorruptionPossible());
     }
 
     // Claiming more than the pool holds.
@@ -1718,6 +1719,7 @@ BOOST_AUTO_TEST_CASE(mweb_hogex_accounting)
         BOOST_CHECK(!MWEB::Node::CheckHogEx(makeBlock(rollover, 95), prevHogExHash,
                                             0, false, state));
         BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-hogex-amount");
+        BOOST_CHECK(state.CorruptionPossible());
     }
 
     // Funding the new pool from somewhere other than the previous HogAddr.
@@ -1935,6 +1937,152 @@ BOOST_AUTO_TEST_CASE(mweb_mutated_block_is_not_permanently_invalid)
         BOOST_CHECK(swapped.GetHash() == valid.GetHash());
         BOOST_CHECK(!MWEB::Node::ContextualCheckBlock(swapped, consensus, &prev, state));
         BOOST_CHECK_EQUAL(state.GetRejectReason(), "mweb-hash-mismatch");
+        BOOST_CHECK(state.CorruptionPossible());
+    }
+}
+
+// An extension block that has been added to. Nothing under the block hash says which inputs,
+// outputs and kernels it has: the header's roots are checked against the state, when the block
+// connects. So what a peer adds to the extension block of a valid block passes every check
+// made before the block is stored, and what refuses it afterwards must not be a verdict on a
+// hash the valid block has too.
+BOOST_AUTO_TEST_CASE(mweb_body_added_to_is_refused_as_a_copy)
+{
+    auto blind = [](uint8_t b) { return mw::BlindingFactor(std::vector<uint8_t>(32, b)); };
+    auto key = [](uint8_t b) { return mw::SecretKey(std::vector<uint8_t>(32, b)); };
+
+    // Peg in 100 with a fee of 10, so the HogAddr holds 90.
+    const mw::Transaction mwtx =
+        mw::wallet::TxBuilder::Build({}, {{90, blind(0xC1)}}, 10, /*pegin=*/100, blind(0xC2));
+    auto builder = mw::BlockBuilder::Create(1, nullptr, mw::MWEBState());
+    BOOST_REQUIRE(builder->AddTransaction(std::make_shared<mw::Transaction>(mwtx), mwtx.GetPegIns()));
+    mw::Block::Ptr mwebBlock = builder->Build();
+    BOOST_REQUIRE(mwebBlock != nullptr);
+    const CTransaction peginTx = MWEB::Wallet::CreatePegInTransaction(
+        mwtx, std::vector<CTxIn>(1, CTxIn(COutPoint(uint256S("0x02"), 0))));
+
+    Consensus::Params consensus = Params().GetConsensus(1);
+    consensus.nMwebStartHeight = 0;
+    consensus.nMwebEnforceVersion = 6;
+    CBlockIndex prev;
+    prev.nHeight = 0;
+    prev.mweb_amount = 0;
+    prev.fMwebLatched = true;
+    prev.fMwebLatchComputed = true;
+    const CScript hogAddr = CScript()
+        << CScript::EncodeOP_N(MWEB_HOG_ADDR_WITNESS_VERSION) << mwebBlock->GetHash().vec();
+
+    auto makeBlock = [&](const mw::Block::CPtr& body) {
+        CBlock block;
+        CMutableTransaction coinbase;
+        coinbase.vin.resize(1);
+        coinbase.vin[0].prevout.SetNull();
+        coinbase.vout.resize(1);
+        block.vtx.push_back(MakeTransactionRef(coinbase));
+        block.vtx.push_back(MakeTransactionRef(CMutableTransaction(peginTx)));
+        CMutableTransaction hogex;
+        hogex.m_hogEx = true;
+        for (size_t n = 0; n < peginTx.vout.size(); n++) {
+            if (peginTx.vout[n].scriptPubKey.IsMWEBPegin())
+                hogex.vin.push_back(CTxIn(COutPoint(peginTx.GetHash(), (uint32_t)n)));
+        }
+        hogex.vout.resize(1);
+        hogex.vout[0].nValue = 90;
+        hogex.vout[0].scriptPubKey = hogAddr;
+        block.vtx.push_back(MakeTransactionRef(std::move(hogex)));
+        block.mweb_block.m_block = body;
+        return block;
+    };
+    auto input = [](const mw::Hash& id, const mw::Commitment& c, const mw::SecretKey& owner) {
+        const mw::PublicKey pub = mw::Keys::PublicKeyFrom(owner);
+        const mw::Input unsigned_in(0, id, c, mw::PublicKey(), pub, mw::Signature());
+        return mw::Input(0, id, c, mw::PublicKey(), pub,
+                         mw::Schnorr::Sign(owner, unsigned_in.GetSignatureMessage().data()));
+    };
+    auto output = [](uint64_t value, const mw::BlindingFactor& r, const mw::SecretKey& sender) {
+        const mw::Commitment c = mw::Pedersen::Commit(value, r);
+        const mw::PublicKey pub = mw::Keys::PublicKeyFrom(sender);
+        auto proof = std::make_shared<mw::RangeProof>(mw::Bulletproof::Prove(value, r));
+        const mw::Output unsigned_out(c, pub, pub, mw::OutputMessage(), proof, mw::Signature());
+        return mw::Output(c, pub, pub, mw::OutputMessage(), proof,
+                          mw::Schnorr::Sign(sender, unsigned_out.GetSignatureMessage().data()));
+    };
+    auto added = [&](const std::vector<mw::Input>& more_in, const std::vector<mw::Output>& more_out,
+                     const std::vector<mw::Kernel>& more_kernels) {
+        std::vector<mw::Input> ins = mwebBlock->GetInputs();
+        std::vector<mw::Output> outs = mwebBlock->GetOutputs();
+        std::vector<mw::Kernel> kers = mwebBlock->GetKernels();
+        ins.insert(ins.end(), more_in.begin(), more_in.end());
+        outs.insert(outs.end(), more_out.begin(), more_out.end());
+        kers.insert(kers.end(), more_kernels.begin(), more_kernels.end());
+        std::sort(ins.begin(), ins.end(), [](const mw::Input& a, const mw::Input& b) { return a.GetHash() < b.GetHash(); });
+        std::sort(outs.begin(), outs.end(), [](const mw::Output& a, const mw::Output& b) { return a.GetHash() < b.GetHash(); });
+        std::sort(kers.begin(), kers.end(), [](const mw::Kernel& a, const mw::Kernel& b) { return a.GetHash() < b.GetHash(); });
+        return std::make_shared<mw::Block>(
+            mwebBlock->GetHeader(), mw::TxBody(std::move(ins), std::move(outs), std::move(kers)));
+    };
+
+    const CBlock valid = makeBlock(mwebBlock);
+    const mw::Hash nothing(std::vector<uint8_t>(32, 0xE3)); // the ID of no output
+
+    // An input and an output that no kernel accounts for. One commitment, so they cancel in
+    // the kernel sum; one key, the owner key of the first and the sender key of the second,
+    // so they cancel in the stealth sum; and an input may name any output until the state is
+    // asked for it.
+    {
+        const mw::BlindingFactor r = blind(0xE1);
+        const mw::Block::CPtr body = added({input(nothing, mw::Pedersen::Commit(7, r), key(0xE2))},
+                                           {output(7, r, key(0xE2))}, {});
+        const CBlock block = makeBlock(body);
+        BOOST_CHECK(BlockMerkleRoot(block) == BlockMerkleRoot(valid));
+        {
+            LOCK(cs_main);
+            CValidationState state;
+            BOOST_CHECK(MWEB::Node::ContextualCheckBlock(block, consensus, &prev, state));
+            BOOST_CHECK(MWEB::Node::CheckHogEx(block, uint256(), 0, /*is_first_hogex=*/true, state));
+        }
+        // It is the state that refuses it, and ConnectBlock reports that as bad-mweb-connect
+        // with corruption possible, which mweb-changed-body.py holds it to on a node.
+        CMWEBStateDB db(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+        std::vector<UTXO> spent;
+        std::vector<mw::Hash> created;
+        BOOST_CHECK(db.ConnectBlock(*body, nullptr, spent, created) == CMWEBStateDB::ConnectResult::INVALID);
+        CMWEBStateDB db2(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+        BOOST_CHECK(db2.ConnectBlock(*mwebBlock, nullptr, spent, created) == CMWEBStateDB::ConnectResult::OK);
+    }
+
+    // A whole transaction of the same kind, with a kernel that carries a fee of 3. No offset,
+    // so its excess is the difference of the two blinds, and its stealth blind is the sender
+    // key less the owner key, so neither of the header's offsets moves. The fee the HogEx is
+    // checked against is read off the kernels, so this one fails the accounting, which is not
+    // a verdict either.
+    {
+        const mw::BlindingFactor r1 = blind(0xF1), r2 = blind(0xF2);
+        const mw::SecretKey owner = key(0xF3), sender = key(0xF4);
+        const mw::SecretKey stealthBlind = mw::Keys::AddSecretKeys(sender, mw::Keys::NegateSecretKey(owner));
+        const mw::SecretKey excess =
+            mw::Keys::AddSecretKeys(mw::SecretKey(r2.vec()), mw::Keys::NegateSecretKey(mw::SecretKey(r1.vec())));
+        const mw::Commitment excessCommit = mw::Pedersen::Commit(0, mw::BlindingFactor(excess.vec()));
+        const uint8_t features = mw::Kernel::FEE_FEATURE_BIT | mw::Kernel::STEALTH_EXCESS_FEATURE_BIT;
+        const mw::PublicKey stealthExcess = mw::Keys::PublicKeyFrom(stealthBlind);
+        const mw::SecretKey sigKey = mw::Keys::AddSecretKeys(
+            mw::Keys::MulSecretKeys(excess, mw::StealthExcessCoefficient(mw::Pedersen::ToPublicKey(excessCommit), stealthExcess)),
+            stealthBlind);
+        const mw::Hash message = mw::Kernel(features, 3, 0, std::vector<mw::PegOutCoin>(), 0, stealthExcess,
+                                            excessCommit, mw::Signature()).GetSignatureMessage();
+        const mw::Kernel kernel(features, 3, 0, std::vector<mw::PegOutCoin>(), 0, stealthExcess, excessCommit,
+                                mw::Schnorr::Sign(sigKey, message.data()));
+
+        const mw::Block::CPtr body = added({input(nothing, mw::Pedersen::Commit(9, r1), owner)},
+                                           {output(6, r2, sender)}, {kernel});
+        BOOST_CHECK_EQUAL(body->GetTotalFee(), 13);
+        const CBlock block = makeBlock(body);
+        BOOST_CHECK(BlockMerkleRoot(block) == BlockMerkleRoot(valid));
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_CHECK(MWEB::Node::ContextualCheckBlock(block, consensus, &prev, state));
+        BOOST_CHECK(!MWEB::Node::CheckHogEx(block, uint256(), 0, /*is_first_hogex=*/true, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-hogex-amount");
         BOOST_CHECK(state.CorruptionPossible());
     }
 }

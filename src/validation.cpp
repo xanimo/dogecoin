@@ -1467,6 +1467,55 @@ void static InvalidBlockFound(CBlockIndex *pindex, const CValidationState &state
     }
 }
 
+/**
+ * MWEB: forget the stored copy of a block that did not connect and may not be the block,
+ * so that the block is fetched again. The copy passed AcceptBlock, so it is on disk and
+ * the index says the data is there; left so, the block that has this hash is a duplicate
+ * and is never stored, and every attempt to connect reads the same copy back.
+ */
+void static ForgetBlockData(CBlockIndex *pindex)
+{
+    AssertLockHeld(cs_main);
+    assert(!chainActive.Contains(pindex));
+
+    // Whatever is stored on top of it counted its transactions through it. Those are
+    // unlinked the way FindMostWorkChain unlinks a chain with a block missing, and are
+    // linked again by ReceivedBlockTransactions when the block comes back. Each is a
+    // candidate: it has more work than this block, which was being connected to the tip.
+    std::vector<CBlockIndex*> above;
+    for (std::set<CBlockIndex*, CBlockIndexWorkComparator>::iterator it = setBlockIndexCandidates.begin(); it != setBlockIndexCandidates.end(); ++it) {
+        if (*it != pindex && (*it)->GetAncestor(pindex->nHeight) == pindex)
+            above.push_back(*it);
+    }
+    for (size_t i = 0; i < above.size(); i++) {
+        above[i]->nChainTx = 0;
+        setBlockIndexCandidates.erase(above[i]);
+        mapBlocksUnlinked.insert(std::make_pair(above[i]->pprev, above[i]));
+    }
+    LogPrintf("%s: dropping the stored copy of %s, with %u stored above it\n", __func__,
+              pindex->GetBlockHash().ToString(), (unsigned int)above.size());
+
+    // As RewindBlockIndex does for a block stored without its witnesses.
+    pindex->nStatus = std::min<unsigned int>(pindex->nStatus & BLOCK_VALID_MASK, BLOCK_VALID_TREE) | (pindex->nStatus & ~BLOCK_VALID_MASK);
+    pindex->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
+    pindex->nFile = 0;
+    pindex->nDataPos = 0;
+    pindex->nUndoPos = 0;
+    pindex->nTx = 0;
+    pindex->nChainTx = 0;
+    pindex->nSequenceId = 0;
+    setDirtyBlockIndex.insert(pindex);
+    setBlockIndexCandidates.erase(pindex);
+    std::pair<std::multimap<CBlockIndex*, CBlockIndex*>::iterator, std::multimap<CBlockIndex*, CBlockIndex*>::iterator> ret = mapBlocksUnlinked.equal_range(pindex->pprev);
+    while (ret.first != ret.second) {
+        if (ret.first->second == pindex) {
+            mapBlocksUnlinked.erase(ret.first++);
+        } else {
+            ++ret.first;
+        }
+    }
+}
+
 void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, CTxUndo &txundo, int nHeight)
 {
     // mark inputs spent
@@ -2202,11 +2251,18 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             // An invalid body is the block's fault, not this node's. Aborting on
             // it let one peer stop every node that received the block, and the
             // block had already passed AcceptBlock, so it propagated first.
+            //
+            // Nor is it a verdict on the hash. The inputs and outputs of the extension
+            // block are tied to its header only by the roots checked here, against the
+            // state, so a peer can add an input and an output of its own making to the
+            // extension block of a valid block and the result passes AcceptBlock under
+            // that block's hash. Corruption possible, as Litecoin has it
+            // (mweb-connect-failed, BLOCK_MUTATED), and ConnectTip forgets the copy.
             const CMWEBStateDB::ConnectResult res = g_mweb_state->ConnectBlock(
                 *block.mweb_block.m_block, prevHeader, spentUTXOs, addedOutputIDs);
             if (res == CMWEBStateDB::ConnectResult::INVALID) {
                 return state.DoS(100, error("ConnectBlock(): MWEB body does not connect"),
-                                 REJECT_INVALID, "bad-mweb-connect");
+                                 REJECT_INVALID, "bad-mweb-connect", true);
             }
             if (res == CMWEBStateDB::ConnectResult::DB_ERROR) {
                 return AbortNode(state, "Failed to write MWEB state DB");
@@ -2576,8 +2632,12 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
         bool rv = ConnectBlock(blockConnecting, state, pindexNew, view, chainparams);
         GetMainSignals().BlockChecked(blockConnecting, state);
         if (!rv) {
-            if (state.IsInvalid())
+            if (state.IsInvalid()) {
                 InvalidBlockFound(pindexNew, state);
+                // MWEB: a copy that did not connect and may not be the block is not kept.
+                if (state.CorruptionPossible())
+                    ForgetBlockData(pindexNew);
+            }
             return error("ConnectTip(): ConnectBlock %s failed", pindexNew->GetBlockHash().ToString());
         }
         nTime3 = GetTimeMicros(); nTimeConnectTotal += nTime3 - nTime2;
@@ -2601,6 +2661,11 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     }
     // Update chainActive & related variables.
     UpdateTip(pindexNew, chainparams);
+
+    // MWEB: what AcceptBlock held back. The extension block passed on is the one that
+    // connected.
+    if (!IsInitialBlockDownload() && !blockConnecting.mweb_block.IsNull())
+        GetMainSignals().NewPoWValidBlock(pindexNew, connectTrace.blocksConnected.back().second);
 
     int64_t nTime6 = GetTimeMicros(); nTimePostConnect += nTime6 - nTime5; nTimeTotal += nTime6 - nTime1;
     LogPrint("bench", "  - Connect postprocess: %.2fms [%.2fs]\n", (nTime6 - nTime5) * 0.001, nTimePostConnect * 0.000001);
@@ -3787,7 +3852,9 @@ static bool AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CValidation
 
     // Header is valid/has work, merkle tree and segwit merkle tree are good...RELAY NOW
     // (but if it does not build on our best tip, let the SendMessages loop relay it)
-    if (!IsInitialBlockDownload() && chainActive.Tip() == pindex->pprev)
+    // MWEB: not a block with an extension block. That is not under the hash and is only
+    // checked against the state when the block connects, so ConnectTip passes it on.
+    if (!IsInitialBlockDownload() && chainActive.Tip() == pindex->pprev && block.mweb_block.IsNull())
         GetMainSignals().NewPoWValidBlock(pindex, pblock);
 
     int nHeight = pindex->nHeight;
