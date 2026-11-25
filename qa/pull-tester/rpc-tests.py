@@ -119,6 +119,7 @@ testScripts = [
     'mweb-short-block.py',
     'mweb-recentrejects.py',
     'mweb-changed-body.py',
+    'witness-check-lifetime.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
     'listtransactions.py',
