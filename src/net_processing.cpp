@@ -986,6 +986,23 @@ void PeerLogicValidation::BlockChecked(const CBlock& block, const CValidationSta
 //
 
 
+/**
+ * MWEB: whether the txid of a transaction leaves out data it is relayed with.
+ * Neither the extension data nor the HogEx marker is under the txid, and a
+ * peg-in that arrives without its extension data has the txid of the one that
+ * arrives with it, though HasMWEBTx() is false for it.
+ */
+static bool HasUncommittedMWEBPayload(const CTransaction& tx)
+{
+    if (tx.HasMWEBTx() || tx.IsHogEx())
+        return true;
+    for (const CTxOut& txout : tx.vout) {
+        if (txout.scriptPubKey.IsMWEBPegin())
+            return true;
+    }
+    return false;
+}
+
 bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
 {
     switch (inv.type)
@@ -1370,10 +1387,12 @@ void static ProcessOrphanTx(CConnman* connman, std::set<uint256>& orphan_work_se
 
             LogPrint("mempool", "    removed orphan tx %s\n", orphanHash.ToString());
 
-            if (!orphanTx.HasWitness() && !stateDummy.CorruptionPossible()) {
+            if (!orphanTx.HasWitness() && !HasUncommittedMWEBPayload(orphanTx) && !stateDummy.CorruptionPossible()) {
                 // Do not use rejection cache for witness transactions or
                 // witness-stripped transactions, as they can have been malleated.
                 // See https://github.com/bitcoin/bitcoin/issues/8279 for details.
+                // Nor for one whose txid leaves out its extension data: refusing a
+                // copy that lacks the data would keep out the copy that has it.
                 assert(recentRejects);
                 recentRejects->insert(orphanHash);
             }
@@ -2151,10 +2170,12 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                 g_txrequest.ForgetTxHash(tx.GetHash());
             }
         } else {
-            if (!tx.HasWitness() && !state.CorruptionPossible()) {
+            if (!tx.HasWitness() && !HasUncommittedMWEBPayload(tx) && !state.CorruptionPossible()) {
                 // Do not use rejection cache for witness transactions or
                 // witness-stripped transactions, as they can have been malleated.
                 // See https://github.com/bitcoin/bitcoin/issues/8279 for details.
+                // Nor for one whose txid leaves out its extension data: refusing a
+                // copy that lacks the data would keep out the copy that has it.
                 assert(recentRejects);
                 recentRejects->insert(tx.GetHash());
                 g_txrequest.ForgetTxHash(tx.GetHash());
