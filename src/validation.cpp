@@ -673,6 +673,14 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
     if (tx.IsHogEx())
         return state.DoS(100, false, REJECT_INVALID, "hogex");
 
+    // MWEB: nor one whose first output pays the pool script. That is what is left of a
+    // HogEx once its marker is gone, and a block that ends in such a transaction and has
+    // no extension block is taken for a copy that lost it (mweb-missing), so a template
+    // ending in this one would be refused by every node, the one that built it included.
+    if (Params().GetConsensus(chainActive.Height()).IsMwebConfigured() &&
+        !tx.vout.empty() && tx.vout[0].scriptPubKey.IsMWEBHogAddr())
+        return state.DoS(0, false, REJECT_NONSTANDARD, "bad-txns-pays-mweb-pool");
+
     // Reject transactions with witness before segregated witness activates (override with -prematurewitness)
     bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
     if (!GetBoolArg("-prematurewitness",false) && tx.HasWitness() && !witnessEnabled) {

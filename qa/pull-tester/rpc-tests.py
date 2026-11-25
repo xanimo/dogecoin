@@ -116,6 +116,7 @@ testScripts = [
     'segwit-version5-activation.py',
     'mweb-version6-activation.py',
     'mweb-p2p-relay.py',
+    'mweb-short-block.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
     'listtransactions.py',

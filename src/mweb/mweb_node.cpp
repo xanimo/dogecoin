@@ -74,6 +74,23 @@ bool Node::ContextualCheckBlock(
                     true, "HogEx marker without an extension block");
             }
         }
+        // A block that has an extension block and reached this node without it. A peer
+        // that does not offer NODE_MWEB is served a block written with SERIALIZE_NO_MWEB,
+        // and serves it on the same way: the extension block is left off and the HogEx is
+        // an ordinary last transaction. The hash is the same, since neither is under the
+        // merkle root, so this copy cannot be what the hash is refused for. What is left
+        // of the HogEx is its first output, which pays the pool script, and the mempool
+        // takes no transaction that pays it there (AcceptToMemoryPoolWorker), so no
+        // block a node builds ends in one. Litecoin, where every block has an extension
+        // block, calls this mweb-missing and BLOCK_MUTATED as well.
+        //
+        // Ahead of the peg-in rule, which is a verdict on the block: a block with a
+        // peg-in has a HogEx, so its short copy stops here and not there.
+        if (block.vtx.size() >= 2 && !block.vtx.back()->vout.empty() &&
+            block.vtx.back()->vout.front().scriptPubKey.IsMWEBHogAddr()) {
+            return state.DoS(100, false, REJECT_INVALID, "mweb-missing",
+                true, "Last transaction pays the pool script and no extension block came with it");
+        }
         // Nor may such a block create a peg-in output. The HogEx is what moves one into the
         // pool and the kernel is what credits it inside; a block with neither confirms the
         // payment and credits nothing, and the coins stay in an output no rule protects.

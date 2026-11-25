@@ -27,6 +27,7 @@
 #include "mweb/mweb_wallet.h"
 #include "mweb/mweb_db.h"
 #include "script/standard.h"
+#include "consensus/merkle.h"
 #include "consensus/validation.h"
 #include "primitives/block.h"
 #include "validation.h" // cs_main, for the MWEB activation latch
@@ -1828,6 +1829,50 @@ BOOST_AUTO_TEST_CASE(mweb_mutated_block_is_not_permanently_invalid)
         BOOST_CHECK(!MWEB::Node::ContextualCheckBlock(no_marker, consensus, &prev, state));
         BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-hogex-missing");
         BOOST_CHECK(state.CorruptionPossible());
+    }
+
+    // The block as a peer that does not offer NODE_MWEB is given it and passes it on:
+    // written with SERIALIZE_NO_MWEB, so with neither the marker nor the extension block,
+    // and with the merkle root of the honest block. Refused as bad-pegin-no-mweb this was
+    // a verdict on that hash, and the whole block arriving afterwards was a duplicate of
+    // an invalid one.
+    {
+        LOCK(cs_main);
+        CDataStream ss(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_NO_MWEB);
+        ss << valid;
+        CBlock short_copy;
+        ss >> short_copy;
+        BOOST_CHECK(BlockMerkleRoot(short_copy) == BlockMerkleRoot(valid));
+        BOOST_CHECK(short_copy.mweb_block.IsNull());
+        BOOST_CHECK(!short_copy.vtx.back()->IsHogEx());
+        CValidationState state;
+        BOOST_CHECK(!MWEB::Node::ContextualCheckBlock(short_copy, consensus, &prev, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "mweb-missing");
+        BOOST_CHECK(state.CorruptionPossible());
+
+        // The same with no peg-in in the block, which is a HogEx that only rolls the pool
+        // forward. Nothing here refused that copy, so it was written to disk and refused
+        // on connect as bad-txns-spends-mweb-output, and the copy on disk outlived
+        // reconsiderblock, a restart and -reindex.
+        CBlock rolled(short_copy);
+        rolled.vtx.erase(rolled.vtx.begin() + 1);
+        CValidationState state2;
+        BOOST_CHECK(!MWEB::Node::ContextualCheckBlock(rolled, consensus, &prev, state2));
+        BOOST_CHECK_EQUAL(state2.GetRejectReason(), "mweb-missing");
+        BOOST_CHECK(state2.CorruptionPossible());
+
+        // What is still a block with no extension block: one whose last transaction
+        // pays something else first, and a coinbase alone.
+        CBlock ordinary(rolled);
+        CMutableTransaction last(*ordinary.vtx.back());
+        last.vout[0].scriptPubKey = CScript() << OP_TRUE;
+        ordinary.vtx.back() = MakeTransactionRef(last);
+        CValidationState state3;
+        BOOST_CHECK(MWEB::Node::ContextualCheckBlock(ordinary, consensus, &prev, state3));
+        CBlock alone(rolled);
+        alone.vtx.resize(1);
+        CValidationState state4;
+        BOOST_CHECK(MWEB::Node::ContextualCheckBlock(alone, consensus, &prev, state4));
     }
 
     // A kernel whose feature bit is set over an empty field. Swapped into the
