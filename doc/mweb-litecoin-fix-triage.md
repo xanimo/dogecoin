@@ -8,6 +8,11 @@ than behavioural equivalence and is recorded as such.
 
 five commits. one is not applicable, four are ported, none remain.
 
+four more commits after the tag change how mweb behaves from outside those two
+directories, in `net_processing.cpp`, `validation.cpp` and `txmempool.cpp`.
+they are in the last section. three are ported and one has a counterpart here
+that was not compared with it case by case.
+
 ported since this was written: a399fc4ca73d, 70ea696f361c, b4313c34d27b (with
 the hogex accounting move ahead of it), f6afd2682620. each section below records
 what actually landed, which in two cases is not the shape the upstream diff has.
@@ -118,6 +123,70 @@ dependencies under `src/libmw`: there is no `deps` directory, and filesystem
 access goes through the tree's own `fs`. nothing to port rather than already
 equivalent.
 
+## outside the two directories
+
+found by listing `v0.21.5.6..v0.21.5.8` over `src/net_processing.cpp`,
+`src/validation.cpp`, `src/txmempool.cpp`, `src/miner.cpp`, `src/primitives`,
+`src/blockencodings.cpp` and `src/script`, and reading each subject. nine
+commits touch those paths or the two directories; five are the ones above.
+
+### c07d6228c  net: avoid MWEB recentRejects censorship  (2026-09-08)
+
+PORTED, in the commit that forgets a refused transaction whose txid omits its
+mweb data.
+
+a txid covers neither the extension data nor the hogex marker, so a peg-in sent
+without its extension data has the txid of the whole one. it was refused as
+`pegin-without-kernel` and put in `recentRejects`, and the node then did not ask
+for the whole transaction until the next block. upstream leaves such a
+transaction out of the filter in `ProcessOrphanTx` and in the `tx` handler. 1.14
+has one insert in each of those two places and the port guards both. upstream's
+test is `mweb_wtxid_recentrejects.py`, the port's is `mweb-recentrejects.py`.
+
+### 0cb141964  validation: defer MWEB fast relay until after connect  (2026-09-08)
+
+PORTED, in the commit that takes a copy whose extension block does not connect
+for a copy.
+
+upstream signals `NewPoWValidBlock` for a block with an extension block from
+`ConnectTip` and not from `AcceptBlock`, because the extension block is not
+under the block hash and is only checked against the state on connect. the port
+does the same.
+
+the same port commit carries two things upstream already had at the tag and the
+port did not: a failure to connect the extension block is corruption possible
+(`mweb-connect-failed` is `BLOCK_MUTATED` there), and the stored copy is dropped
+(`EraseBlockData`). upstream keeps the transaction counts of the block it drops
+and marks it with a status bit; the port clears them and unlinks what is stored
+above, as `RewindBlockIndex` does, which needs no new status bit and walks the
+candidate set once.
+
+upstream also takes a mutex around `ProcessNewBlock`, so that of two bodies
+under one hash one cannot be connected while the other is the one stored. NOT
+ported. whether 1.14's single message thread and its rpc threads can produce
+that was not looked at.
+
+### 32413709d  validation: Fix script check data lifetime  (2026-05-06, merged after the tag)
+
+PORTED, in the commit that declares the per-transaction data ahead of the
+script check queue's control.
+
+not an mweb fix, but it is in `ConnectBlock` and the port inherits the same
+order from 1.14: the control is declared before the vector its queued checks
+point into, so a return taken before `control.Wait()` destroys the vector and
+then waits for the checks. only a witness v0 signature hash reads that data, so
+nothing reads it on a chain without witnesses.
+
+### 36f06455f  mempool: evict MWEB conflicts when blocks connect  (2026-09-05)
+
+DIFFERENT SHAPE, not compared case by case.
+
+the port has `CTxMemPool::removeForMWEBBlock`, which removes what shares a
+kernel with the block and then what spends an output the block spent. upstream
+also separates an aggregate that shares only some of its kernels with the block
+and removes the child of an output the block cut through. whether the port's
+mempool can hold either of those was not established.
+
 ## order
 
 that order was followed, with one correction found on the way: b4313c34d27b
@@ -151,6 +220,7 @@ commit there reports zero check runs with a combined status of pending and no
 statuses. the fixes triaged above therefore landed on review alone, and the
 port's own tests are the only automated evidence for the ported versions.
 
-the commit list is everything touching those two directories after the pinned
-tag; fixes landing elsewhere in litecoin that affect mweb indirectly are not
-covered.
+the first commit list is everything touching those two directories after the
+pinned tag. the second was drawn from the paths its section names and no
+others, and by subject line, so a fix to mweb that landed under another path or
+another subject is not covered.
