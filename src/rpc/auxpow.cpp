@@ -66,8 +66,9 @@ static UniValue AuxMiningCreateBlock(const CScript& scriptPubKey)
     static uint64_t nStart;
     static unsigned nExtraNonce = 0;
 
-    // Dogecoin: Never mine witness tx
-    const bool fMineWitnessTx = false;
+    // Witness transactions are taken once witnesses are on, which CreateNewBlock
+    // checks. Never taking them was right while nothing could turn witnesses on.
+    const bool fMineWitnessTx = true;
 
     /* Search for cached blocks with given scriptPubKey and assign it to pBlock
      * if we find a match. This allows for creating multiple aux templates with
