@@ -10,6 +10,7 @@
 #include "consensus/consensus.h"
 #include "key.h"
 #include "policy/policy.h"
+#include "pqrescue.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
 #include "script/script.h"
@@ -20,6 +21,7 @@
 #include "util.h"
 #include "validation.h"
 
+#include <limits>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -526,6 +528,238 @@ BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
     BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
     UpdateRegtestCheckSigPQHeight(0);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+namespace {
+
+// A chain with outputs paying to the hash of a fresh key, and helpers to claim and spend them.
+struct RescueSetup : public TestChain240Setup {
+    CScript scriptCoinbase;
+    CKey key;
+    CScript scriptKey;       // pay to the hash of key
+    CScript scriptDest;      // where the owner wants the coins
+    CScript scriptThief;
+    unsigned int nCoinbase;  // next mature coinbase to spend
+
+    RescueSetup() : nCoinbase(0)
+    {
+        scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        key.MakeNewKey(true);
+        scriptKey = GetScriptForDestination(key.GetPubKey().GetID());
+        scriptDest = GetScriptForDestination(CScriptID(CScript() << OP_1));
+        scriptThief = GetScriptForDestination(CScriptID(CScript() << OP_2));
+    }
+
+    ~RescueSetup()
+    {
+        UpdateRegtestPQRescue(std::numeric_limits<int>::max(), 1440);
+    }
+
+    bool Mine(const CMutableTransaction& tx)
+    {
+        CBlock block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, tx), scriptCoinbase);
+        return chainActive.Tip()->GetBlockHash() == block.GetHash();
+    }
+
+    void MineEmpty(int n)
+    {
+        for (int i = 0; i < n; i++)
+            CreateAndProcessBlock(std::vector<CMutableTransaction>(), scriptCoinbase);
+    }
+
+    // a transaction spending the next coinbase to the given outputs, which the coinbase key signs
+    CMutableTransaction FromCoinbase(const std::vector<CTxOut>& vout)
+    {
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = COutPoint(coinbaseTxns[nCoinbase++].GetHash(), 0);
+        tx.vout = vout;
+        valtype vchSig;
+        uint256 hash = SignatureHash(scriptCoinbase, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        BOOST_REQUIRE(coinbaseKey.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        tx.vin[0].scriptSig << vchSig;
+        return tx;
+    }
+
+    // an output of the given value locked to the hash of key, mined
+    COutPoint Fund(CAmount nValue)
+    {
+        CMutableTransaction tx = FromCoinbase(std::vector<CTxOut>(1, CTxOut(nValue, scriptKey)));
+        BOOST_REQUIRE(Mine(tx));
+        return COutPoint(tx.GetHash(), 0);
+    }
+
+    // an output script mined on its own, as a claim is
+    void MineOutput(const CScript& script)
+    {
+        BOOST_REQUIRE(Mine(FromCoinbase(std::vector<CTxOut>(1, CTxOut(0, script)))));
+    }
+
+    // spend an output locked to key, paying nValue to scriptTo
+    CMutableTransaction Spend(const COutPoint& prevout, const CScript& scriptTo, CAmount nValue)
+    {
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = prevout;
+        tx.vout.push_back(CTxOut(nValue, scriptTo));
+        valtype vchSig;
+        uint256 hash = SignatureHash(scriptKey, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        BOOST_REQUIRE(key.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        tx.vin[0].scriptSig << vchSig << ToByteVector(key.GetPubKey());
+        return tx;
+    }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_SUITE(pqrescue_tests)
+
+BOOST_FIXTURE_TEST_CASE(claim_encoding, BasicTestingSetup)
+{
+    valtype x(33, 2);
+    CScript scriptDest = CScript() << OP_1;
+    CScript script = PQClaimScript(x, scriptDest);
+    BOOST_CHECK_EQUAL(script.size(), 3 + PQ_CLAIM_SIZE);
+    BOOST_CHECK(script.size() <= MAX_OP_RETURN_RELAY);
+
+    CPQClaim claim;
+    BOOST_REQUIRE(PQParseClaim(script, claim));
+    BOOST_CHECK(claim.tag == PQClaimTag(x));
+    BOOST_CHECK(claim.dest == PQClaimDest(scriptDest));
+    BOOST_CHECK(claim.mac == PQClaimMac(x, claim.dest));
+
+    // the MAC is bound to x and to the destination
+    valtype y(x);
+    y[1] ^= 1;
+    BOOST_CHECK(PQClaimMac(y, claim.dest) != claim.mac);
+    BOOST_CHECK(PQClaimMac(x, PQClaimDest(CScript() << OP_2)) != claim.mac);
+    BOOST_CHECK(PQClaimTag(y) != claim.tag);
+
+    // other data carriers are not claims
+    BOOST_CHECK(!PQParseClaim(CScript() << OP_RETURN << valtype(80, 0), claim));
+    BOOST_CHECK(!PQParseClaim(CScript() << OP_RETURN << valtype(79, 'P'), claim));
+    BOOST_CHECK(!PQParseClaim(CScript(script) << OP_1, claim));
+    BOOST_CHECK(!PQParseClaim(scriptDest, claim));
+
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(1, COIN), COIN);
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(1000, COIN), COIN);
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(1001, COIN), 2 * COIN);
+}
+
+BOOST_FIXTURE_TEST_CASE(spend_needs_a_claim, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+
+    // before the rule, the output is spent as it always was
+    BOOST_CHECK(Mine(Spend(coin2, scriptThief, nValue - COIN)));
+
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 5);
+
+    // no claim
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue - COIN)));
+
+    // a claim, not yet deep enough
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineEmpty(3);
+    BOOST_CHECK_EQUAL(chainActive.Height() + 1 - nClaimHeight, 4);
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue - COIN)));
+
+    // deep enough: the next block is 5 above the claim
+    MineEmpty(1);
+    // to another script
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue - COIN)));
+    // to the destination, with more than the fee cap withheld
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue - COIN - 1)));
+    // to the destination, at the cap
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue - COIN)));
+
+    // the claim covers an output that arrives after it
+    COutPoint later = Fund(nValue);
+    BOOST_CHECK(!Mine(Spend(later, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(later, scriptDest, nValue)));
+
+    // an output that pays to a key, not to a hash, is outside the rule
+    BOOST_CHECK(Mine(FromCoinbase(std::vector<CTxOut>(1, CTxOut(COIN, scriptThief)))));
+}
+
+BOOST_FIXTURE_TEST_CASE(first_valid_claim_wins, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    const valtype x = ToByteVector(key.GetPubKey());
+    COutPoint coin = Fund(nValue);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 5);
+
+    // someone who has seen the tag gets a claim under it mined first, with a MAC they cannot compute
+    CScript junk = PQClaimScript(x, scriptThief);
+    junk[junk.size() - 1] ^= 1;
+    CPQClaim parsed;
+    BOOST_REQUIRE(PQParseClaim(junk, parsed));
+    BOOST_CHECK(parsed.tag == PQClaimTag(x));
+    MineOutput(junk);
+
+    // then the owner's, then one made with x by someone who learnt it from the spend
+    MineOutput(PQClaimScript(x, scriptDest));
+    MineOutput(PQClaimScript(x, scriptThief));
+    MineEmpty(6);
+
+    // the junk claim is passed over and the later one never counts
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(claim_on_another_branch, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    const valtype x = ToByteVector(key.GetPubKey());
+    COutPoint coin = Fund(nValue);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 2);
+
+    // a claim in a block that is then invalidated is not on the chain being checked
+    MineOutput(PQClaimScript(x, scriptThief));
+    CBlockIndex* pindexThief = chainActive.Tip();
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(InvalidateBlock(state, Params(), pindexThief));
+    }
+    CValidationState state;
+    BOOST_REQUIRE(ActivateBestChain(state, Params()));
+    BOOST_REQUIRE(chainActive.Tip() == pindexThief->pprev);
+    nCoinbase--; // that coinbase is unspent again
+    mempool.clear(); // the disconnected claim is back in it, and its fee would be in the next template
+
+    // one block higher, so the entry of the invalidated block is not overwritten and sorts first
+    MineEmpty(1);
+    BOOST_REQUIRE_EQUAL(chainActive.Height(), pindexThief->nHeight);
+    MineOutput(PQClaimScript(x, scriptDest));
+    MineEmpty(2);
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(post_quantum_spend_is_exempt, RescueSetup)
+{
+    PQSpend s;
+    CMutableTransaction fund = FromCoinbase(std::vector<CTxOut>(1, CTxOut(1000 * COIN, s.scriptPubKey)));
+    BOOST_REQUIRE(Mine(fund));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 5);
+
+    // a pay-to-script-hash output whose redeem script is the post-quantum check needs no claim
+    s.tx.vin[0].prevout = COutPoint(fund.GetHash(), 0);
+    s.tx.vout[0].nValue = 999 * COIN;
+    s.tx.vout[0].scriptPubKey = scriptThief;
+    s.sig = s.Sign();
+    s.tx.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK(Mine(s.tx));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

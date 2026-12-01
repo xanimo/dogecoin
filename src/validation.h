@@ -353,6 +353,13 @@ ThresholdState VersionBitsTipState(const Consensus::Params& params, Consensus::D
 int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::DeploymentPos pos);
 
 /**
+ * From the rescue height, an input spending a hashed output that is not
+ * post-quantum needs a claim of sufficient depth, and the transaction has to
+ * pay the destination the claim names. See doc/pq-rescue.md.
+ */
+bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state);
+
+/**
  * Count ECDSA signature operations the old-fashioned (pre-0.6) way
  * @return number of sigops this transaction's outputs will produce when spent
  * @see CTransaction::FetchInputs

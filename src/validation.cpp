@@ -21,6 +21,7 @@
 #include "policy/fees.h"
 #include "policy/policy.h"
 #include "pow.h"
+#include "pqrescue.h"
 #include "primitives/block.h"
 #include "primitives/pureheader.h"
 #include "primitives/transaction.h"
@@ -93,6 +94,7 @@ CTxMemPool mempool(::minRelayTxFeeRate);
  * in the last Consensus::Params::nMajorityWindow blocks, starting at pstart and going backwards.
  */
 static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams);
+static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex);
 static void CheckBlockIndex(const Consensus::Params& consensusParams);
 
 /** Constant stuff for coinbase transactions we create: */
@@ -749,6 +751,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // Check for non-standard witness in P2WSH
         if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
+
+        if (!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state))
+            return false;
 
         int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
         if (pqEnabled) {
@@ -1971,6 +1976,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
         }
 
+        if (!CheckPQRescue(tx, view, pindex->pprev, chainparams, state))
+            return error("ConnectBlock(): %s", state.GetRejectReason());
+
         // GetTransactionSigOpCost counts 3 types of sigops:
         // * legacy (always)
         // * p2sh (when P2SH enabled in flags and excludes coinbase)
@@ -2019,6 +2027,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
     if (fJustCheck)
         return true;
+
+    if (chainparams.GetConsensus(0).fPQClaimIndex && !WritePQClaims(block, pindex))
+        return AbortNode(state, "Failed to write claim index");
 
     // Write undo information to disk
     if (pindex->GetUndoPos().IsNull() || !pindex->IsValid(BLOCK_VALID_SCRIPTS))
@@ -3387,6 +3398,147 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
         pstart = pstart->pprev;
     }
     return (nFound >= nRequired);
+}
+
+// Claims are kept in the block tree database under 'q', keyed so that those
+// under one tag iterate in chain order. An entry names its block, and a lookup
+// takes only entries whose block is an ancestor of the block being checked, so
+// nothing is erased on a disconnect and a stale entry is never read.
+namespace {
+struct CPQClaimKey {
+    std::vector<unsigned char> tag;
+    uint32_t nHeight;
+    uint32_t nTx;
+    uint32_t nOut;
+
+    template <typename Stream> void Serialize(Stream& s) const {
+        // big endian, so that the keys sort by position
+        ser_writedata8(s, 'q');
+        s.write((const char*)tag.data(), PQ_CLAIM_TAG_SIZE);
+        for (uint32_t n : {nHeight, nTx, nOut})
+            for (int shift = 24; shift >= 0; shift -= 8)
+                ser_writedata8(s, (n >> shift) & 0xff);
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        if (ser_readdata8(s) != 'q')
+            throw std::ios_base::failure("not a claim key");
+        tag.resize(PQ_CLAIM_TAG_SIZE);
+        s.read((char*)tag.data(), PQ_CLAIM_TAG_SIZE);
+        for (uint32_t* p : {&nHeight, &nTx, &nOut}) {
+            *p = 0;
+            for (int i = 0; i < 4; i++)
+                *p = (*p << 8) | ser_readdata8(s);
+        }
+    }
+};
+}
+
+static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
+{
+    CDBBatch batch(*pblocktree);
+    bool fAny = false;
+    for (size_t i = 0; i < block.vtx.size(); i++) {
+        for (size_t j = 0; j < block.vtx[i]->vout.size(); j++) {
+            CPQClaim claim;
+            if (!PQParseClaim(block.vtx[i]->vout[j].scriptPubKey, claim))
+                continue;
+            CPQClaimKey key;
+            key.tag = claim.tag;
+            key.nHeight = pindex->nHeight;
+            key.nTx = i;
+            key.nOut = j;
+            batch.Write(key, std::make_pair(pindex->GetBlockHash(), claim));
+            fAny = true;
+        }
+    }
+    return !fAny || pblocktree->WriteBatch(batch);
+}
+
+/** The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies */
+static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight)
+{
+    CPQClaimKey key;
+    key.tag = PQClaimTag(x);
+    key.nHeight = key.nTx = key.nOut = 0;
+    const std::vector<unsigned char> tag = key.tag;
+
+    std::unique_ptr<CDBIterator> it(pblocktree->NewIterator());
+    for (it->Seek(key); it->Valid(); it->Next()) {
+        std::pair<uint256, CPQClaim> value;
+        try {
+            if (!it->GetKey(key) || key.tag != tag)
+                break;
+        } catch (const std::exception&) {
+            break; // past the claims
+        }
+        if (!it->GetValue(value))
+            continue;
+        BlockMap::const_iterator mi = mapBlockIndex.find(value.first);
+        if (mi == mapBlockIndex.end() || pindexPrev->GetAncestor(mi->second->nHeight) != mi->second)
+            continue; // not on this chain
+        if (PQClaimMac(x, value.second.dest) != value.second.mac)
+            continue; // made without x
+        dest = value.second.dest;
+        nClaimHeight = mi->second->nHeight;
+        return true;
+    }
+    return false;
+}
+
+bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state)
+{
+    AssertLockHeld(cs_main);
+    const Consensus::Params& base = chainparams.GetConsensus(0);
+    const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
+    if (nHeight < base.nPQRescueHeight || tx.IsCoinBase())
+        return true;
+
+    // what the inputs claim for each destination
+    std::map<uint256, CAmount> mapClaimed;
+    for (const CTxIn& txin : tx.vin) {
+        const CTxOut& prevout = inputs.GetOutputFor(txin);
+        txnouttype type;
+        std::vector<std::vector<unsigned char> > vSolutions;
+        if (!Solver(prevout.scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
+            continue; // not a hashed output
+        if (type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig))
+            continue; // already post-quantum
+
+        // x is the last push of the scriptSig, and must be what the output hashed
+        std::vector<unsigned char> x;
+        CScript::const_iterator pc = txin.scriptSig.begin();
+        opcodetype opcode;
+        while (pc < txin.scriptSig.end()) {
+            if (!txin.scriptSig.GetOp(pc, opcode, x))
+                return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
+        }
+        if (Hash160(x) != uint160(vSolutions[0]))
+            return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
+
+        uint256 dest;
+        int nClaimHeight;
+        if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
+            return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
+        if (nHeight - nClaimHeight < base.nPQRescueClaimDepth)
+            return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
+        mapClaimed[dest] += prevout.nValue;
+    }
+    if (mapClaimed.empty())
+        return true;
+
+    // every destination is paid what was claimed for it, less one capped fee for the transaction
+    std::map<uint256, CAmount> mapPaid;
+    for (const CTxOut& txout : tx.vout)
+        mapPaid[PQClaimDest(txout.scriptPubKey)] += txout.nValue;
+    CAmount nShort = 0;
+    for (const std::pair<const uint256, CAmount>& claimed : mapClaimed) {
+        const CAmount nPaid = mapPaid.count(claimed.first) ? mapPaid[claimed.first] : 0;
+        if (claimed.second > nPaid)
+            nShort += claimed.second - nPaid;
+    }
+    if (nShort > PQRescueMaxFee(::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION), base.nPQRescueMaxFeePerKB))
+        return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-destination");
+    return true;
 }
 
 /**

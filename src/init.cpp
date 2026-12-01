@@ -439,6 +439,8 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT));
         strUsage += HelpMessageOpt("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT));
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
+        strUsage += HelpMessageOpt("-pqrescueheight=<n>", "Require a claim to spend a hashed output from this height (regtest-only, default: never)");
+        strUsage += HelpMessageOpt("-pqrescuedepth=<n>", "Depth a claim needs before it is honoured (regtest-only, default: 10)");
         strUsage += HelpMessageOpt("-checksigpqheight=<n>", "Enable OP_CHECKSIGPQVERIFY from this height and not before, 0 for genesis (regtest-only, default: 0)");
     }
     std::string debugCategories = "addrman, alert, bench, cmpctblock, coindb, db, http, libevent, lock, mempool, mempoolrej, net, proxy, prune, rand, reindex, rpc, selectcoins, tor, zmq"; // Don't translate these and qt below
@@ -1122,6 +1124,18 @@ bool AppInitParameterInteraction()
         std::vector<std::string> vstrReplacementModes;
         boost::split(vstrReplacementModes, strReplacementModeList, boost::is_any_of(","));
         fEnableReplacement = (std::find(vstrReplacementModes.begin(), vstrReplacementModes.end(), "fee") != vstrReplacementModes.end());
+    }
+
+    if (IsArgSet("-pqrescueheight")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("-pqrescueheight may only be set on regtest.");
+        }
+        int64_t nHeight = GetArg("-pqrescueheight", 0);
+        int64_t nDepth = GetArg("-pqrescuedepth", 10);
+        if (nHeight < 0 || nHeight > std::numeric_limits<int>::max() || nDepth < 1 || nDepth > std::numeric_limits<int>::max()) {
+            return InitError("-pqrescueheight is a height and -pqrescuedepth is at least 1.");
+        }
+        UpdateRegtestPQRescue(nHeight, nDepth);
     }
 
     if (IsArgSet("-checksigpqheight")) {

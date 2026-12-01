@@ -380,6 +380,13 @@ private:
     Consensus::Params auxpowConsensus;
     Consensus::Params pqConsensus;
 public:
+    // The rescue rule reads the parameters at height 0
+    void UpdatePQRescue(int nHeight, int nClaimDepth)
+    {
+        consensus.nPQRescueHeight = nHeight;
+        consensus.nPQRescueClaimDepth = nClaimDepth;
+    }
+
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
     // parameter change, or from genesis again when the height is 0.
     void UpdateCheckSigPQHeight(uint32_t nHeight)
@@ -441,6 +448,8 @@ public:
         // and by blocks of version 4 with flag 0x40 from height 100, for chains started with -checksigpqheight
         consensus.nCheckSigPQStartHeight = 100;
         consensus.nCheckSigPQSignalFlag = 0x40;
+        // claims are indexed, and the rescue rule is off unless -pqrescueheight sets it
+        consensus.fPQClaimIndex = true;
 
         // Dogecoin parameters
         consensus.fSimplifiedRewards = true;
@@ -555,4 +564,9 @@ void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime,
 void UpdateRegtestCheckSigPQHeight(uint32_t nHeight)
 {
     regTestParams.UpdateCheckSigPQHeight(nHeight);
+}
+
+void UpdateRegtestPQRescue(int nHeight, int nClaimDepth)
+{
+    regTestParams.UpdatePQRescue(nHeight, nClaimDepth);
 }

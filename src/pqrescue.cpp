@@ -1,0 +1,73 @@
+// Copyright (c) 2026 The Dogecoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include "pqrescue.h"
+
+#include "crypto/sha256.h"
+
+#include <string.h>
+
+static const unsigned char PQ_CLAIM_MARKER[2] = {'P', 'Q'};
+static const char PQ_TAG_DOMAIN[] = "pq-rescue/tag";
+static const char PQ_MAC_DOMAIN[] = "pq-rescue/mac";
+
+std::vector<unsigned char> PQClaimTag(const std::vector<unsigned char>& x)
+{
+    unsigned char hash[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write((const unsigned char*)PQ_TAG_DOMAIN, sizeof(PQ_TAG_DOMAIN) - 1)
+             .Write(x.data(), x.size()).Finalize(hash);
+    return std::vector<unsigned char>(hash, hash + PQ_CLAIM_TAG_SIZE);
+}
+
+uint256 PQClaimDest(const CScript& scriptPubKey)
+{
+    uint256 hash;
+    CSHA256().Write(scriptPubKey.data(), scriptPubKey.size()).Finalize(hash.begin());
+    return hash;
+}
+
+uint256 PQClaimMac(const std::vector<unsigned char>& x, const uint256& dest)
+{
+    uint256 hash;
+    CSHA256().Write((const unsigned char*)PQ_MAC_DOMAIN, sizeof(PQ_MAC_DOMAIN) - 1)
+             .Write(x.data(), x.size()).Write(dest.begin(), 32).Finalize(hash.begin());
+    return hash;
+}
+
+CScript PQClaimScript(const std::vector<unsigned char>& x, const CScript& scriptDest)
+{
+    const uint256 dest = PQClaimDest(scriptDest);
+    const uint256 mac = PQClaimMac(x, dest);
+    std::vector<unsigned char> data(PQ_CLAIM_MARKER, PQ_CLAIM_MARKER + 2);
+    const std::vector<unsigned char> tag = PQClaimTag(x);
+    data.insert(data.end(), tag.begin(), tag.end());
+    data.insert(data.end(), dest.begin(), dest.end());
+    data.insert(data.end(), mac.begin(), mac.end());
+    return CScript() << OP_RETURN << data;
+}
+
+bool PQParseClaim(const CScript& scriptPubKey, CPQClaim& claim)
+{
+    // OP_RETURN and one push of exactly the claim, and nothing after it
+    CScript::const_iterator pc = scriptPubKey.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data;
+    if (!scriptPubKey.GetOp(pc, opcode) || opcode != OP_RETURN)
+        return false;
+    if (!scriptPubKey.GetOp(pc, opcode, data) || pc != scriptPubKey.end())
+        return false;
+    if (data.size() != PQ_CLAIM_SIZE || memcmp(data.data(), PQ_CLAIM_MARKER, 2) != 0)
+        return false;
+
+    claim.tag.assign(data.begin() + 2, data.begin() + 2 + PQ_CLAIM_TAG_SIZE);
+    memcpy(claim.dest.begin(), &data[2 + PQ_CLAIM_TAG_SIZE], 32);
+    memcpy(claim.mac.begin(), &data[2 + PQ_CLAIM_TAG_SIZE + 32], 32);
+    return true;
+}
+
+CAmount PQRescueMaxFee(size_t nTxSize, CAmount nMaxFeePerKB)
+{
+    // by the started kilobyte, so a small transaction is allowed one unit
+    return nMaxFeePerKB * (CAmount)((nTxSize + 999) / 1000);
+}

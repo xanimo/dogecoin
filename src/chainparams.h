@@ -130,4 +130,9 @@ void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime,
  */
 void UpdateRegtestCheckSigPQHeight(uint32_t nHeight);
 
+/**
+ * Enforce the rescue rule of doc/pq-rescue.md on regtest from the given height, with claims needing the given depth.
+ */
+void UpdateRegtestPQRescue(int nHeight, int nClaimDepth);
+
 #endif // BITCOIN_CHAINPARAMS_H
