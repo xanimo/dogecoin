@@ -311,7 +311,6 @@ crypto_libdogecoin_crypto_a_SOURCES = \
   crypto/sphincs/merkle.h \
   crypto/sphincs/nistapi.h \
   crypto/sphincs/params.h \
-  crypto/sphincs/randombytes.c \
   crypto/sphincs/randombytes.h \
   crypto/sphincs/sha2.c \
   crypto/sphincs/sha2.h \

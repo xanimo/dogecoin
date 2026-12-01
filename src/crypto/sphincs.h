@@ -4,16 +4,16 @@
 
 /**
  * @file sphincs.h
- * @brief C++ wrapper for SPHINCS+-SHA2-128f-simple post-quantum signatures.
+ * @brief C++ wrapper for SPHINCS+-SHA2-128s-simple post-quantum signatures.
  *
  * SPHINCS+ is a stateless hash-based signature scheme standardized by NIST
- * as FIPS 205 (SLH-DSA). This implementation uses the SHA2-128f-simple
+ * as FIPS 205 (SLH-DSA). This implementation uses the SHA2-128s-simple
  * parameter set providing NIST Level 1 security (128-bit classical).
  *
  * Parameters:
  *   - Public key:  32 bytes
  *   - Secret key:  64 bytes
- *   - Signature:   17,088 bytes (deterministic upper bound)
+ *   - Signature:   7,856 bytes (deterministic upper bound)
  *   - Seed:        48 bytes (SK_SEED || SK_PRF || PUB_SEED)
  *   - Security:    NIST Level 1 (128-bit)
  *   - Hash:        SHA-256
@@ -31,37 +31,37 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* SPHINCS+-SHA2-128f-simple parameter constants */
+/* SPHINCS+-SHA2-128s-simple parameter constants */
 static const size_t SPHINCS_PUBLICKEY_BYTES = 32;
 static const size_t SPHINCS_SECRETKEY_BYTES = 64;
-static const size_t SPHINCS_SIG_BYTES       = 17088;
+static const size_t SPHINCS_SIG_BYTES       = 7856;
 static const size_t SPHINCS_SEED_BYTES      = 48;
 
 /* C API declarations (implemented in sphincs/sign.c) */
 extern "C" {
 
-int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_seed_keypair(
+int PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_seed_keypair(
         uint8_t *pk, uint8_t *sk, const uint8_t *seed);
 
-int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_keypair(
+int PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_keypair(
         uint8_t *pk, uint8_t *sk);
 
-int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_signature(
+int PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_signature(
         uint8_t *sig, size_t *siglen,
         const uint8_t *m, size_t mlen,
         const uint8_t *sk);
 
-int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_verify(
+int PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(
         const uint8_t *sig, size_t siglen,
         const uint8_t *m, size_t mlen,
         const uint8_t *pk);
 
-int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign(
+int PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign(
         uint8_t *sm, size_t *smlen,
         const uint8_t *m, size_t mlen,
         const uint8_t *sk);
 
-int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_open(
+int PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_open(
         uint8_t *m, size_t *mlen,
         const uint8_t *sm, size_t smlen,
         const uint8_t *pk);
@@ -69,7 +69,7 @@ int PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_open(
 } // extern "C"
 
 /**
- * SPHINCS+-SHA2-128f-simple key pair.
+ * SPHINCS+-SHA2-128s-simple key pair.
  *
  * Manages key generation, signing, and provides access to
  * public and secret key material for Dogecoin Core integration.
@@ -94,14 +94,14 @@ public:
 
     /** Generate a new random SPHINCS+ key pair. */
     bool Generate() {
-        int ret = PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_keypair(pk, sk);
+        int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_keypair(pk, sk);
         fValid = (ret == 0);
         return fValid;
     }
 
     /** Generate a SPHINCS+ key pair from a 48-byte seed (deterministic). */
     bool GenerateFromSeed(const unsigned char* seed) {
-        int ret = PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_seed_keypair(pk, sk, seed);
+        int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_seed_keypair(pk, sk, seed);
         fValid = (ret == 0);
         return fValid;
     }
@@ -112,7 +112,7 @@ public:
         if (!fValid) return false;
         sig.resize(SPHINCS_SIG_BYTES);
         size_t siglen = 0;
-        int ret = PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_signature(
+        int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_signature(
                 sig.data(), &siglen, msg, msglen, sk);
         if (ret != 0) {
             sig.clear();
@@ -128,7 +128,7 @@ public:
         if (!fValid) return false;
         sm.resize(SPHINCS_SIG_BYTES + msglen);
         size_t smlen = 0;
-        int ret = PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign(
+        int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign(
                 sm.data(), &smlen, msg, msglen, sk);
         if (ret != 0) {
             sm.clear();
@@ -177,7 +177,7 @@ inline bool CSphincsVerify(const std::vector<unsigned char>& pk,
                            const unsigned char* msg, size_t msglen,
                            const std::vector<unsigned char>& sig) {
     if (pk.size() != SPHINCS_PUBLICKEY_BYTES) return false;
-    return PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_verify(
+    return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(
             sig.data(), sig.size(), msg, msglen, pk.data()) == 0;
 }
 
@@ -193,7 +193,7 @@ inline bool CSphincsVerify(const std::vector<unsigned char>& pk,
 inline bool CSphincsVerify(const unsigned char* pk,
                            const unsigned char* msg, size_t msglen,
                            const unsigned char* sig, size_t siglen) {
-    return PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_verify(
+    return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(
             sig, siglen, msg, msglen, pk) == 0;
 }
 
@@ -210,7 +210,7 @@ inline bool CSphincsOpen(const unsigned char* pk,
                          std::vector<unsigned char>& msg_out) {
     msg_out.resize(smlen);
     size_t mlen = 0;
-    int ret = PQCLEAN_SPHINCSSHA2128FSIMPLE_CLEAN_crypto_sign_open(
+    int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_open(
             msg_out.data(), &mlen, sm, smlen, pk);
     if (ret != 0) {
         msg_out.clear();
