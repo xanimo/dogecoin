@@ -417,4 +417,66 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(activation_height, TestChain240Setup)
+{
+    // the chain is at 240; the opcode is a NOP9 until 243
+    UpdateRegtestCheckSigPQHeight(243);
+
+    CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    PQSpend s;
+
+    // two outputs locked to the Falcon key, in block 241
+    CMutableTransaction fund;
+    fund.nVersion = 1;
+    fund.vin.resize(1);
+    fund.vin[0].prevout = COutPoint(coinbaseTxns[0].GetHash(), 0);
+    fund.vout.resize(2);
+    fund.vout[0].nValue = fund.vout[1].nValue = (coinbaseTxns[0].vout[0].nValue - COIN) / 2;
+    fund.vout[0].scriptPubKey = fund.vout[1].scriptPubKey = s.scriptPubKey;
+    {
+        valtype vchSig;
+        uint256 hash = SignatureHash(scriptCoinbase, fund, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        BOOST_REQUIRE(coinbaseKey.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        fund.vin[0].scriptSig << vchSig;
+    }
+    CBlock block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, fund), scriptCoinbase);
+    BOOST_REQUIRE(chainActive.Tip()->GetBlockHash() == block.GetHash());
+    BOOST_REQUIRE_EQUAL(chainActive.Height(), 241);
+
+    // a spend carrying no signature
+    CScript scriptNoSig = CScript() << valtype(1, 0) << valtype(1, 0) << valtype(1, 0) << valtype(1, 0)
+                                    << valtype(s.redeemScript.begin(), s.redeemScript.end());
+    CMutableTransaction spend;
+    spend.nVersion = 1;
+    spend.vin.resize(1);
+    spend.vout.resize(1);
+    spend.vout[0].nValue = fund.vout[0].nValue - COIN;
+    spend.vout[0].scriptPubKey = scriptCoinbase;
+
+    // connects in block 242, where the opcode does nothing
+    spend.vin[0].prevout = COutPoint(fund.GetHash(), 0);
+    spend.vin[0].scriptSig = scriptNoSig;
+    block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, spend), scriptCoinbase);
+    BOOST_CHECK(chainActive.Tip()->GetBlockHash() == block.GetHash());
+    BOOST_CHECK_EQUAL(chainActive.Height(), 242);
+
+    // and is refused in block 243
+    spend.vin[0].prevout = COutPoint(fund.GetHash(), 1);
+    block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, spend), scriptCoinbase);
+    BOOST_CHECK(chainActive.Tip()->GetBlockHash() != block.GetHash());
+    BOOST_CHECK_EQUAL(chainActive.Height(), 242);
+
+    // where the signed spend connects
+    s.tx = spend;
+    s.tx.vin[0].scriptSig = CScript();
+    s.sig = s.Sign();
+    s.tx.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, s.tx), scriptCoinbase);
+    BOOST_CHECK(chainActive.Tip()->GetBlockHash() == block.GetHash());
+    BOOST_CHECK_EQUAL(chainActive.Height(), 243);
+
+    UpdateRegtestCheckSigPQHeight(0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -439,6 +439,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT));
         strUsage += HelpMessageOpt("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT));
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
+        strUsage += HelpMessageOpt("-checksigpqheight=<n>", "Enable OP_CHECKSIGPQVERIFY from this height and not before, 0 for genesis (regtest-only, default: 0)");
     }
     std::string debugCategories = "addrman, alert, bench, cmpctblock, coindb, db, http, libevent, lock, mempool, mempoolrej, net, proxy, prune, rand, reindex, rpc, selectcoins, tor, zmq"; // Don't translate these and qt below
     if (mode == HMM_BITCOIN_QT)
@@ -1121,6 +1122,17 @@ bool AppInitParameterInteraction()
         std::vector<std::string> vstrReplacementModes;
         boost::split(vstrReplacementModes, strReplacementModeList, boost::is_any_of(","));
         fEnableReplacement = (std::find(vstrReplacementModes.begin(), vstrReplacementModes.end(), "fee") != vstrReplacementModes.end());
+    }
+
+    if (IsArgSet("-checksigpqheight")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("-checksigpqheight may only be set on regtest.");
+        }
+        int64_t nHeight = GetArg("-checksigpqheight", 0);
+        if (nHeight != 0 && (nHeight <= 20 || nHeight > std::numeric_limits<int>::max())) {
+            return InitError("-checksigpqheight is 0 or a height above 20.");
+        }
+        UpdateRegtestCheckSigPQHeight(nHeight);
     }
 
     if (mapMultiArgs.count("-bip9params")) {

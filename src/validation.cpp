@@ -630,7 +630,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
-    const bool pqEnabled = Params().GetConsensus(chainActive.Height()).fCheckSigPQ;
+    const bool pqEnabled = Params().GetConsensus(chainActive.Height() + 1).fCheckSigPQ;
     if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
@@ -751,7 +751,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
         int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
-        if (Params().GetConsensus(chainActive.Height()).fCheckSigPQ) {
+        if (Params().GetConsensus(chainActive.Height() + 1).fCheckSigPQ) {
             nSigOpFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
         }
         int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, nSigOpFlags);
@@ -985,7 +985,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (!Params().RequireStandard()) {
             scriptVerifyFlags = GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
-        if (Params().GetConsensus(chainActive.Height()).fCheckSigPQ) {
+        if (Params().GetConsensus(chainActive.Height() + 1).fCheckSigPQ) {
             scriptVerifyFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
         }
 
