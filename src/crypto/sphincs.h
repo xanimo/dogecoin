@@ -4,11 +4,12 @@
 
 /**
  * @file sphincs.h
- * @brief C++ wrapper for SPHINCS+-SHA2-128s-simple post-quantum signatures.
+ * @brief C++ wrapper for SLH-DSA-SHA2-128s (FIPS 205) signatures.
  *
- * SPHINCS+ is a stateless hash-based signature scheme standardized by NIST
- * as FIPS 205 (SLH-DSA). This implementation uses the SHA2-128s-simple
- * parameter set providing NIST Level 1 security (128-bit classical).
+ * The PQClean SPHINCS+ round 3 code with the 128s parameters and the two
+ * changes FIPS 205 made to it. Checked against the NIST ACVP vectors for
+ * key generation and verification in sphincs_tests. Sign and Verify here
+ * are the pure interface with an empty context string.
  *
  * Parameters:
  *   - Public key:  32 bytes
@@ -17,7 +18,7 @@
  *   - Seed:        48 bytes (SK_SEED || SK_PRF || PUB_SEED)
  *   - Security:    NIST Level 1 (128-bit)
  *   - Hash:        SHA-256
- *   - Variant:     "fast" (f) with simple Merkle tree construction
+ *   - Variant:     "small" (s)
  *
  * Source: PQClean (https://github.com/PQClean/PQClean)
  * License: MIT (see src/crypto/sphincs/LICENSE)
@@ -112,8 +113,11 @@ public:
         if (!fValid) return false;
         sig.resize(SPHINCS_SIG_BYTES);
         size_t siglen = 0;
+        // pure interface, empty context: 0x00, the context length, the message
+        std::vector<unsigned char> m(2, 0);
+        m.insert(m.end(), msg, msg + msglen);
         int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_signature(
-                sig.data(), &siglen, msg, msglen, sk);
+                sig.data(), &siglen, m.data(), m.size(), sk);
         if (ret != 0) {
             sig.clear();
             return false;
@@ -165,6 +169,11 @@ public:
     bool IsValid() const { return fValid; }
 };
 
+inline bool CSphincsVerify(const unsigned char* pk,
+                           const unsigned char* msg, size_t msglen,
+                           const unsigned char* ctx, size_t ctxlen,
+                           const unsigned char* sig, size_t siglen);
+
 /**
  * Verify a detached SPHINCS+ signature.
  * @param pk      Public key (vector)
@@ -177,8 +186,7 @@ inline bool CSphincsVerify(const std::vector<unsigned char>& pk,
                            const unsigned char* msg, size_t msglen,
                            const std::vector<unsigned char>& sig) {
     if (pk.size() != SPHINCS_PUBLICKEY_BYTES) return false;
-    return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(
-            sig.data(), sig.size(), msg, msglen, pk.data()) == 0;
+    return CSphincsVerify(pk.data(), msg, msglen, NULL, 0, sig.data(), sig.size());
 }
 
 /**
@@ -193,8 +201,30 @@ inline bool CSphincsVerify(const std::vector<unsigned char>& pk,
 inline bool CSphincsVerify(const unsigned char* pk,
                            const unsigned char* msg, size_t msglen,
                            const unsigned char* sig, size_t siglen) {
+    return CSphincsVerify(pk, msg, msglen, NULL, 0, sig, siglen);
+}
+
+/** Verify over the message as given, which is slh_verify_internal of FIPS 205. */
+inline bool CSphincsVerifyInternal(const unsigned char* pk,
+                                   const unsigned char* msg, size_t msglen,
+                                   const unsigned char* sig, size_t siglen) {
     return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(
             sig, siglen, msg, msglen, pk) == 0;
+}
+
+/** Verify with a context string of up to 255 bytes, which is slh_verify of FIPS 205. */
+inline bool CSphincsVerify(const unsigned char* pk,
+                           const unsigned char* msg, size_t msglen,
+                           const unsigned char* ctx, size_t ctxlen,
+                           const unsigned char* sig, size_t siglen) {
+    if (ctxlen > 255) return false;
+    std::vector<unsigned char> m;
+    m.reserve(2 + ctxlen + msglen);
+    m.push_back(0);
+    m.push_back((unsigned char)ctxlen);
+    if (ctxlen > 0) m.insert(m.end(), ctx, ctx + ctxlen);
+    m.insert(m.end(), msg, msg + msglen);
+    return CSphincsVerifyInternal(pk, m.data(), m.size(), sig, siglen);
 }
 
 /**
