@@ -17,6 +17,7 @@
 #include "script/standard.h"
 #include "test/test_bitcoin.h"
 #include "txmempool.h"
+#include "util.h"
 #include "validation.h"
 
 #include <vector>
@@ -475,6 +476,42 @@ BOOST_FIXTURE_TEST_CASE(activation_height, TestChain240Setup)
     block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, s.tx), scriptCoinbase);
     BOOST_CHECK(chainActive.Tip()->GetBlockHash() == block.GetHash());
     BOOST_CHECK_EQUAL(chainActive.Height(), 243);
+
+    UpdateRegtestCheckSigPQHeight(0);
+}
+
+BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
+{
+    // off by height, so only signalling can enable it
+    UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
+    const Consensus::Params& params = Params().GetConsensus(chainActive.Height());
+    const int nRequired = params.nMajorityEnforceBlockUpgrade;
+    BOOST_REQUIRE_EQUAL(Params().GetConsensus(0).nCheckSigPQEnforceVersion, 7);
+    BOOST_REQUIRE(nRequired < params.nMajorityWindow);
+
+    CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    const std::vector<CMutableTransaction> noTxns;
+    BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
+
+    // one short of the threshold in version 7 blocks
+    ForceSetArg("-blockversion", "7");
+    for (int i = 0; i < nRequired - 1; i++)
+        CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 7);
+    BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
+
+    // the block that meets it enables the rule for the next one
+    CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
+    BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip()->pprev, Params()));
+
+    // and it stays on when the window no longer meets the threshold
+    ForceSetArg("-blockversion", "4");
+    for (int i = 0; i < params.nMajorityWindow - nRequired + 10; i++)
+        CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
+    BOOST_CHECK_EQUAL(chainActive.Height(), 240 + params.nMajorityWindow + 10);
+    BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
     UpdateRegtestCheckSigPQHeight(0);
 }

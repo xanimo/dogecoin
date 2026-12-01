@@ -207,6 +207,10 @@ public:
     //! (memory only) Maximum nTime in the chain upto and including this block.
     unsigned int nTimeMax;
 
+    //! (memory only) Whether OP_CHECKSIGPQVERIFY signalling has latched at this block, once computed
+    mutable bool fCheckSigPQLatched;
+    mutable bool fCheckSigPQLatchComputed;
+
     void SetNull()
     {
         phashBlock = NULL;
@@ -222,6 +226,8 @@ public:
         nStatus = 0;
         nSequenceId = 0;
         nTimeMax = 0;
+        fCheckSigPQLatched = false;
+        fCheckSigPQLatchComputed = false;
 
         nVersion = 0;
         hashMerkleRoot = uint256();

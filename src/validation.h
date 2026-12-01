@@ -357,6 +357,9 @@ int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::D
  * @return number of sigops this transaction's outputs will produce when spent
  * @see CTransaction::FetchInputs
  */
+/** Whether OP_CHECKSIGPQVERIFY is enforced in the block that follows pindexPrev, by height or by signalling */
+bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chainparams);
+
 unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ = false);
 
 /**
