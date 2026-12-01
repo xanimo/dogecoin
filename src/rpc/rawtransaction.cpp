@@ -979,7 +979,7 @@ UniValue pqkeygen(const JSONRPCRequest& request)
             "  \"redeemScript\": \"hex\",\n"
             "  \"address\": \"address\"\n"
             "}\n");
-    if (!Params().GetConsensus(0).fCheckSigPQ)
+    if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
         throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enabled on this chain");
 
     size_t nSigSize;
@@ -1012,7 +1012,7 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
             "\nSign input n of a transaction that spends an output from pqkeygen, with SIGHASH_ALL. Regtest only.\n"
             "\nResult:\n"
             "\"hex\"    (string) the transaction with the scriptSig of input n set\n");
-    if (!Params().GetConsensus(0).fCheckSigPQ)
+    if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
         throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enabled on this chain");
 
     CMutableTransaction mtx;

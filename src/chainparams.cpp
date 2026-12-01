@@ -378,7 +378,27 @@ class CRegTestParams : public CChainParams {
 private:
     Consensus::Params digishieldConsensus;
     Consensus::Params auxpowConsensus;
+    Consensus::Params pqConsensus;
 public:
+    // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
+    // parameter change, or from genesis again when the height is 0.
+    void UpdateCheckSigPQHeight(uint32_t nHeight)
+    {
+        const bool fFromGenesis = nHeight == 0;
+        assert(fFromGenesis || nHeight > auxpowConsensus.nHeightEffective);
+        consensus.fCheckSigPQ = fFromGenesis;
+        digishieldConsensus.fCheckSigPQ = fFromGenesis;
+        auxpowConsensus.fCheckSigPQ = fFromGenesis;
+        auxpowConsensus.pRight = nullptr;
+        if (fFromGenesis)
+            return;
+        pqConsensus = auxpowConsensus;
+        pqConsensus.fCheckSigPQ = true;
+        pqConsensus.nHeightEffective = nHeight;
+        pqConsensus.pLeft = nullptr;
+        auxpowConsensus.pRight = &pqConsensus;
+    }
+
     CRegTestParams() {
         strNetworkID = "regtest";
         consensus.nSubsidyHalvingInterval = 150;
@@ -527,4 +547,9 @@ void SelectParams(const std::string& network)
 void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime, int64_t nTimeout)
 {
     regTestParams.UpdateBIP9Parameters(d, nStartTime, nTimeout);
+}
+
+void UpdateRegtestCheckSigPQHeight(uint32_t nHeight)
+{
+    regTestParams.UpdateCheckSigPQHeight(nHeight);
 }
