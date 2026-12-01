@@ -762,4 +762,28 @@ BOOST_FIXTURE_TEST_CASE(post_quantum_spend_is_exempt, RescueSetup)
     BOOST_CHECK(Mine(s.tx));
 }
 
+BOOST_FIXTURE_TEST_CASE(mempool_applies_the_rule, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+
+    // why the mempool refuses a transaction, or nothing where it takes it
+    auto Refusal = [](const CMutableTransaction& tx) {
+        LOCK(cs_main);
+        CValidationState state;
+        AcceptToMemoryPool(mempool, state, MakeTransactionRef(tx), false, NULL, NULL, true, 0);
+        return state.GetRejectReason();
+    };
+
+    BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "bad-txns-pqrescue-noclaim");
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "bad-txns-pqrescue-immature");
+    MineEmpty(2);
+    BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptThief, nValue - COIN)), "bad-txns-pqrescue-destination");
+    BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN - 1)), "bad-txns-pqrescue-destination");
+    BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "");
+    BOOST_CHECK_EQUAL(mempool.size(), 1U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
