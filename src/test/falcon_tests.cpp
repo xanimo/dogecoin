@@ -24,7 +24,13 @@
  */
 
 #include "crypto/falcon.h"
+#include "data/falcon512_kat.json.h"
 #include "test/test_bitcoin.h"
+#include "utilstrencodings.h"
+
+#include <univalue.h>
+
+extern UniValue read_json(const std::string& jsondata);
 
 #include <cstring>
 #include <vector>
@@ -332,6 +338,49 @@ BOOST_AUTO_TEST_CASE(falcon512_cross_verify)
             }
         }
     }
+}
+
+// Known answers of the Falcon round 3 submission package
+BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
+{
+    UniValue tests = read_json(std::string(json_tests::falcon512_kat, json_tests::falcon512_kat + sizeof(json_tests::falcon512_kat)));
+    unsigned int n = 0;
+
+    for (unsigned int idx = 0; idx < tests.size(); idx++) {
+        const UniValue& test = tests[idx];
+        if (test.size() != 4) continue; // comment
+        std::vector<unsigned char> pk = ParseHex(test[1].get_str());
+        std::vector<unsigned char> msg = ParseHex(test[2].get_str());
+        std::vector<unsigned char> sm = ParseHex(test[3].get_str());
+        BOOST_REQUIRE_EQUAL(pk.size(), FALCON512_PUBLICKEY_BYTES);
+
+        // the signed message as published
+        std::vector<unsigned char> opened;
+        BOOST_CHECK_MESSAGE(CFalcon512Open(pk.data(), sm.data(), sm.size(), opened), "open, entry " << idx);
+        BOOST_CHECK(opened == msg);
+
+        // sm is the signature length, the nonce, the message, a header byte and the signature
+        const size_t nSigLen = ((size_t)sm[0] << 8) | sm[1];
+        BOOST_REQUIRE_EQUAL(sm.size(), 2 + FALCON512_NONCE_BYTES + msg.size() + nSigLen);
+        BOOST_REQUIRE_EQUAL(sm[2 + FALCON512_NONCE_BYTES + msg.size()], 0x29);
+
+        // the same signature detached, and padded as OP_CHECKSIGPQVERIFY takes it
+        std::vector<unsigned char> sig(1, 0x39);
+        sig.insert(sig.end(), sm.begin() + 2, sm.begin() + 2 + FALCON512_NONCE_BYTES);
+        sig.insert(sig.end(), sm.end() - (nSigLen - 1), sm.end());
+        BOOST_CHECK_MESSAGE(CFalcon512Verify(pk, msg.data(), msg.size(), sig), "verify, entry " << idx);
+        BOOST_REQUIRE(sig.size() <= 666);
+        sig.resize(666, 0);
+        BOOST_CHECK_MESSAGE(CFalcon512Verify(pk, msg.data(), msg.size(), sig), "verify padded, entry " << idx);
+
+        sig[50] ^= 1;
+        BOOST_CHECK(!CFalcon512Verify(pk, msg.data(), msg.size(), sig));
+        sig[50] ^= 1;
+        msg.push_back(0);
+        BOOST_CHECK(!CFalcon512Verify(pk, msg.data(), msg.size(), sig));
+        n++;
+    }
+    BOOST_CHECK_EQUAL(n, 20U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -70,6 +70,7 @@ JSON_TEST_FILES = \
   test/data/tx_invalid.json \
   test/data/tx_valid.json \
   test/data/sighash.json \
+  test/data/falcon512_kat.json \
   test/data/slhdsa_sha2_128s.json
 
 RAW_TEST_FILES =
