@@ -3,13 +3,18 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "crypto/falcon.h"
+#include "chainparams.h"
+#include "consensus/validation.h"
 #include "crypto/sha256.h"
+#include "key.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
 #include "script/script.h"
 #include "script/script_error.h"
 #include "script/standard.h"
 #include "test/test_bitcoin.h"
+#include "txmempool.h"
+#include "validation.h"
 
 #include <vector>
 
@@ -208,6 +213,77 @@ BOOST_AUTO_TEST_CASE(sigops)
     CScript bare = CScript() << OP_CHECKSIGPQVERIFY << OP_CHECKSIG << OP_NOP10;
     BOOST_CHECK_EQUAL(bare.GetSigOpCount(false), 1U);
     BOOST_CHECK_EQUAL(bare.GetSigOpCount(false, true), 2U);
+}
+
+BOOST_AUTO_TEST_SUITE_END()
+
+BOOST_AUTO_TEST_SUITE(checksigpq_chain_tests)
+
+static bool ToMemPool(const CMutableTransaction& tx)
+{
+    LOCK(cs_main);
+    CValidationState state;
+    return AcceptToMemoryPool(mempool, state, MakeTransactionRef(tx), false, NULL, NULL, true, 0);
+}
+
+BOOST_FIXTURE_TEST_CASE(mined_spend, TestChain240Setup)
+{
+    BOOST_REQUIRE(Params().GetConsensus(chainActive.Height()).fCheckSigPQ);
+    const bool fRequireStandardWas = fRequireStandard;
+    fRequireStandard = false; // the scriptSig is over the standard size
+
+    CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    PQSpend s;
+
+    // lock a mature coinbase to the Falcon key
+    CMutableTransaction fund;
+    fund.nVersion = 1;
+    fund.vin.resize(1);
+    fund.vin[0].prevout = COutPoint(coinbaseTxns[0].GetHash(), 0);
+    fund.vout.resize(1);
+    fund.vout[0].nValue = coinbaseTxns[0].vout[0].nValue - COIN;
+    fund.vout[0].scriptPubKey = s.scriptPubKey;
+    {
+        valtype vchSig;
+        uint256 hash = SignatureHash(scriptCoinbase, fund, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        BOOST_REQUIRE(coinbaseKey.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        fund.vin[0].scriptSig << vchSig;
+    }
+    CBlock block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, fund), scriptCoinbase);
+    BOOST_REQUIRE(chainActive.Tip()->GetBlockHash() == block.GetHash());
+
+    s.tx.vin[0].prevout = COutPoint(fund.GetHash(), 0);
+    s.tx.vout[0].nValue = fund.vout[0].nValue - COIN;
+    s.tx.vout[0].scriptPubKey = scriptCoinbase;
+    s.sig = s.Sign();
+
+    // a spend whose signature does not verify
+    CMutableTransaction bad(s.tx);
+    valtype sig = s.sig;
+    sig[100] ^= 1;
+    bad.vin[0].scriptSig = PQSpend::ScriptSig(sig, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK(!ToMemPool(bad));
+    block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, bad), scriptCoinbase);
+    BOOST_CHECK(chainActive.Tip()->GetBlockHash() != block.GetHash());
+
+    // a spend with no signature at all, which a NOP9 would let through
+    CMutableTransaction unsignedSpend(s.tx);
+    unsignedSpend.vin[0].scriptSig = CScript() << valtype(1, 0) << valtype(1, 0) << valtype(1, 0) << valtype(1, 0)
+                                               << valtype(s.redeemScript.begin(), s.redeemScript.end());
+    BOOST_CHECK(!ToMemPool(unsignedSpend));
+    block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, unsignedSpend), scriptCoinbase);
+    BOOST_CHECK(chainActive.Tip()->GetBlockHash() != block.GetHash());
+
+    // the signed spend
+    CMutableTransaction good(s.tx);
+    good.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK(ToMemPool(good));
+    block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, good), scriptCoinbase);
+    BOOST_CHECK(chainActive.Tip()->GetBlockHash() == block.GetHash());
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
+
+    fRequireStandard = fRequireStandardWas;
 }
 
 BOOST_AUTO_TEST_SUITE_END()
