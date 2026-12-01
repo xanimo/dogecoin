@@ -4,7 +4,7 @@
 
 /**
  * @file sphincs_tests.cpp
- * @brief Tests for the SPHINCS+-SHA2-128f-simple post-quantum signature scheme.
+ * @brief Tests for the SPHINCS+-SHA2-128s-simple post-quantum signature scheme.
  *
  * This test suite verifies:
  *   1. Key generation produces valid key pairs of correct sizes
@@ -370,14 +370,14 @@ BOOST_AUTO_TEST_CASE(sphincs_key_import_export)
 /**
  * Test NIST parameter compliance.
  * Verifies that the implementation matches the NIST PQC specification
- * for SPHINCS+-SHA2-128f-simple key and signature sizes.
+ * for SPHINCS+-SHA2-128s-simple key and signature sizes.
  */
 BOOST_AUTO_TEST_CASE(sphincs_nist_parameters)
 {
-    // NIST SPHINCS+-SHA2-128f-simple parameter verification
+    // NIST SPHINCS+-SHA2-128s-simple parameter verification
     BOOST_CHECK_EQUAL(SPHINCS_PUBLICKEY_BYTES, 32u);
     BOOST_CHECK_EQUAL(SPHINCS_SECRETKEY_BYTES, 64u);
-    BOOST_CHECK_EQUAL(SPHINCS_SIG_BYTES, 17088u);
+    BOOST_CHECK_EQUAL(SPHINCS_SIG_BYTES, 7856u);
     BOOST_CHECK_EQUAL(SPHINCS_SEED_BYTES, 48u);
 
     // Generate a key and verify actual sizes match
@@ -387,11 +387,11 @@ BOOST_AUTO_TEST_CASE(sphincs_nist_parameters)
     BOOST_CHECK_EQUAL(kp.GetPubKey().size(), 32u);
     BOOST_CHECK_EQUAL(kp.GetSecKey().size(), 64u);
 
-    // Signature should be exactly 17088 bytes (deterministic size for SPHINCS+)
+    // Signature should be exactly 7856 bytes (deterministic size for SPHINCS+)
     const unsigned char msg[] = "NIST parameter check";
     std::vector<unsigned char> sig;
     BOOST_CHECK(kp.Sign(msg, sizeof(msg) - 1, sig));
-    BOOST_CHECK_EQUAL(sig.size(), 17088u);
+    BOOST_CHECK_EQUAL(sig.size(), 7856u);
 }
 
 /**
