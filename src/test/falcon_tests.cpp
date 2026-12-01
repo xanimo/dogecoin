@@ -17,14 +17,13 @@
  *   8. Signed message (combined) format works
  *   9. Multiple signatures with same key are independent
  *  10. Key pair size constraints match NIST specification
- *
- * NIST KAT reference checksums (for future deterministic validation):
- *   nistkat-sha256:     da27fe8a462de7307ddf1f9b00072a457d9c5b14e838c148fbe2662094b9a2ca
- *   testvectors-sha256: e6d6d5b0ee34ccdeabfc9d7e5487adafedec13b425f2fe991a1fa6efff3be68a
+ *  11. Keys and signatures of the round 3 submission are reproduced from its seeds
  */
 
+#include "crypto/aes.h"
 #include "crypto/falcon.h"
 #include "data/falcon512_kat.json.h"
+#include "random.h"
 #include "test/test_bitcoin.h"
 #include "utilstrencodings.h"
 
@@ -32,10 +31,68 @@
 
 extern UniValue read_json(const std::string& jsondata);
 
+#include <algorithm>
 #include <cstring>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
+
+namespace {
+
+// The AES-256 CTR_DRBG of rng.c in the NIST submission packages, which the known answers were made with
+struct KatDrbg {
+    unsigned char key[32];
+    unsigned char v[16];
+
+    void Block(unsigned char* out)
+    {
+        for (int i = 15; i >= 0 && ++v[i] == 0; i--) {}
+        AES256Encrypt(key).Encrypt(out, v);
+    }
+    void Update(const unsigned char* data)
+    {
+        unsigned char temp[48];
+        for (int i = 0; i < 3; i++)
+            Block(temp + 16 * i);
+        for (int i = 0; data != NULL && i < 48; i++)
+            temp[i] ^= data[i];
+        memcpy(key, temp, 32);
+        memcpy(v, temp + 32, 16);
+    }
+    void Init(const unsigned char* seed)
+    {
+        memset(key, 0, sizeof(key));
+        memset(v, 0, sizeof(v));
+        Update(seed);
+    }
+    void Generate(unsigned char* out, size_t n)
+    {
+        unsigned char block[16];
+        for (; n > 0; n -= std::min<size_t>(n, 16), out += 16) {
+            Block(block);
+            memcpy(out, block, std::min<size_t>(n, 16));
+        }
+        Update(NULL);
+    }
+};
+
+KatDrbg katDrbg;
+bool fKatDrbg = false;
+
+} // namespace
+
+// Defined here, the linker takes this for the test binary and leaves crypto/falcon/randombytes.c
+// in its archive. Falcon and SLH-DSA draw from the node's generator, or from the DRBG while a
+// known answer is being reproduced.
+extern "C" int PQCLEAN_randombytes(uint8_t* output, size_t n)
+{
+    if (fKatDrbg) {
+        katDrbg.Generate(output, n);
+    } else {
+        GetRandBytes(output, n);
+    }
+    return 0;
+}
 
 BOOST_FIXTURE_TEST_SUITE(falcon_tests, BasicTestingSetup)
 
@@ -348,11 +405,15 @@ BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
 
     for (unsigned int idx = 0; idx < tests.size(); idx++) {
         const UniValue& test = tests[idx];
-        if (test.size() != 4) continue; // comment
-        std::vector<unsigned char> pk = ParseHex(test[1].get_str());
-        std::vector<unsigned char> msg = ParseHex(test[2].get_str());
-        std::vector<unsigned char> sm = ParseHex(test[3].get_str());
+        if (test.size() != 6) continue; // comment
+        std::vector<unsigned char> seed = ParseHex(test[1].get_str());
+        std::vector<unsigned char> pk = ParseHex(test[2].get_str());
+        std::vector<unsigned char> sk = ParseHex(test[3].get_str());
+        std::vector<unsigned char> msg = ParseHex(test[4].get_str());
+        std::vector<unsigned char> sm = ParseHex(test[5].get_str());
+        BOOST_REQUIRE_EQUAL(seed.size(), 48U);
         BOOST_REQUIRE_EQUAL(pk.size(), FALCON512_PUBLICKEY_BYTES);
+        BOOST_REQUIRE_EQUAL(sk.size(), FALCON512_SECRETKEY_BYTES);
 
         // the signed message as published
         std::vector<unsigned char> opened;
@@ -369,6 +430,19 @@ BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
         sig.insert(sig.end(), sm.begin() + 2, sm.begin() + 2 + FALCON512_NONCE_BYTES);
         sig.insert(sig.end(), sm.end() - (nSigLen - 1), sm.end());
         BOOST_CHECK_MESSAGE(CFalcon512Verify(pk, msg.data(), msg.size(), sig), "verify, entry " << idx);
+
+        // key generation and signing from the seed give the same key pair and the same signature
+        katDrbg.Init(seed.data());
+        fKatDrbg = true;
+        CFalcon512KeyPair kp;
+        std::vector<unsigned char> made;
+        const bool fMade = kp.Generate() && kp.Sign(msg.data(), msg.size(), made);
+        fKatDrbg = false;
+        BOOST_REQUIRE(fMade);
+        BOOST_CHECK_MESSAGE(kp.GetPubKey() == pk, "public key, entry " << idx);
+        BOOST_CHECK_MESSAGE(kp.GetSecKey() == sk, "secret key, entry " << idx);
+        BOOST_CHECK_MESSAGE(made == sig, "signature, entry " << idx);
+
         BOOST_REQUIRE(sig.size() <= 666);
         sig.resize(666, 0);
         BOOST_CHECK_MESSAGE(CFalcon512Verify(pk, msg.data(), msg.size(), sig), "verify padded, entry " << idx);
