@@ -8,6 +8,7 @@
 #include "primitives/transaction.h"
 #include "crypto/falcon.h"
 #include "crypto/ripemd160.h"
+#include "crypto/sphincs.h"
 #include "crypto/sha1.h"
 #include "crypto/sha256.h"
 #include "pubkey.h"
@@ -444,31 +445,44 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                         break;
                     }
 
-                    // (sig0 sig1 pk0 pk1 commitment -- sig0 sig1 pk0 pk1 commitment)
+                    // (sig.. pk.. commitment -- sig.. pk.. commitment)
                     // The stack is left as it was, as with any redefined NOP.
-                    if (stack.size() < 5)
+                    if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
 
                     // commitment is the algorithm byte then SHA256 of the key
                     const valtype& vchCommit = stacktop(-1);
-                    if (vchCommit.size() != 33 || vchCommit[0] != PQ_ALG_FALCON512)
+                    size_t nPubKeySize, nSigSize;
+                    if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512) {
+                        nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
+                        nSigSize = PQ_FALCON512_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SPHINCS128S) {
+                        nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
+                        nSigSize = PQ_SPHINCS128S_SIG_SIZE + 1;
+                    } else {
                         return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
+                    }
 
-                    // One split only, so the pushes cannot be redistributed.
-                    const valtype& vchPk1 = stacktop(-2);
-                    const valtype& vchPk0 = stacktop(-3);
-                    const valtype& vchSig1 = stacktop(-4);
-                    const valtype& vchSig0 = stacktop(-5);
-                    if (vchPk0.size() != MAX_SCRIPT_ELEMENT_SIZE ||
-                        vchPk1.size() != PQ_FALCON512_PUBKEY_SIZE - MAX_SCRIPT_ELEMENT_SIZE ||
-                        vchSig0.size() != MAX_SCRIPT_ELEMENT_SIZE ||
-                        vchSig1.size() != PQ_FALCON512_SIG_SIZE + 1 - MAX_SCRIPT_ELEMENT_SIZE)
-                        return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                    // Key and signature are each cut into full pushes and one
+                    // remainder, so the bytes cannot be redistributed.
+                    const size_t nPubKeyItems = (nPubKeySize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+                    const size_t nSigItems = (nSigSize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+                    if (stack.size() < 1 + nPubKeyItems + nSigItems)
+                        return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
 
-                    valtype vchPubKey(vchPk0);
-                    vchPubKey.insert(vchPubKey.end(), vchPk1.begin(), vchPk1.end());
-                    valtype vchSig(vchSig0);
-                    vchSig.insert(vchSig.end(), vchSig1.begin(), vchSig1.end());
+                    valtype vchPubKey, vchSig;
+                    for (size_t i = 0; i < nPubKeyItems; i++) {
+                        const valtype& vch = stacktop(-(int)(1 + nPubKeyItems - i));
+                        if (vch.size() != std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, nPubKeySize - vchPubKey.size()))
+                            return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                        vchPubKey.insert(vchPubKey.end(), vch.begin(), vch.end());
+                    }
+                    for (size_t i = 0; i < nSigItems; i++) {
+                        const valtype& vch = stacktop(-(int)(1 + nPubKeyItems + nSigItems - i));
+                        if (vch.size() != std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, nSigSize - vchSig.size()))
+                            return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                        vchSig.insert(vchSig.end(), vch.begin(), vch.end());
+                    }
 
                     unsigned char hashPubKey[CSHA256::OUTPUT_SIZE];
                     CSHA256().Write(vchPubKey.data(), vchPubKey.size()).Finalize(hashPubKey);
@@ -1320,16 +1334,26 @@ bool TransactionSignatureChecker::CheckSig(const vector<unsigned char>& vchSigIn
 
 bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<unsigned char>& vchSigIn, const vector<unsigned char>& vchPubKey, const CScript& scriptCode) const
 {
-    if (alg != PQ_ALG_FALCON512)
+    size_t nPubKeySize, nSigSize;
+    if (alg == PQ_ALG_FALCON512) {
+        // Padded form only: the verifier also takes the unpadded encoding of the same signature.
+        nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
+        nSigSize = PQ_FALCON512_SIG_SIZE;
+    } else if (alg == PQ_ALG_SPHINCS128S) {
+        nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
+        nSigSize = PQ_SPHINCS128S_SIG_SIZE;
+    } else {
         return false;
-    // Padded form only: the verifier also takes the unpadded encoding of the same signature.
-    if (vchPubKey.size() != PQ_FALCON512_PUBKEY_SIZE || vchSigIn.size() != PQ_FALCON512_SIG_SIZE + 1)
+    }
+    if (vchPubKey.size() != nPubKeySize || vchSigIn.size() != nSigSize + 1)
         return false;
 
     int nHashType = vchSigIn.back();
     uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_BASE, this->txdata);
 
-    return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), PQ_FALCON512_SIG_SIZE);
+    if (alg == PQ_ALG_FALCON512)
+        return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
+    return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
 }
 
 bool TransactionSignatureChecker::CheckLockTime(const CScriptNum& nLockTime) const

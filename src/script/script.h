@@ -25,6 +25,9 @@ static const unsigned int MAX_SCRIPT_ELEMENT_SIZE = 520;
 static const unsigned char PQ_ALG_FALCON512 = 0x01;
 static const unsigned int PQ_FALCON512_PUBKEY_SIZE = 897;
 static const unsigned int PQ_FALCON512_SIG_SIZE = 666;
+static const unsigned char PQ_ALG_SPHINCS128S = 0x02;
+static const unsigned int PQ_SPHINCS128S_PUBKEY_SIZE = 32;
+static const unsigned int PQ_SPHINCS128S_SIG_SIZE = 7856;
 
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;
