@@ -6,6 +6,7 @@
 #include "interpreter.h"
 
 #include "primitives/transaction.h"
+#include "crypto/falcon.h"
 #include "crypto/ripemd160.h"
 #include "crypto/sha1.h"
 #include "crypto/sha256.h"
@@ -427,10 +428,56 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                 }
 
                 case OP_NOP1: case OP_NOP4: case OP_NOP5:
-                case OP_NOP6: case OP_NOP7: case OP_NOP8: case OP_NOP9: case OP_NOP10:
+                case OP_NOP6: case OP_NOP7: case OP_NOP8: case OP_NOP10:
                 {
                     if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS)
                         return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                }
+                break;
+
+                case OP_CHECKSIGPQVERIFY:
+                {
+                    if (!(flags & SCRIPT_VERIFY_CHECKSIGPQ)) {
+                        // not enabled; treat as a NOP9
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_NOPS)
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_NOPS);
+                        break;
+                    }
+
+                    // (sig0 sig1 pk0 pk1 commitment -- sig0 sig1 pk0 pk1 commitment)
+                    // The stack is left as it was, as with any redefined NOP.
+                    if (stack.size() < 5)
+                        return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    // commitment is the algorithm byte then SHA256 of the key
+                    const valtype& vchCommit = stacktop(-1);
+                    if (vchCommit.size() != 33 || vchCommit[0] != PQ_ALG_FALCON512)
+                        return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
+
+                    // One split only, so the pushes cannot be redistributed.
+                    const valtype& vchPk1 = stacktop(-2);
+                    const valtype& vchPk0 = stacktop(-3);
+                    const valtype& vchSig1 = stacktop(-4);
+                    const valtype& vchSig0 = stacktop(-5);
+                    if (vchPk0.size() != MAX_SCRIPT_ELEMENT_SIZE ||
+                        vchPk1.size() != PQ_FALCON512_PUBKEY_SIZE - MAX_SCRIPT_ELEMENT_SIZE ||
+                        vchSig0.size() != MAX_SCRIPT_ELEMENT_SIZE ||
+                        vchSig1.size() != PQ_FALCON512_SIG_SIZE + 1 - MAX_SCRIPT_ELEMENT_SIZE)
+                        return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+
+                    valtype vchPubKey(vchPk0);
+                    vchPubKey.insert(vchPubKey.end(), vchPk1.begin(), vchPk1.end());
+                    valtype vchSig(vchSig0);
+                    vchSig.insert(vchSig.end(), vchSig1.begin(), vchSig1.end());
+
+                    unsigned char hashPubKey[CSHA256::OUTPUT_SIZE];
+                    CSHA256().Write(vchPubKey.data(), vchPubKey.size()).Finalize(hashPubKey);
+                    if (memcmp(hashPubKey, &vchCommit[1], sizeof(hashPubKey)) != 0)
+                        return set_error(serror, SCRIPT_ERR_PQ_PUBKEY);
+
+                    CScript scriptCode(pbegincodehash, pend);
+                    if (!checker.CheckPQSig(vchCommit[0], vchSig, vchPubKey, scriptCode))
+                        return set_error(serror, SCRIPT_ERR_PQ_SIG);
                 }
                 break;
 
@@ -1269,6 +1316,20 @@ bool TransactionSignatureChecker::CheckSig(const vector<unsigned char>& vchSigIn
         return false;
 
     return true;
+}
+
+bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<unsigned char>& vchSigIn, const vector<unsigned char>& vchPubKey, const CScript& scriptCode) const
+{
+    if (alg != PQ_ALG_FALCON512)
+        return false;
+    // Padded form only: the verifier also takes the unpadded encoding of the same signature.
+    if (vchPubKey.size() != PQ_FALCON512_PUBKEY_SIZE || vchSigIn.size() != PQ_FALCON512_SIG_SIZE + 1)
+        return false;
+
+    int nHashType = vchSigIn.back();
+    uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_BASE, this->txdata);
+
+    return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), PQ_FALCON512_SIG_SIZE);
 }
 
 bool TransactionSignatureChecker::CheckLockTime(const CScriptNum& nLockTime) const

@@ -21,6 +21,11 @@
 // Maximum number of bytes pushable to the stack
 static const unsigned int MAX_SCRIPT_ELEMENT_SIZE = 520;
 
+// OP_CHECKSIGPQVERIFY: algorithm byte, and the one key and signature size it takes
+static const unsigned char PQ_ALG_FALCON512 = 0x01;
+static const unsigned int PQ_FALCON512_PUBKEY_SIZE = 897;
+static const unsigned int PQ_FALCON512_SIG_SIZE = 666;
+
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;
 
@@ -174,7 +179,8 @@ enum opcodetype
     OP_NOP6 = 0xb5,
     OP_NOP7 = 0xb6,
     OP_NOP8 = 0xb7,
-    OP_NOP9 = 0xb8,
+    OP_CHECKSIGPQVERIFY = 0xb8,
+    OP_NOP9 = OP_CHECKSIGPQVERIFY,
     OP_NOP10 = 0xb9,
 
 

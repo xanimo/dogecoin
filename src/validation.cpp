@@ -979,6 +979,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (!Params().RequireStandard()) {
             scriptVerifyFlags = GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
+        if (Params().GetConsensus(chainActive.Height()).fCheckSigPQ) {
+            scriptVerifyFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
+        }
 
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -1913,6 +1916,10 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     if (IsWitnessEnabled(pindex->pprev, consensus)) {
         flags |= SCRIPT_VERIFY_WITNESS;
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    if (chainparams.GetConsensus(pindex->nHeight).fCheckSigPQ) {
+        flags |= SCRIPT_VERIFY_CHECKSIGPQ;
     }
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;

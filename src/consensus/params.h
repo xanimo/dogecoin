@@ -80,6 +80,7 @@ struct Params {
     int32_t nAuxpowChainId;
     bool fStrictChainId;
     bool fAllowLegacyBlocks;
+    bool fCheckSigPQ = false; // OP_NOP9 is OP_CHECKSIGPQVERIFY
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use
