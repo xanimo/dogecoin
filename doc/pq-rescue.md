@@ -1,6 +1,8 @@
 # moving a hashed output to a post-quantum key
 
-a design, not an implementation. nothing here is in consensus.
+implemented on regtest only, where claims are indexed and the spend rule is
+off unless -pqrescueheight sets a height. nothing here is in consensus on
+mainnet or testnet.
 
 an output paying to a hash keeps its public key or redeem script secret until
 it is spent, so a quantum attacker has nothing to work on while it sits. the
@@ -73,10 +75,11 @@ blocks, is a placeholder.
 
 ## what a node stores
 
-an index from t to the claims under it in chain order, d and mac which is 64
-bytes a claim and its position, undone
-on disconnect like any other block data. looking up a spend costs one SHA256
-per claim under its t. nothing caps the number of claims under one t, since a
+an index from t to the claims under it in chain order, which is d, mac and the
+hash of the block for each claim, keyed by t and the claim's position. nothing
+is erased on a disconnect: a lookup reads only the entries whose block is an
+ancestor of the block being checked, so an entry from an abandoned branch is
+never honoured. looking up a spend costs one SHA256 per claim under its t. nothing caps the number of claims under one t, since a
 cap would let an attacker crowd out the owner; the cost of filling it is the
 attacker's fees.
 
@@ -110,7 +113,8 @@ wrong address.
 
 ## open
 
-the depth N and the fee cap F.
+the depth N and the fee cap F. the code has 1440 blocks and 1 doge per started
+kilobyte as placeholders.
 
 whether activation is one flag day or the two phases of BIP 361, the first of
 which stops new payments to outputs that are not post-quantum.
