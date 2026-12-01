@@ -6,6 +6,7 @@
 #include "chainparams.h"
 #include "consensus/validation.h"
 #include "crypto/sha256.h"
+#include "crypto/sphincs.h"
 #include "key.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
@@ -170,7 +171,7 @@ BOOST_AUTO_TEST_CASE(commitment)
     valtype pubkey = s.key.GetPubKey();
 
     // unknown algorithm byte
-    CScript redeem = PQSpend::Redeem(0x02, pubkey);
+    CScript redeem = PQSpend::Redeem(0x03, pubkey);
     s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
 
@@ -213,6 +214,60 @@ BOOST_AUTO_TEST_CASE(sigops)
     CScript bare = CScript() << OP_CHECKSIGPQVERIFY << OP_CHECKSIG << OP_NOP10;
     BOOST_CHECK_EQUAL(bare.GetSigOpCount(false), 1U);
     BOOST_CHECK_EQUAL(bare.GetSigOpCount(false, true), 2U);
+}
+
+BOOST_AUTO_TEST_CASE(sphincs)
+{
+    PQSpend s; // for the transaction only
+    CSphincsKeyPair key;
+    BOOST_REQUIRE(key.Generate());
+    valtype pubkey = key.GetPubKey();
+    CScript redeem = PQSpend::Redeem(PQ_ALG_SPHINCS128S, pubkey);
+    // sixteen signature pushes, the key and the commitment to clear
+    redeem = CScript(redeem.begin(), redeem.begin() + 35);
+    for (int i = 0; i < 9; i++) redeem << OP_2DROP;
+    redeem << OP_1;
+    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+
+    uint256 hash = SignatureHash(redeem, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_BASE);
+    valtype sig;
+    BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig));
+    BOOST_REQUIRE_EQUAL(sig.size(), PQ_SPHINCS128S_SIG_SIZE);
+    sig.push_back(SIGHASH_ALL);
+
+    struct Build {
+        static CScript ScriptSig(const valtype& sig, const valtype& pubkey, const CScript& redeem, size_t first = MAX_SCRIPT_ELEMENT_SIZE)
+        {
+            CScript scriptSig;
+            size_t pos = 0;
+            for (size_t n = first; pos < sig.size(); n = MAX_SCRIPT_ELEMENT_SIZE) {
+                n = std::min(n, sig.size() - pos);
+                scriptSig << valtype(sig.begin() + pos, sig.begin() + pos + n);
+                pos += n;
+            }
+            return scriptSig << pubkey << valtype(redeem.begin(), redeem.end());
+        }
+    };
+
+    CScript scriptSig = Build::ScriptSig(sig, pubkey, redeem);
+    BOOST_CHECK(scriptSig.size() <= MAX_SCRIPT_SIZE);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), 1U);
+
+    valtype bad = sig;
+    bad[4000] ^= 1;
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
+
+    // the same bytes with the first push one short
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(sig, pubkey, redeem, MAX_SCRIPT_ELEMENT_SIZE - 1)), SCRIPT_ERR_PQ_ENCODING);
+
+    CSphincsKeyPair other;
+    BOOST_REQUIRE(other.Generate());
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(sig, other.GetPubKey(), redeem)), SCRIPT_ERR_PQ_PUBKEY);
+
+    CScript scriptSigGood = Build::ScriptSig(sig, pubkey, redeem);
+    s.tx.vout[0].nValue += 1;
+    BOOST_CHECK_EQUAL(s.Run(scriptSigGood), SCRIPT_ERR_PQ_SIG);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
