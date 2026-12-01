@@ -33,6 +33,7 @@
 
 #include <assert.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -120,11 +121,11 @@ bool read_stdin(std::vector<char> &data) {
     return length==0;
 }
 
-int main(int argc, char **argv)
+/** One input: a test id, then what that test reads. The buffer is a copy, since it is consumed. */
+static int test_one_input(std::vector<char> buffer)
 {
-    ECCVerifyHandle globalVerifyHandle;
-    std::vector<char> buffer;
-    if (!read_stdin(buffer)) return 0;
+    // Once for the process. Under libFuzzer one process runs every input.
+    static ECCVerifyHandle globalVerifyHandle;
 
     if (buffer.size() < sizeof(uint32_t)) return 0;
 
@@ -442,7 +443,17 @@ int main(int argc, char **argv)
             } catch (const std::ios_base::failure& e) {return 0;}
 
             SelectParams(CBaseChainParams::REGTEST);
-            BuildFuzzChain();
+            // Once for the process: a second chain would leave the first in mapBlockIndex,
+            // where a hash still finds it, and off the active chain.
+            static bool fChainBuilt = false;
+            if (!fChainBuilt) {
+                BuildFuzzChain();
+                // Registered before a node is initialized, or the signal has no slot,
+                // InitializeNode does nothing and the per-peer state the dispatcher
+                // dereferences on its way out is never created.
+                RegisterNodeSignals(GetNodeSignals());
+                fChainBuilt = true;
+            }
 
             const CBlockIndex* stop_index;
             {
@@ -476,9 +487,6 @@ int main(int argc, char **argv)
                                                       : NODE_NETWORK;
             CNode node(0, services, 0, INVALID_SOCKET, CAddress(), 0, 0, CAddress(), "", true);
             node.SetSendVersion(PROTOCOL_VERSION);
-            // Registered first, or the signal has no slot, InitializeNode does nothing and the
-            // per-peer state the dispatcher dereferences on its way out is never created.
-            RegisterNodeSignals(GetNodeSignals());
             GetNodeSignals().InitializeNode(&node, connman);
             node.nVersion = PROTOCOL_VERSION;
             node.fSuccessfullyConnected = true;
@@ -509,7 +517,11 @@ int main(int argc, char **argv)
                 const int64_t blocks = (int64_t)stop_index->nHeight - (int64_t)start_height + 1;
                 in_spec = blocks >= 1 && blocks <= 1000;   // MAX_GETSPTWEAKS_SIZE, the limit the DIP states
             }
-            assert(node.fDisconnect == !in_spec);
+            const bool fDisconnect = node.fDisconnect;
+            // The next input's node has this one's id, and is to start with no state.
+            bool fUpdateConnectionTime = false;
+            GetNodeSignals().FinalizeNode(node.GetId(), fUpdateConnectionTime);
+            assert(fDisconnect == !in_spec);
 
             // There is no tweak index here, so the handler stops before it reads one and the
             // serving loop, the walk to each ancestor and the stop on a full send buffer are not
@@ -522,3 +534,27 @@ int main(int argc, char **argv)
     return 0;
 }
 
+#ifdef FUZZ_LIBFUZZER
+// Built with -fsanitize=fuzzer, which brings main. An input has the form the other entry
+// reads from stdin, so a corpus serves both. FUZZ_TEST_ID keeps a run to one test: an input
+// for another is turned away and stays out of the corpus.
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
+{
+    static const char* only = getenv("FUZZ_TEST_ID");
+    if (only != NULL) {
+        uint32_t test_id = 0xffffffff;
+        if (size >= sizeof(test_id)) memcpy(&test_id, data, sizeof(test_id));
+        if (test_id != (uint32_t)atoi(only)) return -1;
+    }
+    if (size > (1 << 20)) return -1;
+    test_one_input(std::vector<char>(data, data + size));
+    return 0;
+}
+#else
+int main(int argc, char **argv)
+{
+    std::vector<char> buffer;
+    if (!read_stdin(buffer)) return 0;
+    return test_one_input(buffer);
+}
+#endif
