@@ -194,4 +194,20 @@ BOOST_AUTO_TEST_CASE(flag_off)
                       SCRIPT_ERR_OK);
 }
 
+BOOST_AUTO_TEST_CASE(sigops)
+{
+    PQSpend s;
+    CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+
+    // counted once, and only where the opcode is enabled
+    BOOST_CHECK_EQUAL(s.redeemScript.GetSigOpCount(true), 0U);
+    BOOST_CHECK_EQUAL(s.redeemScript.GetSigOpCount(true, true), 1U);
+    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig), 0U);
+    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), 1U);
+
+    CScript bare = CScript() << OP_CHECKSIGPQVERIFY << OP_CHECKSIG << OP_NOP10;
+    BOOST_CHECK_EQUAL(bare.GetSigOpCount(false), 1U);
+    BOOST_CHECK_EQUAL(bare.GetSigOpCount(false, true), 2U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
