@@ -28,11 +28,18 @@
  */
 
 #include "crypto/sphincs.h"
+#include "data/slhdsa_sha2_128s.json.h"
 #include "test/test_bitcoin.h"
+#include "utilstrencodings.h"
+
+#include <univalue.h>
+
+extern UniValue read_json(const std::string& jsondata);
 
 #include <cstring>
 #include <vector>
 
+#include <boost/algorithm/string.hpp>
 #include <boost/test/unit_test.hpp>
 
 BOOST_FIXTURE_TEST_SUITE(sphincs_tests, BasicTestingSetup)
@@ -91,7 +98,7 @@ BOOST_AUTO_TEST_CASE(sphincs_deterministic_keygen)
  * Verifies the implementation produces the expected key pair bytes.
  * The seed is [SK_SEED(16) || SK_PRF(16) || PUB_SEED(16)] = 48 bytes.
  */
-BOOST_AUTO_TEST_CASE(sphincs_nist_kat_keygen)
+BOOST_AUTO_TEST_CASE(sphincs_seed_keygen)
 {
     // All-zero seed for deterministic generation
     unsigned char seed[48];
@@ -137,7 +144,7 @@ BOOST_AUTO_TEST_CASE(sphincs_nist_kat_keygen)
  * NIST KAT test: sequential seed pattern.
  * Uses seed = {0x00, 0x01, 0x02, ..., 0x2F} (standard NIST KAT first seed).
  */
-BOOST_AUTO_TEST_CASE(sphincs_nist_kat_sequential_seed)
+BOOST_AUTO_TEST_CASE(sphincs_sequential_seed)
 {
     unsigned char seed[48];
     for (int i = 0; i < 48; i++) {
@@ -425,6 +432,52 @@ BOOST_AUTO_TEST_CASE(sphincs_cross_verify)
             }
         }
     }
+}
+
+// NIST ACVP vectors for SLH-DSA-SHA2-128s (FIPS 205)
+BOOST_AUTO_TEST_CASE(slhdsa_acvp_vectors)
+{
+    UniValue tests = read_json(std::string(json_tests::slhdsa_sha2_128s, json_tests::slhdsa_sha2_128s + sizeof(json_tests::slhdsa_sha2_128s)));
+    unsigned int nKeyGen = 0, nValid = 0, nInvalid = 0;
+
+    for (unsigned int idx = 0; idx < tests.size(); idx++) {
+        const UniValue& test = tests[idx];
+        if (test.size() < 2) continue; // comment
+        const std::string kind = test[0].get_str();
+
+        if (kind == "keygen") {
+            std::vector<unsigned char> seed = ParseHex(test[1].get_str());
+            std::vector<unsigned char> skPrf = ParseHex(test[2].get_str());
+            std::vector<unsigned char> pkSeed = ParseHex(test[3].get_str());
+            seed.insert(seed.end(), skPrf.begin(), skPrf.end());
+            seed.insert(seed.end(), pkSeed.begin(), pkSeed.end());
+            BOOST_REQUIRE_EQUAL(seed.size(), SPHINCS_SEED_BYTES);
+
+            CSphincsKeyPair kp;
+            BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
+            BOOST_CHECK_MESSAGE(HexStr(kp.GetSecKey()) == boost::algorithm::to_lower_copy(test[4].get_str()), "keygen sk, vector " << idx);
+            BOOST_CHECK_MESSAGE(HexStr(kp.GetPubKey()) == boost::algorithm::to_lower_copy(test[5].get_str()), "keygen pk, vector " << idx);
+            nKeyGen++;
+        } else if (kind == "sigver") {
+            const bool fExternal = test[1].get_str() == "external";
+            std::vector<unsigned char> pk = ParseHex(test[2].get_str());
+            std::vector<unsigned char> msg = ParseHex(test[3].get_str());
+            std::vector<unsigned char> ctx = ParseHex(test[4].get_str());
+            std::vector<unsigned char> sig = ParseHex(test[5].get_str());
+            const bool fValid = test[6].get_bool();
+
+            bool fResult;
+            if (fExternal)
+                fResult = CSphincsVerify(pk.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), sig.data(), sig.size());
+            else
+                fResult = CSphincsVerifyInternal(pk.data(), msg.data(), msg.size(), sig.data(), sig.size());
+            BOOST_CHECK_MESSAGE(fResult == fValid, "sigver vector " << idx << ": " << test[7].get_str());
+            (fValid ? nValid : nInvalid)++;
+        }
+    }
+    BOOST_CHECK_EQUAL(nKeyGen, 10U);
+    BOOST_CHECK_EQUAL(nValid, 18U);
+    BOOST_CHECK_EQUAL(nInvalid, 24U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

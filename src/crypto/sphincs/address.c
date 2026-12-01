@@ -44,6 +44,8 @@ void copy_subtree_addr(uint32_t out[8], const uint32_t in[8]) {
  * we're talking about.
  */
 void set_keypair_addr(uint32_t addr[8], uint32_t keypair) {
+    /* two bytes: a tree of height 9 has key pairs past 255 */
+    ((unsigned char *)addr)[SPX_OFFSET_KP_ADDR2] = (unsigned char)(keypair >> 8);
     ((unsigned char *)addr)[SPX_OFFSET_KP_ADDR1] = (unsigned char)keypair;
 }
 
@@ -53,6 +55,7 @@ void set_keypair_addr(uint32_t addr[8], uint32_t keypair) {
  */
 void copy_keypair_addr(uint32_t out[8], const uint32_t in[8]) {
     memcpy( out, in, SPX_OFFSET_TREE + 8 );
+    ((unsigned char *)out)[SPX_OFFSET_KP_ADDR2] = ((unsigned char *)in)[SPX_OFFSET_KP_ADDR2];
     ((unsigned char *)out)[SPX_OFFSET_KP_ADDR1] = ((unsigned char *)in)[SPX_OFFSET_KP_ADDR1];
 }
 
