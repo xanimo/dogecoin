@@ -7,7 +7,9 @@
 #include "consensus/validation.h"
 #include "crypto/sha256.h"
 #include "crypto/sphincs.h"
+#include "consensus/consensus.h"
 #include "key.h"
+#include "policy/policy.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
 #include "script/script.h"
@@ -270,6 +272,49 @@ BOOST_AUTO_TEST_CASE(sphincs)
     BOOST_CHECK_EQUAL(s.Run(scriptSigGood), SCRIPT_ERR_PQ_SIG);
 }
 
+BOOST_AUTO_TEST_CASE(standardness)
+{
+    PQSpend s;
+    s.tx.vout[0].scriptPubKey = GetScriptForDestination(CKeyID(uint160()));
+    s.tx.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK(IsPQSpend(s.tx.vin[0].scriptSig));
+
+    // a Falcon spend is under the existing scriptSig limit either way
+    std::string reason;
+    BOOST_CHECK(s.tx.vin[0].scriptSig.size() <= 1650);
+    BOOST_CHECK(IsStandardTx(s.tx, reason, false, false));
+    BOOST_CHECK(IsStandardTx(s.tx, reason, false, true));
+
+    // the allowance is for this redeem script only
+    CMutableTransaction other(s.tx);
+    other.vin[0].scriptSig = CScript() << valtype(520, 0) << valtype(520, 0) << valtype(520, 0) << valtype(520, 0);
+    BOOST_CHECK(!IsPQSpend(other.vin[0].scriptSig));
+    BOOST_CHECK(!IsStandardTx(other, reason, false, true));
+    BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+
+    // an SLH-DSA spend fits where the opcode is enabled, and one more push does not
+    valtype commit(33, 0);
+    commit[0] = PQ_ALG_SPHINCS128S;
+    CScript redeem = CScript() << commit << OP_CHECKSIGPQVERIFY;
+    for (int i = 0; i < 9; i++) redeem << OP_2DROP;
+    redeem << OP_1;
+    CScript scriptSig;
+    for (int i = 0; i < 15; i++) scriptSig << valtype(520, 0);
+    scriptSig << valtype(57, 0) << valtype(32, 0);
+    CScript longer = CScript() << valtype(520, 0);
+    longer += scriptSig;
+    scriptSig << valtype(redeem.begin(), redeem.end());
+    longer << valtype(redeem.begin(), redeem.end());
+    other.vin[0].scriptSig = scriptSig;
+    BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
+    BOOST_CHECK(!IsStandardTx(other, reason, false, false));
+    BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+    BOOST_CHECK(IsStandardTx(other, reason, false, true));
+    other.vin[0].scriptSig = longer;
+    BOOST_CHECK(!IsStandardTx(other, reason, false, true));
+    BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+}
+
 BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(checksigpq_chain_tests)
@@ -339,6 +384,37 @@ BOOST_FIXTURE_TEST_CASE(mined_spend, TestChain240Setup)
     BOOST_CHECK_EQUAL(mempool.size(), 0U);
 
     fRequireStandard = fRequireStandardWas;
+}
+
+BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
+{
+    CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    const unsigned int nLimit = MAX_BLOCK_SIGOPS_COST / WITNESS_SCALE_FACTOR;
+
+    // one output of n opcodes, in a block whose coinbase has one sigop:
+    // nLimit of them is one over, and nLimit - 1 is at the limit
+    for (int i = 0; i < 2; i++) {
+        const unsigned int n = nLimit - i;
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = COutPoint(coinbaseTxns[i].GetHash(), 0);
+        tx.vout.resize(1);
+        tx.vout[0].nValue = coinbaseTxns[i].vout[0].nValue - COIN;
+        valtype ops(n, (unsigned char)OP_CHECKSIGPQVERIFY);
+        tx.vout[0].scriptPubKey = CScript(ops.begin(), ops.end());
+        BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false), 0U);
+        BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false, true), n);
+
+        valtype vchSig;
+        uint256 hash = SignatureHash(scriptCoinbase, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        BOOST_REQUIRE(coinbaseKey.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        tx.vin[0].scriptSig << vchSig;
+
+        CBlock block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, tx), scriptCoinbase);
+        BOOST_CHECK_EQUAL(chainActive.Tip()->GetBlockHash() == block.GetHash(), i == 1);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
