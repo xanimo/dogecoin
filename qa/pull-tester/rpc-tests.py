@@ -146,6 +146,7 @@ testScripts = [
     'proxy_test.py',
     'signrawtransactions.py',
     'checksigpq.py',
+    'pqrescue.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',
