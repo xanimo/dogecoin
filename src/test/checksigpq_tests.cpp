@@ -486,22 +486,34 @@ BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
     UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
     const Consensus::Params& params = Params().GetConsensus(chainActive.Height());
     const int nRequired = params.nMajorityEnforceBlockUpgrade;
-    BOOST_REQUIRE_EQUAL(Params().GetConsensus(0).nCheckSigPQEnforceVersion, 7);
+    BOOST_REQUIRE_EQUAL(Params().GetConsensus(0).nCheckSigPQSignalFlag, 0x40);
     BOOST_REQUIRE(nRequired < params.nMajorityWindow);
 
     CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
     const std::vector<CMutableTransaction> noTxns;
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
-    // one short of the threshold in version 7 blocks
-    ForceSetArg("-blockversion", "7");
+    // a higher version number is not the flag, nor are the other flags
+    const char* notSignals[] = {"7", "63", "132"}; // 0x07, 0x3f, 0x84
+    for (const char* version : notSignals) {
+        ForceSetArg("-blockversion", version);
+        CreateAndProcessBlock(noTxns, scriptCoinbase);
+    }
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x84);
+    const int nBefore = chainActive.Height();
+
+    // one short of the threshold in version 4 blocks with the flag
+    ForceSetArg("-blockversion", "68"); // 0x44
     for (int i = 0; i < nRequired - 1; i++)
         CreateAndProcessBlock(noTxns, scriptCoinbase);
-    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 7);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x44);
+    BOOST_CHECK_EQUAL(chainActive.Height(), nBefore + nRequired - 1);
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
-    // the block that meets it enables the rule for the next one
+    // the block that meets it enables the rule for the next one, with other flags set too
+    ForceSetArg("-blockversion", "116"); // 0x74
     CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x74);
     BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip()->pprev, Params()));
 
@@ -510,7 +522,7 @@ BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
     for (int i = 0; i < params.nMajorityWindow - nRequired + 10; i++)
         CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
-    BOOST_CHECK_EQUAL(chainActive.Height(), 240 + params.nMajorityWindow + 10);
+    BOOST_CHECK_EQUAL(chainActive.Height(), 243 + params.nMajorityWindow + 10);
     BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
     UpdateRegtestCheckSigPQHeight(0);

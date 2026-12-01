@@ -3390,15 +3390,15 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
 }
 
 /**
- * IsSuperMajority is true only while the window ending at a block meets the
- * threshold, and a rule must not switch off again. So the answer is latched:
+ * A count over a window is true only while the window ending at a block meets
+ * the threshold, and a rule must not switch off again. So the answer is latched:
  * once a block at or after the start height meets it, every descendant is
  * active. The state is per branch and cached on the block index.
  */
 static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParams& chainparams)
 {
     const Consensus::Params& base = chainparams.GetConsensus(0);
-    if (base.nCheckSigPQEnforceVersion == 0)
+    if (base.nCheckSigPQSignalFlag == 0)
         return false;
 
     // back to the nearest ancestor with a known state, or to the start height
@@ -3412,8 +3412,17 @@ static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParam
 
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vTodo.rbegin(); it != vTodo.rend(); ++it) {
         if (!fLatched) {
+            // IsSuperMajority compares versions as numbers, which would make
+            // this flag a vote for every lower one, so count the flag itself
             const Consensus::Params& params = chainparams.GetConsensus((*it)->nHeight);
-            fLatched = IsSuperMajority(base.nCheckSigPQEnforceVersion, *it, params.nMajorityEnforceBlockUpgrade, params);
+            int nFound = 0;
+            const CBlockIndex* pwalk = *it;
+            for (int i = 0; i < params.nMajorityWindow && nFound < params.nMajorityEnforceBlockUpgrade && pwalk != NULL; i++) {
+                if (pwalk->GetBaseVersion() & base.nCheckSigPQSignalFlag)
+                    ++nFound;
+                pwalk = pwalk->pprev;
+            }
+            fLatched = nFound >= params.nMajorityEnforceBlockUpgrade;
         }
         (*it)->fCheckSigPQLatched = fLatched;
         (*it)->fCheckSigPQLatchComputed = true;

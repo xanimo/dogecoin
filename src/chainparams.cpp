@@ -438,9 +438,9 @@ public:
         consensus.fStrictChainId = true;
         consensus.fAllowLegacyBlocks = true;
         consensus.fCheckSigPQ = true;
-        // and by version 7 blocks from height 100, for chains started with -checksigpqheight
+        // and by blocks of version 4 with flag 0x40 from height 100, for chains started with -checksigpqheight
         consensus.nCheckSigPQStartHeight = 100;
-        consensus.nCheckSigPQEnforceVersion = 7;
+        consensus.nCheckSigPQSignalFlag = 0x40;
 
         // Dogecoin parameters
         consensus.fSimplifiedRewards = true;

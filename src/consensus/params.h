@@ -82,14 +82,15 @@ struct Params {
     bool fAllowLegacyBlocks;
     bool fCheckSigPQ = false; // OP_NOP9 is OP_CHECKSIGPQVERIFY
     /**
-     * OP_CHECKSIGPQVERIFY also activates once blocks of this base version or
-     * above reach nMajorityEnforceBlockUpgrade of nMajorityWindow, at or after
-     * the start height, and stays active on every descendant. The base
-     * version is below the AuxPoW flag and chain ID, so signalling does not
-     * touch them. 0 means signalling is not configured.
+     * OP_CHECKSIGPQVERIFY also activates once blocks with this flag set in
+     * the base version reach nMajorityEnforceBlockUpgrade of nMajorityWindow,
+     * at or after the start height, and stays active on every descendant.
+     * The flag is tested on its own, so it says nothing about any other rule,
+     * and it sits below the AuxPoW flag and chain ID. 0 means signalling is
+     * not configured.
      */
     int nCheckSigPQStartHeight = 0;
-    int nCheckSigPQEnforceVersion = 0;
+    int nCheckSigPQSignalFlag = 0;
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use
