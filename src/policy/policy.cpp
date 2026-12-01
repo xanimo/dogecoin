@@ -57,7 +57,25 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     return whichType != TX_NONSTANDARD;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled)
+bool IsPQSpend(const CScript& scriptSig)
+{
+    // push only, ending in a redeem script that opens with a key commitment
+    // and OP_CHECKSIGPQVERIFY
+    if (!scriptSig.IsPushOnly())
+        return false;
+    CScript::const_iterator pc = scriptSig.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data;
+    while (pc < scriptSig.end()) {
+        if (!scriptSig.GetOp(pc, opcode, data))
+            return false;
+    }
+    return data.size() > 35 && data[0] == 33 &&
+           (data[1] == PQ_ALG_FALCON512 || data[1] == PQ_ALG_SPHINCS128S) &&
+           data[34] == OP_CHECKSIGPQVERIFY;
+}
+
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
@@ -83,7 +101,9 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
         // future-proofing. That's also enough to spend a 20-of-20
         // CHECKMULTISIG scriptPubKey, though such a scriptPubKey is not
         // considered standard.
-        if (txin.scriptSig.size() > 1650) {
+        // A post-quantum spend carries its key and signature in the scriptSig.
+        const unsigned int nMaxScriptSigSize = (pqEnabled && IsPQSpend(txin.scriptSig)) ? MAX_STANDARD_PQ_SCRIPTSIG_SIZE : 1650;
+        if (txin.scriptSig.size() > nMaxScriptSigSize) {
             reason = "scriptsig-size";
             return false;
         }
