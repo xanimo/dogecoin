@@ -1,0 +1,125 @@
+# moving a hashed output to a post-quantum key
+
+a design, not an implementation. nothing here is in consensus.
+
+an output paying to a hash keeps its public key or redeem script secret until
+it is spent, so a quantum attacker has nothing to work on while it sits. the
+spend publishes the secret in the mempool, and an attacker who can recover the
+private key before the spend confirms replaces it with their own. this lets the
+owner fix the destination on chain before publishing anything, so that by the
+time the key is known there is nothing left to take.
+
+measured on mainnet at height 6467423: 4219963 pubkey hashes holding 42.50
+billion doge and 585685 script hashes holding 1.21 billion have never been
+spent from, which is 27.9% of spendable supply. this is the set the scheme
+protects. the other 72.1% sits behind a key or script that is already public
+and the scheme does nothing for it, see the last section.
+
+## the claim
+
+write x for the secret behind the output: the serialized public key of a
+pay-to-pubkey-hash output, or the redeem script of a pay-to-script-hash output.
+a claim is three values in an OP_RETURN output:
+
+    t   = SHA256("pq-rescue/tag" || x), truncated to 14 bytes
+    d   = SHA256 of the destination scriptPubKey
+    mac = SHA256("pq-rescue/mac" || x || d)
+
+with a 2 byte marker this is 80 bytes, which is the standard data carrier
+size. the claim says that everything locked by x goes to the script hashing to
+d.
+
+t indexes the claim and reveals nothing about the output, since it is a
+different hash of x from the one in the scriptPubKey. mac is what makes a claim
+count: it cannot be computed without x, so until x is published only the owner
+can make a claim that will later be honoured.
+
+anyone can put a claim on chain. the transaction carrying it does not need the
+owner's signature and learns nothing from it, so a holder whose only coins are
+the ones being moved can hand the 80 bytes to someone else to publish.
+
+the transaction that carries a claim must not itself publish x. paying its fee
+from the address being rescued publishes x one step too early.
+
+## the spend
+
+after activation, an input spending a pay-to-pubkey-hash or pay-to-script-hash
+output that is not a post-quantum output is valid only if all of this holds:
+
+    1. the script verifies as it does today, signature included.
+    2. take x from the scriptSig. among the claims indexed under t(x), in chain
+       order, take the first whose mac verifies against x. it must exist and be
+       at least N blocks deep.
+    3. the outputs of the transaction paying the script that hashes to that
+       claim's d sum to at least the value of all such inputs for that d, less
+       a fee of at most F per kilobyte.
+
+rule 2 is first valid claim wins. a claim whose mac does not verify is skipped,
+so an attacker who sees t in the mempool and gets a garbage claim mined ahead of
+the owner's achieves nothing. an attacker who learns x from the spend can make
+claims that verify, but they are later than the owner's and never the first.
+
+rule 3 binds the claim to a destination, not to one transaction. the claim
+therefore covers every output locked by x, including ones that arrive after it,
+and a spend that fails to confirm can be rebuilt freely. once x is public the
+attacker can sign too, but every transaction they can make pays the owner's
+destination, and the fee cap stops them burning the value to miners.
+
+the depth N exists because of reorgs. without it a miner who sees the spend
+could mine an earlier block carrying their own claim. with it they have to
+rewrite more than N blocks. N should be chosen against what a merge-mined
+majority could plausibly reorg, not against confirmation times. 1440, a day of
+blocks, is a placeholder.
+
+## what a node stores
+
+an index from t to the claims under it in chain order, d and mac which is 64
+bytes a claim and its position, undone
+on disconnect like any other block data. looking up a spend costs one SHA256
+per claim under its t. nothing caps the number of claims under one t, since a
+cap would let an attacker crowd out the owner; the cost of filling it is the
+attacker's fees.
+
+## what it does not do
+
+it does not protect an output whose x is already public. anyone can compute t
+and a valid mac for it, so the first claim belongs to whoever is first. that
+covers reused addresses, pay-to-pubkey outputs and bare multisig, which hold
+113.14 billion doge, 101.91 billion of it in 200 addresses. those have to be
+moved by an ordinary spend while ECDSA can still be trusted. what consensus
+does with the ones that are not moved by then is a separate decision, and
+refusing them a claim needs an index of every x published before activation,
+about 112 million entries today.
+
+an x that has left the wallet without reaching the chain counts as public: an
+extended public key given to a server, a key in a signed message, a redeem
+script shared with cosigners. the measurement above cannot see these.
+
+it does not check that the destination is post-quantum. d is a hash of a
+script, and a pay-to-script-hash destination hides what is inside. a wallet has
+to get this right. a dedicated output type would let consensus check it.
+
+its security is that of the 160 bit hash in the output. an attacker who finds
+any x' with the same hash and a key they control can claim under t(x'). grover
+puts that near 2^80 quantum evaluations of the hash, which is the same bound
+the hashed output had before this scheme and is not improved by it.
+
+a wrong destination is permanent. the first valid claim wins for good, so a
+claim to a script the owner cannot spend loses the coins, the same as paying a
+wrong address.
+
+## open
+
+the depth N and the fee cap F.
+
+whether activation is one flag day or the two phases of BIP 361, the first of
+which stops new payments to outputs that are not post-quantum.
+
+whether the signature in rule 1 is worth keeping after activation. it proves
+nothing once x is public, and dropping it would let a holder who has lost
+nothing but trust in ECDSA skip it. keeping it changes no existing script path.
+
+prior work, from memory and not rechecked: fawkescoin by bonneau and miller,
+ruffing's commit, delay and reveal on bitcoin-dev in 2018, stewart and others'
+"committing to quantum resistance" of the same year, and the rescue protocol
+BIP 361 calls for in its second phase without specifying.
