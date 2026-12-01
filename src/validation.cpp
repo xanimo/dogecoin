@@ -630,7 +630,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
-    const bool pqEnabled = Params().GetConsensus(chainActive.Height() + 1).fCheckSigPQ;
+    const bool pqEnabled = IsCheckSigPQEnabled(chainActive.Tip(), Params());
     if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
@@ -751,7 +751,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
         int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
-        if (Params().GetConsensus(chainActive.Height() + 1).fCheckSigPQ) {
+        if (pqEnabled) {
             nSigOpFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
         }
         int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, nSigOpFlags);
@@ -985,7 +985,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (!Params().RequireStandard()) {
             scriptVerifyFlags = GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
-        if (Params().GetConsensus(chainActive.Height() + 1).fCheckSigPQ) {
+        if (pqEnabled) {
             scriptVerifyFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
         }
 
@@ -1924,7 +1924,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         flags |= SCRIPT_VERIFY_NULLDUMMY;
     }
 
-    if (chainparams.GetConsensus(pindex->nHeight).fCheckSigPQ) {
+    if (IsCheckSigPQEnabled(pindex->pprev, chainparams)) {
         flags |= SCRIPT_VERIFY_CHECKSIGPQ;
     }
 
@@ -3387,6 +3387,45 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
         pstart = pstart->pprev;
     }
     return (nFound >= nRequired);
+}
+
+/**
+ * IsSuperMajority is true only while the window ending at a block meets the
+ * threshold, and a rule must not switch off again. So the answer is latched:
+ * once a block at or after the start height meets it, every descendant is
+ * active. The state is per branch and cached on the block index.
+ */
+static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParams& chainparams)
+{
+    const Consensus::Params& base = chainparams.GetConsensus(0);
+    if (base.nCheckSigPQEnforceVersion == 0)
+        return false;
+
+    // back to the nearest ancestor with a known state, or to the start height
+    std::vector<const CBlockIndex*> vTodo;
+    const CBlockIndex* pindex = pindexPrev;
+    while (pindex != NULL && pindex->nHeight >= base.nCheckSigPQStartHeight && !pindex->fCheckSigPQLatchComputed) {
+        vTodo.push_back(pindex);
+        pindex = pindex->pprev;
+    }
+    bool fLatched = pindex != NULL && pindex->nHeight >= base.nCheckSigPQStartHeight && pindex->fCheckSigPQLatched;
+
+    for (std::vector<const CBlockIndex*>::reverse_iterator it = vTodo.rbegin(); it != vTodo.rend(); ++it) {
+        if (!fLatched) {
+            const Consensus::Params& params = chainparams.GetConsensus((*it)->nHeight);
+            fLatched = IsSuperMajority(base.nCheckSigPQEnforceVersion, *it, params.nMajorityEnforceBlockUpgrade, params);
+        }
+        (*it)->fCheckSigPQLatched = fLatched;
+        (*it)->fCheckSigPQLatchComputed = true;
+    }
+    return fLatched;
+}
+
+bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chainparams)
+{
+    LOCK(cs_main);
+    const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
+    return chainparams.GetConsensus(nHeight).fCheckSigPQ || IsCheckSigPQLatched(pindexPrev, chainparams);
 }
 
 bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock)
