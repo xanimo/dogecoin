@@ -36,6 +36,7 @@ struct PQSpend {
     CScript redeemScript;
     CScript scriptPubKey;
     CMutableTransaction tx;
+    CAmount amount = AMOUNT; // of the output tx spends
     valtype sig; // padded signature and hash type
 
     PQSpend()
@@ -65,7 +66,7 @@ struct PQSpend {
 
     valtype Sign() const
     {
-        uint256 hash = SignatureHash(redeemScript, tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_BASE);
+        uint256 hash = SignatureHash(redeemScript, tx, 0, SIGHASH_ALL, amount, SIGVERSION_WITNESS_V0);
         valtype s;
         do {
             BOOST_REQUIRE(key.Sign(hash.begin(), 32, s));
@@ -88,7 +89,7 @@ struct PQSpend {
     {
         ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
         bool ok = VerifyScript(scriptSig, scriptPubKey, NULL, flags,
-                               MutableTransactionSignatureChecker(&tx, 0, AMOUNT), &err);
+                               MutableTransactionSignatureChecker(&tx, 0, amount), &err);
         BOOST_CHECK_EQUAL(ok, err == SCRIPT_ERR_OK);
         return err;
     }
@@ -104,6 +105,17 @@ BOOST_AUTO_TEST_CASE(valid_spend)
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript)), SCRIPT_ERR_OK);
 }
 
+BOOST_AUTO_TEST_CASE(signature_commits_to_the_amount)
+{
+    PQSpend s;
+    CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+
+    // the same signature on the same transaction, spending an output of another amount
+    s.amount += 1;
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
+}
+
 BOOST_AUTO_TEST_CASE(bad_signature)
 {
     PQSpend s;
@@ -114,7 +126,7 @@ BOOST_AUTO_TEST_CASE(bad_signature)
     // signature by a different key over the same transaction
     CFalcon512KeyPair other;
     BOOST_REQUIRE(other.Generate());
-    uint256 hash = SignatureHash(s.redeemScript, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_BASE);
+    uint256 hash = SignatureHash(s.redeemScript, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_WITNESS_V0);
     valtype forged;
     do {
         BOOST_REQUIRE(other.Sign(hash.begin(), 32, forged));
@@ -149,7 +161,7 @@ BOOST_AUTO_TEST_CASE(one_encoding)
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, s.redeemScript, MAX_SCRIPT_ELEMENT_SIZE - 1)), SCRIPT_ERR_PQ_ENCODING);
 
     // the unpadded encoding of a signature the bare verifier accepts
-    uint256 hash = SignatureHash(s.redeemScript, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_BASE);
+    uint256 hash = SignatureHash(s.redeemScript, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_WITNESS_V0);
     valtype raw;
     do {
         BOOST_REQUIRE(s.key.Sign(hash.begin(), 32, raw));
@@ -236,7 +248,7 @@ BOOST_AUTO_TEST_CASE(sphincs)
     redeem << OP_1;
     s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
 
-    uint256 hash = SignatureHash(redeem, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_BASE);
+    uint256 hash = SignatureHash(redeem, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_WITNESS_V0);
     valtype sig;
     BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig));
     BOOST_REQUIRE_EQUAL(sig.size(), PQ_SPHINCS128S_SIG_SIZE);
@@ -370,6 +382,7 @@ BOOST_FIXTURE_TEST_CASE(mined_spend, TestChain240Setup)
     s.tx.vin[0].prevout = COutPoint(fund.GetHash(), 0);
     s.tx.vout[0].nValue = fund.vout[0].nValue - COIN;
     s.tx.vout[0].scriptPubKey = scriptCoinbase;
+    s.amount = fund.vout[0].nValue;
     s.sig = s.Sign();
 
     // a spend whose signature does not verify
@@ -486,6 +499,7 @@ BOOST_FIXTURE_TEST_CASE(activation_height, TestChain240Setup)
     // where the signed spend connects
     s.tx = spend;
     s.tx.vin[0].scriptSig = CScript();
+    s.amount = fund.vout[1].nValue;
     s.sig = s.Sign();
     s.tx.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
     block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, s.tx), scriptCoinbase);
