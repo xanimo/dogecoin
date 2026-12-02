@@ -1003,7 +1003,8 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 5)
         throw runtime_error(
             "pqsignrawtransaction \"hexstring\" n \"algorithm\" \"pubkey\" \"seckey\"\n"
-            "\nSign input n of a transaction that spends an output from pqkeygen, with SIGHASH_ALL. Regtest only.\n"
+            "\nSign input n of a transaction that spends an output from pqkeygen, with SIGHASH_ALL. The output\n"
+            "has to be unspent in the chain or the mempool, since the signature commits to its amount. Regtest only.\n"
             "\nResult:\n"
             "\"hex\"    (string) the transaction with the scriptSig of input n set\n");
     if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
@@ -1020,8 +1021,19 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     std::vector<unsigned char> pubkey = ParseHexV(request.params[3], "pubkey");
     std::vector<unsigned char> seckey = ParseHexV(request.params[4], "seckey");
 
+    CAmount amount;
+    {
+        LOCK2(cs_main, mempool.cs);
+        CCoinsViewMemPool viewMempool(pcoinsTip, mempool);
+        const COutPoint& prevout = mtx.vin[nIn].prevout;
+        CCoins coins;
+        if (!viewMempool.GetCoins(prevout.hash, coins) || !coins.IsAvailable(prevout.n))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "input n spends no unspent output");
+        amount = coins.vout[prevout.n].nValue;
+    }
+
     CScript redeemScript = PQRedeemScript(alg, pubkey);
-    uint256 hash = SignatureHash(redeemScript, mtx, nIn, SIGHASH_ALL, 0, SIGVERSION_BASE);
+    uint256 hash = SignatureHash(redeemScript, mtx, nIn, SIGHASH_ALL, amount, SIGVERSION_WITNESS_V0);
 
     std::vector<unsigned char> sig;
     if (alg == PQ_ALG_FALCON512) {

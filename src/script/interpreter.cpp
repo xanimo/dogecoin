@@ -1348,8 +1348,9 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     if (vchPubKey.size() != nPubKeySize || vchSigIn.size() != nSigSize + 1)
         return false;
 
+    // BIP143's digest: it commits to the amount, and its hashing is linear in the inputs
     int nHashType = vchSigIn.back();
-    uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_BASE, this->txdata);
+    uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_WITNESS_V0, this->txdata);
 
     if (alg == PQ_ALG_FALCON512)
         return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
