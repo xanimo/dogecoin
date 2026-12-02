@@ -59,8 +59,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
 
 bool IsPQSpend(const CScript& scriptSig)
 {
-    // push only, ending in a redeem script that opens with a key commitment
-    // and OP_CHECKSIGPQVERIFY
+    // push only, ending in exactly the redeem script GetScriptForPQ makes for its commitment
     if (!scriptSig.IsPushOnly())
         return false;
     CScript::const_iterator pc = scriptSig.begin();
@@ -70,9 +69,10 @@ bool IsPQSpend(const CScript& scriptSig)
         if (!scriptSig.GetOp(pc, opcode, data))
             return false;
     }
-    return data.size() > 35 && data[0] == 33 &&
-           (data[1] == PQ_ALG_FALCON512 || data[1] == PQ_ALG_SPHINCS128S) &&
-           data[34] == OP_CHECKSIGPQVERIFY;
+    if (data.size() < 35 || data[0] != 33)
+        return false;
+    const CScript redeem = GetScriptForPQ(std::vector<unsigned char>(data.begin() + 1, data.begin() + 34));
+    return !redeem.empty() && CScript(data.begin(), data.end()) == redeem;
 }
 
 bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled)

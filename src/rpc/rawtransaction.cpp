@@ -934,19 +934,13 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
     return hashTx.GetHex();
 }
 
-// Redeem script for an output locked to a post-quantum key: the commitment,
-// the check, then as many drops as the check leaves items.
-static CScript PQRedeemScript(unsigned char alg, const std::vector<unsigned char>& pubkey, size_t nSigSize)
+// Redeem script for an output locked to a post-quantum key
+static CScript PQRedeemScript(unsigned char alg, const std::vector<unsigned char>& pubkey)
 {
     std::vector<unsigned char> commit(33);
     commit[0] = alg;
     CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
-    size_t nItems = 1 + (pubkey.size() + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE
-                      + (nSigSize + 1 + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
-    CScript script = CScript() << commit << OP_CHECKSIGPQVERIFY;
-    for (; nItems >= 2; nItems -= 2) script << OP_2DROP;
-    if (nItems) script << OP_DROP;
-    return script << OP_1;
+    return GetScriptForPQ(commit);
 }
 
 static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
@@ -994,7 +988,7 @@ UniValue pqkeygen(const JSONRPCRequest& request)
         if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
         pubkey = key.GetPubKey(); seckey = key.GetSecKey();
     }
-    CScript redeemScript = PQRedeemScript(alg, pubkey, nSigSize);
+    CScript redeemScript = PQRedeemScript(alg, pubkey);
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("pubkey", HexStr(pubkey));
@@ -1026,7 +1020,7 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     std::vector<unsigned char> pubkey = ParseHexV(request.params[3], "pubkey");
     std::vector<unsigned char> seckey = ParseHexV(request.params[4], "seckey");
 
-    CScript redeemScript = PQRedeemScript(alg, pubkey, nSigSize);
+    CScript redeemScript = PQRedeemScript(alg, pubkey);
     uint256 hash = SignatureHash(redeemScript, mtx, nIn, SIGHASH_ALL, 0, SIGVERSION_BASE);
 
     std::vector<unsigned char> sig;

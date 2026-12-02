@@ -323,3 +323,26 @@ CScript GetScriptForWitness(const CScript& redeemscript)
     ret << OP_0 << ToByteVector(hash);
     return ret;
 }
+
+CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit)
+{
+    size_t nPubKeySize, nSigSize;
+    if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512) {
+        nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
+        nSigSize = PQ_FALCON512_SIG_SIZE;
+    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SPHINCS128S) {
+        nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
+        nSigSize = PQ_SPHINCS128S_SIG_SIZE;
+    } else {
+        return CScript();
+    }
+    // the commitment, the key cut into pushes, and the signature with its hash type cut into pushes
+    size_t nItems = 1 + (nPubKeySize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE
+                      + (nSigSize + 1 + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+    CScript script = CScript() << vchCommit << OP_CHECKSIGPQVERIFY;
+    for (; nItems >= 2; nItems -= 2)
+        script << OP_2DROP;
+    if (nItems)
+        script << OP_DROP;
+    return script << OP_1;
+}
