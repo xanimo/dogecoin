@@ -1759,12 +1759,17 @@ BOOST_AUTO_TEST_CASE(mweb_mutated_block_is_not_permanently_invalid)
 
     // MWEB configured and already latched, so the test needs no version chain.
     Consensus::Params consensus = Params().GetConsensus(1);
+    // MWEB requires SegWit, so both are configured and both latched.
+    consensus.nSegwitStartHeight = 0;
+    consensus.nSegwitEnforceVersion = 5;
     consensus.nMwebStartHeight = 0;
     consensus.nMwebEnforceVersion = 6;
 
     CBlockIndex prev;
     prev.nHeight = 0; // the MWEB block above is height 1
     prev.mweb_amount = 0;
+    prev.fSegwitLatched = true;
+    prev.fSegwitLatchComputed = true;
     prev.fMwebLatched = true;
     prev.fMwebLatchComputed = true;
 
@@ -1962,11 +1967,16 @@ BOOST_AUTO_TEST_CASE(mweb_body_added_to_is_refused_as_a_copy)
         mwtx, std::vector<CTxIn>(1, CTxIn(COutPoint(uint256S("0x02"), 0))));
 
     Consensus::Params consensus = Params().GetConsensus(1);
+    // MWEB requires SegWit, so both are configured and both latched.
+    consensus.nSegwitStartHeight = 0;
+    consensus.nSegwitEnforceVersion = 5;
     consensus.nMwebStartHeight = 0;
     consensus.nMwebEnforceVersion = 6;
     CBlockIndex prev;
     prev.nHeight = 0;
     prev.mweb_amount = 0;
+    prev.fSegwitLatched = true;
+    prev.fSegwitLatchComputed = true;
     prev.fMwebLatched = true;
     prev.fMwebLatchComputed = true;
     const CScript hogAddr = CScript()
@@ -2192,6 +2202,61 @@ BOOST_AUTO_TEST_CASE(mweb_spend_tracked_output)
     fresh.AddOutput(outID);
     BOOST_CHECK(badSpend.GetInputs()[0].GetOutputID() != outID);
     BOOST_CHECK(!fresh.SpendByOutputID(badSpend.GetInputs()[0].GetOutputID()));
+}
+
+/* MWEB is not active on a chain where SegWit is not, whatever its own parameters say. Without
+   the check in IsMWEBEnabled, a chain configured with MWEB and without SegWit, or with MWEB's
+   start height below SegWit's, latches MWEB on version-6 blocks while SegWit stays off: consensus
+   then enforces the extension block rules and the miner, which requires both, never builds one. */
+BOOST_AUTO_TEST_CASE(mweb_requires_segwit_whatever_the_parameters)
+{
+    Consensus::Params consensus = Params().GetConsensus(1);
+    consensus.nMajorityEnforceBlockUpgrade = 3;
+    consensus.nMajorityWindow = 4;
+
+    // Four version-6 blocks: a supermajority for both rungs of the ladder.
+    std::vector<CBlockIndex> chain(4);
+    for (size_t i = 0; i < chain.size(); i++) {
+        chain[i].nHeight = i;
+        chain[i].nVersion = 6;
+        chain[i].pprev = i ? &chain[i - 1] : NULL;
+    }
+    auto reset = [&]() {
+        for (CBlockIndex& b : chain) {
+            b.fSegwitLatched = b.fSegwitLatchComputed = false;
+            b.fMwebLatched = b.fMwebLatchComputed = false;
+        }
+    };
+    const CBlockIndex* tip = &chain.back();
+
+    // SegWit not configured at all.
+    consensus.nSegwitStartHeight = 0;
+    consensus.nSegwitEnforceVersion = 0;
+    consensus.nMwebStartHeight = 0;
+    consensus.nMwebEnforceVersion = 6;
+    reset();
+    BOOST_CHECK(!IsWitnessEnabled(tip, consensus));
+    BOOST_CHECK(!IsMWEBEnabled(tip, consensus));
+
+    // SegWit configured but starting after the tip, MWEB starting at once.
+    consensus.nSegwitEnforceVersion = 5;
+    consensus.nSegwitStartHeight = 100;
+    reset();
+    BOOST_CHECK(!IsWitnessEnabled(tip, consensus));
+    BOOST_CHECK(!IsMWEBEnabled(tip, consensus));
+
+    // MWEB's version below SegWit's: version-6 blocks do not reach a SegWit version of 7.
+    consensus.nSegwitStartHeight = 0;
+    consensus.nSegwitEnforceVersion = 7;
+    reset();
+    BOOST_CHECK(!IsWitnessEnabled(tip, consensus));
+    BOOST_CHECK(!IsMWEBEnabled(tip, consensus));
+
+    // Ordered parameters: both active.
+    consensus.nSegwitEnforceVersion = 5;
+    reset();
+    BOOST_CHECK(IsWitnessEnabled(tip, consensus));
+    BOOST_CHECK(IsMWEBEnabled(tip, consensus));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

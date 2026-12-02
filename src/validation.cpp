@@ -3507,14 +3507,19 @@ bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& param
     // supermajority substrate as SegWit, one rung up the ladder at
     // nMwebEnforceVersion (>= the SegWit enforce version). Because
     // IsSuperMajority compares GetBaseVersion() >= minVersion, every block that
-    // signals MWEB also signals SegWit -- MWEB therefore cannot activate before
-    // or without SegWit. Latched for the same reason SegWit is; see
-    // IsWitnessEnabled() and IsMWEBLatched().
+    // signals MWEB also signals SegWit. That ordering only holds for parameters
+    // that keep it (SegWit configured, MWEB's version and start height at or
+    // above SegWit's), and nothing checks them, so it is required here rather
+    // than assumed: MWEB is never active where SegWit is not. The miner already
+    // required both; consensus now agrees with it. Latched for the same reason
+    // SegWit is; see IsWitnessEnabled() and IsMWEBLatched().
     if (pindexPrev == NULL)
         return false;
     if (!params.IsMwebConfigured())
         return false;
     if (pindexPrev->nHeight + 1 < params.nMwebStartHeight)
+        return false;
+    if (!IsWitnessEnabled(pindexPrev, params))
         return false;
     LOCK(cs_main);
     return IsMWEBLatched(pindexPrev, params);
