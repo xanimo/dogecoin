@@ -295,6 +295,15 @@ BOOST_AUTO_TEST_CASE(standardness)
     BOOST_CHECK(!IsStandardTx(other, reason, false, true));
     BOOST_CHECK_EQUAL(reason, "scriptsig-size");
 
+    // the redeem script matches the template whole, not by its opening bytes
+    BOOST_CHECK(s.redeemScript == GetScriptForPQ(valtype(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34)));
+    CScript extended = CScript(s.redeemScript) << OP_NOP;
+    other.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), extended);
+    BOOST_CHECK(!IsPQSpend(other.vin[0].scriptSig));
+    CScript shorter(s.redeemScript.begin(), s.redeemScript.end() - 1);
+    other.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), shorter);
+    BOOST_CHECK(!IsPQSpend(other.vin[0].scriptSig));
+
     // an SLH-DSA spend fits where the opcode is enabled, and one more push does not
     valtype commit(33, 0);
     commit[0] = PQ_ALG_SPHINCS128S;
