@@ -158,15 +158,19 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
     unsigned int n = 0;
     const_iterator pc = begin();
     opcodetype lastOpcode = OP_INVALIDOPCODE;
+    std::vector<unsigned char> data, lastData;
     while (pc < end())
     {
         opcodetype opcode;
-        if (!GetOp(pc, opcode))
+        if (!GetOp(pc, opcode, data))
             break;
         if (opcode == OP_CHECKSIG || opcode == OP_CHECKSIGVERIFY)
             n++;
-        else if (fCountPQ && opcode == OP_CHECKSIGPQVERIFY)
-            n++;
+        else if (fCountPQ && opcode == OP_CHECKSIGPQVERIFY) {
+            // the push just before is what the check reads as its commitment
+            const bool fFalcon = lastOpcode <= OP_PUSHDATA4 && lastData.size() == 33 && lastData[0] == PQ_ALG_FALCON512;
+            n += fFalcon ? 1 : PQ_SPHINCS128S_SIGOPS;
+        }
         else if (opcode == OP_CHECKMULTISIG || opcode == OP_CHECKMULTISIGVERIFY)
         {
             if (fAccurate && lastOpcode >= OP_1 && lastOpcode <= OP_16)
@@ -175,6 +179,7 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
                 n += MAX_PUBKEYS_PER_MULTISIG;
         }
         lastOpcode = opcode;
+        lastData.swap(data);
     }
     return n;
 }
