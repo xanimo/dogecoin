@@ -210,15 +210,19 @@ BOOST_AUTO_TEST_CASE(sigops)
     PQSpend s;
     CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
 
-    // counted once, and only where the opcode is enabled
+    // once for Falcon-512, and only where the opcode is enabled
     BOOST_CHECK_EQUAL(s.redeemScript.GetSigOpCount(true), 0U);
     BOOST_CHECK_EQUAL(s.redeemScript.GetSigOpCount(true, true), 1U);
     BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig), 0U);
     BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), 1U);
 
+    // as SLH-DSA unless a Falcon-512 commitment is pushed just before it
     CScript bare = CScript() << OP_CHECKSIGPQVERIFY << OP_CHECKSIG << OP_NOP10;
     BOOST_CHECK_EQUAL(bare.GetSigOpCount(false), 1U);
-    BOOST_CHECK_EQUAL(bare.GetSigOpCount(false, true), 2U);
+    BOOST_CHECK_EQUAL(bare.GetSigOpCount(false, true), 1 + PQ_SPHINCS128S_SIGOPS);
+    const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
+    BOOST_CHECK_EQUAL((CScript() << commit << OP_CHECKSIGPQVERIFY << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 1 + PQ_SPHINCS128S_SIGOPS);
+    BOOST_CHECK_EQUAL((CScript() << commit << OP_NOP << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
 }
 
 BOOST_AUTO_TEST_CASE(sphincs)
@@ -257,7 +261,7 @@ BOOST_AUTO_TEST_CASE(sphincs)
     CScript scriptSig = Build::ScriptSig(sig, pubkey, redeem);
     BOOST_CHECK(scriptSig.size() <= MAX_SCRIPT_SIZE);
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
-    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), 1U);
+    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_SPHINCS128S_SIGOPS);
 
     valtype bad = sig;
     bad[4000] ^= 1;
@@ -403,8 +407,9 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
     CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
     const unsigned int nLimit = MAX_BLOCK_SIGOPS_COST / WITNESS_SCALE_FACTOR;
 
-    // one output of n opcodes, in a block whose coinbase has one sigop:
-    // nLimit of them is one over, and nLimit - 1 is at the limit
+    // one output of n sigops, the opcode at the SLH-DSA weight and OP_CHECKSIG for the rest, in a
+    // block whose coinbase has one sigop: nLimit is one over, and nLimit - 1 is at the limit
+    const unsigned int nPQ = (nLimit - 1) / PQ_SPHINCS128S_SIGOPS;
     for (int i = 0; i < 2; i++) {
         const unsigned int n = nLimit - i;
         CMutableTransaction tx;
@@ -413,9 +418,10 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
         tx.vin[0].prevout = COutPoint(coinbaseTxns[i].GetHash(), 0);
         tx.vout.resize(1);
         tx.vout[0].nValue = coinbaseTxns[i].vout[0].nValue - COIN;
-        valtype ops(n, (unsigned char)OP_CHECKSIGPQVERIFY);
+        valtype ops(nPQ, (unsigned char)OP_CHECKSIGPQVERIFY);
+        ops.insert(ops.end(), n - nPQ * PQ_SPHINCS128S_SIGOPS, (unsigned char)OP_CHECKSIG);
         tx.vout[0].scriptPubKey = CScript(ops.begin(), ops.end());
-        BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false), 0U);
+        BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false), n - nPQ * PQ_SPHINCS128S_SIGOPS);
         BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false, true), n);
 
         valtype vchSig;
