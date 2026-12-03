@@ -934,6 +934,58 @@ BOOST_FIXTURE_TEST_CASE(claim_on_another_branch, RescueSetup)
     BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
 }
 
+// the start of a claim key: 'q' and the tag
+struct CClaimPrefix {
+    valtype tag;
+    template <typename Stream> void Serialize(Stream& s) const {
+        ser_writedata8(s, 'q');
+        s.write((const char*)tag.data(), tag.size());
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        tag.resize(PQ_CLAIM_TAG_SIZE);
+        if (ser_readdata8(s) != 'q')
+            throw std::ios_base::failure("not a claim key");
+        s.read((char*)tag.data(), tag.size());
+    }
+};
+
+// the claims indexed under a tag, counted from the database
+static int CountClaims(const valtype& tag)
+{
+    CClaimPrefix key{tag};
+    int n = 0;
+    std::unique_ptr<CDBIterator> it(pblocktree->NewIterator());
+    for (it->Seek(key); it->Valid() && it->GetKey(key) && key.tag == tag; it->Next())
+        n++;
+    return n;
+}
+
+BOOST_FIXTURE_TEST_CASE(claim_at_the_same_position_is_kept, RescueSetup)
+{
+    const valtype x = ToByteVector(key.GetPubKey());
+    Fund(1000 * COIN);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 2);
+
+    // the owner's claim, then the same position in a competing block carries another
+    MineOutput(PQClaimScript(x, scriptDest));
+    CBlockIndex* pindexOwner = chainActive.Tip();
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(InvalidateBlock(state, Params(), pindexOwner));
+    }
+    CValidationState state;
+    BOOST_REQUIRE(ActivateBestChain(state, Params()));
+    nCoinbase--;
+    mempool.clear();
+    MineOutput(PQClaimScript(x, scriptThief));
+    BOOST_REQUIRE_EQUAL(chainActive.Height(), pindexOwner->nHeight);
+
+    // both are indexed, so the owner's is there for a node that ends up on its branch
+    // without reconnecting it, as after a crash
+    BOOST_CHECK_EQUAL(CountClaims(PQClaimTag(x)), 2);
+}
+
 BOOST_FIXTURE_TEST_CASE(post_quantum_spend_is_exempt, RescueSetup)
 {
     PQSpend s;

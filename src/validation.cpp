@@ -3447,7 +3447,10 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
 }
 
 // Claims are kept in the block tree database under 'q', keyed so that those
-// under one tag iterate in chain order. An entry names its block, and a lookup
+// under one tag iterate in chain order. The key ends in the block hash, so a
+// claim at the same position in a competing block is a second entry rather
+// than an overwrite, which a crash between the two connects could leave
+// standing for the branch that wins. An entry names its block, and a lookup
 // takes only entries whose block is an ancestor of the block being checked, so
 // nothing is erased on a disconnect and a stale entry is never read.
 namespace {
@@ -3456,6 +3459,7 @@ struct CPQClaimKey {
     uint32_t nHeight;
     uint32_t nTx;
     uint32_t nOut;
+    uint256 hashBlock;
 
     template <typename Stream> void Serialize(Stream& s) const {
         // big endian, so that the keys sort by position
@@ -3464,6 +3468,7 @@ struct CPQClaimKey {
         for (uint32_t n : {nHeight, nTx, nOut})
             for (int shift = 24; shift >= 0; shift -= 8)
                 ser_writedata8(s, (n >> shift) & 0xff);
+        s.write((const char*)hashBlock.begin(), 32);
     }
     template <typename Stream> void Unserialize(Stream& s) {
         if (ser_readdata8(s) != 'q')
@@ -3475,6 +3480,7 @@ struct CPQClaimKey {
             for (int i = 0; i < 4; i++)
                 *p = (*p << 8) | ser_readdata8(s);
         }
+        s.read((char*)hashBlock.begin(), 32);
     }
 };
 }
@@ -3493,6 +3499,7 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
             key.nHeight = pindex->nHeight;
             key.nTx = i;
             key.nOut = j;
+            key.hashBlock = pindex->GetBlockHash();
             batch.Write(key, std::make_pair(pindex->GetBlockHash(), claim));
             fAny = true;
         }
