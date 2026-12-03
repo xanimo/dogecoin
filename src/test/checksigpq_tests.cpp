@@ -30,7 +30,7 @@ typedef std::vector<unsigned char> valtype;
 
 namespace {
 
-const unsigned int PQ_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ;
+const unsigned int PQ_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
 const CAmount AMOUNT = 0;
 
 struct PQSpend {
@@ -116,6 +116,19 @@ BOOST_AUTO_TEST_CASE(signature_commits_to_the_amount)
     // the same signature on the same transaction, spending an output of another amount
     s.amount += 1;
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
+}
+
+BOOST_AUTO_TEST_CASE(falcon_only_where_accepted)
+{
+    PQSpend s;
+    CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_PQ_COMMITMENT);
+
+    // regtest accepts it, and no other chain does
+    BOOST_CHECK(Params(CBaseChainParams::REGTEST).GetConsensus(0).fCheckSigPQFalcon);
+    BOOST_CHECK(!Params(CBaseChainParams::MAIN).GetConsensus(0).fCheckSigPQFalcon);
+    BOOST_CHECK(!Params(CBaseChainParams::TESTNET).GetConsensus(0).fCheckSigPQFalcon);
 }
 
 BOOST_AUTO_TEST_CASE(bad_signature)
@@ -273,6 +286,8 @@ BOOST_AUTO_TEST_CASE(sphincs)
     CScript scriptSig = Build::ScriptSig(sig, pubkey, redeem);
     BOOST_CHECK(scriptSig.size() <= MAX_SCRIPT_SIZE);
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+    // and where Falcon-512 is not accepted
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_OK);
     BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_SPHINCS128S_SIGOPS);
 
     valtype bad = sig;
