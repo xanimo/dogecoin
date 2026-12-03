@@ -1551,6 +1551,12 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                     break;
                 }
 
+                // Claims are read from the index, so blocks connected without it leave claims out.
+                if (chainparams.GetConsensus(0).fPQClaimIndex && !fPQClaimIndexed) {
+                    strLoadError = _("You need to rebuild the database using -reindex-chainstate to index post-quantum claims");
+                    break;
+                }
+
                 // Check for changed -prune state.  What we are concerned about is a user who has pruned blocks
                 // in the past, but is now trying to run unpruned.
                 if (fHavePruned && !fPruneMode) {

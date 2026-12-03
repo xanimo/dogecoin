@@ -70,6 +70,7 @@ int nScriptCheckThreads = 0;
 std::atomic_bool fImporting(false);
 bool fReindex = false;
 bool fTxIndex = false;
+bool fPQClaimIndexed = false;
 bool fHavePruned = false;
 bool fPruneMode = false;
 bool fIsBareMultisigStd = DEFAULT_PERMIT_BAREMULTISIG;
@@ -2504,8 +2505,14 @@ static bool ActivateBestChainStep(CValidationState& state, const CChainParams& c
     // Disconnect active blocks which are no longer in the best chain.
     bool fBlocksDisconnected = false;
     while (chainActive.Tip() && chainActive.Tip() != pindexFork) {
-        if (!DisconnectTip(state, chainparams))
+        if (!DisconnectTip(state, chainparams)) {
+            // the tip has moved, so the mempool follows it as below
+            if (fBlocksDisconnected) {
+                mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+                RemoveForPQRescue(chainparams);
+            }
             return false;
+        }
         fBlocksDisconnected = true;
     }
 
@@ -3504,7 +3511,8 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
             fAny = true;
         }
     }
-    return !fAny || pblocktree->WriteBatch(batch);
+    // Synced: a claim lost while the coins database records a tip above it is refused for good.
+    return !fAny || pblocktree->WriteBatch(batch, true);
 }
 
 /** The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies */
@@ -4026,6 +4034,8 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
 
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
+    fPQClaimIndexed = false;
+    pblocktree->ReadFlag("pqclaimindex", fPQClaimIndexed);
     LogPrintf("%s: transaction index %s\n", __func__, fTxIndex ? "enabled" : "disabled");
 
     // Load pointer to end of best chain
@@ -4290,6 +4300,9 @@ bool InitBlockIndex(const CChainParams& chainparams)
     // Use the provided setting for -txindex in the new database
     fTxIndex = GetBoolArg("-txindex", DEFAULT_TXINDEX);
     pblocktree->WriteFlag("txindex", fTxIndex);
+    // Claims are indexed from the first block connected, so the index covers the chain.
+    fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
+    pblocktree->WriteFlag("pqclaimindex", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)
