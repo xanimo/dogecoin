@@ -6,6 +6,7 @@
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 from test_framework.mininode import CTransaction, FromHex, ToHex
+from test_framework.script import CScript
 
 
 class CheckSigPQTest(BitcoinTestFramework):
@@ -34,10 +35,15 @@ class CheckSigPQTest(BitcoinTestFramework):
 
         raw = node.createrawtransaction([{'txid': txid, 'vout': vouts[0]}], {node.getnewaddress(): 99})
 
-        # no signature
-        assert_raises_jsonrpc(-26, None, node.sendrawtransaction, raw)
-
         signed = node.pqsignrawtransaction(raw, 0, alg, key['pubkey'], key['seckey'])
+
+        # no signature: the pushes are in place and the signature's are zero, so only the
+        # opcode refuses it, where a NOP9 would let it through
+        tx = FromHex(CTransaction(), signed)
+        pushes = list(CScript(tx.vin[0].scriptSig))
+        nsig = len(pushes) - (len(key['pubkey']) // 2 + 519) // 520 - 1
+        tx.vin[0].scriptSig = bytes(CScript([bytes(len(p)) for p in pushes[:nsig]] + pushes[nsig:]))
+        assert_raises_jsonrpc(-26, "Post-quantum signature check failed", node.sendrawtransaction, ToHex(tx))
 
         # one bit of the signature flipped
         tx = FromHex(CTransaction(), signed)
