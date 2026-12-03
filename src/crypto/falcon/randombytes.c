@@ -15,7 +15,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 
-int randombytes(uint8_t *output, size_t n) {
+static int randombytes_os(uint8_t *output, size_t n) {
     HCRYPTPROV ctx;
     BOOL tmp;
 
@@ -89,7 +89,7 @@ static int _randombytes_urandom(uint8_t *output, size_t n) {
     return 0;
 }
 
-int randombytes(uint8_t *output, size_t n) {
+static int randombytes_os(uint8_t *output, size_t n) {
 #if defined(SYS_getrandom)
     if (_randombytes_linux(output, n) == 0) {
         return 0;
@@ -102,7 +102,7 @@ int randombytes(uint8_t *output, size_t n) {
 /* BSD/macOS implementation using arc4random_buf */
 #include <stdlib.h>
 
-int randombytes(uint8_t *output, size_t n) {
+static int randombytes_os(uint8_t *output, size_t n) {
     arc4random_buf(output, n);
     return 0;
 }
@@ -113,7 +113,7 @@ int randombytes(uint8_t *output, size_t n) {
 #include <fcntl.h>
 #include <unistd.h>
 
-int randombytes(uint8_t *output, size_t n) {
+static int randombytes_os(uint8_t *output, size_t n) {
     int fd;
     ssize_t ret;
     size_t total = 0;
@@ -140,3 +140,13 @@ int randombytes(uint8_t *output, size_t n) {
 }
 
 #endif
+
+#include <stdlib.h>
+
+/* The vendored key generation and signing ignore the return, so a failure must not return. */
+int randombytes(uint8_t *output, size_t n) {
+    if (randombytes_os(output, n) != 0) {
+        abort();
+    }
+    return 0;
+}

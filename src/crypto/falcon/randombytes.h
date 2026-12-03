@@ -15,7 +15,7 @@ extern "C" {
 
 /*
  * Write `n` bytes of cryptographically secure random bytes to `output`.
- * Returns 0 on success.
+ * Returns 0, and aborts if the system cannot supply them.
  */
 #define randombytes     PQCLEAN_randombytes
 int randombytes(uint8_t *output, size_t n);
