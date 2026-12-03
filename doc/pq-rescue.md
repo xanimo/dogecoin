@@ -54,9 +54,10 @@ output that is not a post-quantum output is valid only if all of this holds:
        at least N blocks deep.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
-       at most F per such input, and the outputs paying no claimed d sum to at
-       most the value of the inputs that claim nothing. what is withheld is
-       therefore fee.
+       at most F per such input. the outputs paying no claimed d, together with
+       what any claimed d is paid above its inputs' value, sum to at most the
+       value of the inputs that claim nothing. what is withheld is therefore
+       fee, and it cannot reach another claimed d.
 
 rule 2 is first valid claim wins. a claim whose mac does not verify is skipped,
 so an attacker who sees t in the mempool and gets a garbage claim mined ahead of

@@ -3550,10 +3550,12 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
     // may differ from by a block or a reorg, so the mempool refuses those without a ban.
     const int nChainDoS = fMempool ? 0 : 100;
 
-    // what the inputs claim for each destination, and the value of the inputs that claim nothing
-    std::map<uint256, CAmount> mapClaimed;
+    // what the inputs claim for each destination and how many inputs that is, and the value of
+    // the inputs that claim nothing. A claim is looked up once per x: the walk covers every
+    // claim under the tag, and an input count would multiply it.
+    std::map<uint256, std::pair<CAmount, unsigned int> > mapClaimed;
+    std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapFound;
     CAmount nUnclaimedIn = 0;
-    unsigned int nRescued = 0;
     for (const CTxIn& txin : tx.vin) {
         const CTxOut& prevout = inputs.GetOutputFor(txin);
         nUnclaimedIn += prevout.nValue;
@@ -3570,43 +3572,51 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         opcodetype opcode;
         while (pc < txin.scriptSig.end()) {
             if (!txin.scriptSig.GetOp(pc, opcode, x))
-                return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
+                return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
         }
+        // script-valid with a non-push last, and spendable that way below the height
         if (Hash160(x) != uint160(vSolutions[0]))
-            return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
+            return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
 
-        uint256 dest;
-        int nClaimHeight;
-        if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
-            return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
-        if (nHeight - nClaimHeight < base.nPQRescueClaimDepth)
+        std::map<std::vector<unsigned char>, std::pair<uint256, int> >::const_iterator found = mapFound.find(x);
+        if (found == mapFound.end()) {
+            uint256 dest;
+            int nClaimHeight;
+            if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
+                return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
+            found = mapFound.insert(std::make_pair(x, std::make_pair(dest, nClaimHeight))).first;
+        }
+        if (nHeight - found->second.second < base.nPQRescueClaimDepth)
             return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
-        mapClaimed[dest] += prevout.nValue;
+        std::pair<CAmount, unsigned int>& claimed = mapClaimed[found->second.first];
+        claimed.first += prevout.nValue;
+        claimed.second++;
         nUnclaimedIn -= prevout.nValue;
-        nRescued++;
     }
     if (mapClaimed.empty())
         return true;
 
-    // every destination is paid what was claimed for it, less a capped fee per rescued input,
-    // and what is withheld goes to fees: the outputs paying no destination are funded by the
-    // inputs that claim nothing
+    // Each destination is paid what was claimed for it, less at most F per input claimed for it.
+    // What a destination is paid above its claim counts with the outputs that pay none, and
+    // all of that must come from the inputs that claim nothing, so what is withheld is fee.
+    // Pooled, the shortfall of one destination could be paid to another's.
     std::map<uint256, CAmount> mapPaid;
-    CAmount nOtherOut = 0;
+    CAmount nExtraOut = 0;
     for (const CTxOut& txout : tx.vout) {
         const uint256 dest = PQClaimDest(txout.scriptPubKey);
         if (mapClaimed.count(dest))
             mapPaid[dest] += txout.nValue;
         else
-            nOtherOut += txout.nValue;
+            nExtraOut += txout.nValue;
     }
-    CAmount nShort = 0;
-    for (const std::pair<const uint256, CAmount>& claimed : mapClaimed) {
+    for (const std::pair<const uint256, std::pair<CAmount, unsigned int> >& claimed : mapClaimed) {
         const CAmount nPaid = mapPaid.count(claimed.first) ? mapPaid[claimed.first] : 0;
-        if (claimed.second > nPaid)
-            nShort += claimed.second - nPaid;
+        if (nPaid < claimed.second.first - PQRescueMaxFee(claimed.second.second, base.nPQRescueMaxFeePerInput))
+            return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-destination");
+        if (nPaid > claimed.second.first)
+            nExtraOut += nPaid - claimed.second.first;
     }
-    if (nShort > PQRescueMaxFee(nRescued, base.nPQRescueMaxFeePerInput) || nOtherOut > nUnclaimedIn)
+    if (nExtraOut > nUnclaimedIn)
         return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-destination");
     return true;
 }

@@ -751,6 +751,33 @@ struct RescueSetup : public TestChain240Setup {
         return COutPoint(tx.GetHash(), 0);
     }
 
+    // an output of the given value to any script, mined
+    COutPoint FundTo(const CScript& script, CAmount nValue)
+    {
+        CMutableTransaction tx = FromCoinbase(std::vector<CTxOut>(1, CTxOut(nValue, script)));
+        BOOST_REQUIRE(Mine(tx));
+        return COutPoint(tx.GetHash(), 0);
+    }
+
+    // spend outputs locked to the hashes of the given keys, each signed by its key
+    static CMutableTransaction SpendMany(const std::vector<std::pair<COutPoint, const CKey*> >& ins, const std::vector<CTxOut>& vout)
+    {
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        for (const auto& in : ins)
+            tx.vin.push_back(CTxIn(in.first));
+        tx.vout = vout;
+        for (size_t i = 0; i < ins.size(); i++) {
+            const CPubKey pubkey = ins[i].second->GetPubKey();
+            valtype vchSig;
+            uint256 hash = SignatureHash(GetScriptForDestination(pubkey.GetID()), tx, i, SIGHASH_ALL, 0, SIGVERSION_BASE);
+            BOOST_REQUIRE(ins[i].second->Sign(hash, vchSig));
+            vchSig.push_back((unsigned char)SIGHASH_ALL);
+            tx.vin[i].scriptSig = CScript() << vchSig << ToByteVector(pubkey);
+        }
+        return tx;
+    }
+
     // an output script mined on its own, as a claim is
     void MineOutput(const CScript& script)
     {
@@ -988,6 +1015,41 @@ BOOST_FIXTURE_TEST_CASE(claim_at_the_same_position_is_kept, RescueSetup)
 
 // A rescue spend in the mempool follows the claim through reorgs: out when the claim is no
 // longer deep enough, and out when the new branch has another claim first.
+// Someone who has recovered the victim's key and holds a claim of their own spends both in one
+// transaction. What the victim's destination is short may not be paid to theirs.
+BOOST_FIXTURE_TEST_CASE(shortfall_cannot_reach_another_destination, RescueSetup)
+{
+    CKey thiefKey;
+    thiefKey.MakeNewKey(true);
+    const COutPoint victim = Fund(COIN);
+    const COutPoint victim2 = Fund(COIN);
+    const COutPoint victim3 = Fund(10 * COIN);
+    const COutPoint victim4 = Fund(10 * COIN);
+    const COutPoint own = FundTo(GetScriptForDestination(thiefKey.GetPubKey().GetID()), 10 * COIN);
+    const COutPoint own2 = FundTo(GetScriptForDestination(thiefKey.GetPubKey().GetID()), 10 * COIN);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    MineOutput(PQClaimScript(ToByteVector(thiefKey.GetPubKey()), scriptThief));
+    MineEmpty(2);
+
+    // the victim's whole value, within the pooled cap of two inputs, to the thief's destination
+    std::vector<CTxOut> vout(1, CTxOut(11 * COIN, scriptThief));
+    BOOST_CHECK(!Mine(SpendMany({{victim, &key}, {own, &thiefKey}}, vout)));
+
+    // the victim's shortfall paid to the thief's destination rather than as fee
+    vout.assign(1, CTxOut(9 * COIN, scriptDest));
+    vout.push_back(CTxOut(11 * COIN, scriptThief));
+    BOOST_CHECK(!Mine(SpendMany({{victim3, &key}, {own2, &thiefKey}}, vout)));
+
+    // the same with the shortfall left as fee
+    vout[1].nValue = 10 * COIN;
+    BOOST_CHECK(Mine(SpendMany({{victim3, &key}, {own2, &thiefKey}}, vout)));
+
+    // two inputs under one x: one lookup, and a cap for each
+    vout.assign(1, CTxOut(9 * COIN, scriptDest));
+    BOOST_CHECK(Mine(SpendMany({{victim, &key}, {victim2, &key}, {victim4, &key}}, vout)));
+}
+
 BOOST_FIXTURE_TEST_CASE(mempool_follows_the_claim_across_reorgs, RescueSetup)
 {
     const CAmount nValue = 1000 * COIN;
