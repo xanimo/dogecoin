@@ -56,9 +56,9 @@ static const unsigned int DEFAULT_MAX_MEMPOOL_SIZE = 300;
 static const CAmount DEFAULT_INCREMENTAL_RELAY_FEE = RECOMMENDED_MIN_TX_FEE / 100;
 /** Default for -bytespersigop */
 static const unsigned int DEFAULT_BYTES_PER_SIGOP = 20;
-/** The maximum number of witness stack items in a standard P2WSH script */
-/** The maximum size of a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script: an SLH-DSA-SHA2-128s spend is 8011 bytes */
+/** The maximum size of a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script: an SLH-DSA-SHA2-128s spend is 7982 bytes */
 static const unsigned int MAX_STANDARD_PQ_SCRIPTSIG_SIZE = 8100;
+/** The maximum number of witness stack items in a standard P2WSH script */
 static const unsigned int MAX_STANDARD_P2WSH_STACK_ITEMS = 100;
 /** The maximum size of each witness stack item in a standard P2WSH script */
 static const unsigned int MAX_STANDARD_P2WSH_STACK_ITEM_SIZE = 80;
