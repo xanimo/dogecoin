@@ -179,13 +179,32 @@ nothing reads it on a chain without witnesses.
 
 ### 36f06455f  mempool: evict MWEB conflicts when blocks connect  (2026-09-05)
 
-DIFFERENT SHAPE, not compared case by case.
+DIFFERENT SHAPE, compared, ONE PART PORTED.
 
 the port has `CTxMemPool::removeForMWEBBlock`, which removes what shares a
-kernel with the block and then what spends an output the block spent. upstream
-also separates an aggregate that shares only some of its kernels with the block
-and removes the child of an output the block cut through. whether the port's
-mempool can hold either of those was not established.
+kernel with the block, with its descendants, and then what spends an output the
+block spent. upstream separates an aggregate that shares only some of its
+kernels with the block, removes the child of an output the block cut through,
+and keeps the child of a mined transaction whose output survives the block.
+
+the last two are a mempool transaction with an MWEB input spending the output
+of another mempool transaction. the port's mempool cannot hold one:
+`MWEB::Node::CheckTransaction` requires every MWEB input to be unspent in the
+confirmed state, and an output only a mempool transaction has created is not in
+it, so the input is refused as bad-mweb-missing-input. the case in
+mweb_round2_tests for an output nobody created covers it. an MWEB-only
+transaction therefore has no descendant in the mempool, and a transaction with
+a canonical side is in vtx and is removed one at a time by removeForBlock first.
+
+the first is ported. an aggregate that shares only some kernels with the block,
+or whose canonical side the block does not have, left the port as BLOCK, and
+MemPoolConflictRemovalTracker passes only CONFLICT on to the wallet, so the
+wallet was never told. it now leaves as CONFLICT, and partly_mined_is_a_conflict
+fails with every shared kernel counted as mined.
+
+if the mempool is ever allowed to chain MWEB transactions, removeForMWEBBlock
+removes the valid child of a mined parent along with it, and the rest of this
+fix has to come in with that change.
 
 ## order
 

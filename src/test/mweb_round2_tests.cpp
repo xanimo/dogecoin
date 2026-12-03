@@ -730,4 +730,45 @@ BOOST_AUTO_TEST_CASE(replay_of_two_blocks_after_unclean_shutdown)
     BOOST_CHECK_EQUAL(o2, 2u);
 }
 
+// a transaction that shares only some of its kernels with a block was not mined by it. it leaves the
+// mempool as a conflict, which is the reason the wallet is told about, and what the block did mine
+// leaves as mined.
+BOOST_AUTO_TEST_CASE(partly_mined_is_a_conflict)
+{
+    Keys2 k;
+    mw::wallet::StealthResult sa, sb, sc;
+    const mw::Transaction a = PegInTo(k.addr, 10 * COIN, sa);
+    const mw::Transaction b = PegInTo(k.addr, 10 * COIN, sb);
+    const mw::Transaction c = PegInTo(k.addr, 10 * COIN, sc);
+    auto mwebOnly = [](const mw::Transaction& tx) {
+        CMutableTransaction mtx;
+        mtx.mweb_tx = MWEB::Tx(std::make_shared<mw::Transaction>(tx));
+        return CTransaction(mtx);
+    };
+    std::vector<mw::Kernel> kernels = a.GetKernels();
+    kernels.push_back(b.GetKernels()[0]);
+    const CTransaction ab = mwebOnly(Reassemble(RandomOffset(), RandomOffset(), {}, {sa.output, sb.output}, kernels));
+    const CTransaction justC = mwebOnly(c);
+    BOOST_REQUIRE(ab.IsMWEBOnly() && justC.IsMWEBOnly());
+
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(ab.GetHash(), entry.FromTx(ab));
+    pool.addUnchecked(justC.GetHash(), entry.FromTx(justC));
+
+    std::map<uint256, MemPoolRemovalReason> removed;
+    boost::signals2::scoped_connection watch = pool.NotifyEntryRemoved.connect(
+        [&removed](CTransactionRef tx, MemPoolRemovalReason reason) { removed[tx->GetHash()] = reason; });
+
+    // the block has a's kernel and c's, and not b's
+    const std::set<mw::Hash> blockKernels{a.GetKernels()[0].GetKernelID(), c.GetKernels()[0].GetKernelID()};
+    pool.removeForMWEBBlock(blockKernels, {});
+
+    BOOST_CHECK_EQUAL(pool.size(), 0U);
+    BOOST_REQUIRE_EQUAL(removed.count(ab.GetHash()), 1U);
+    BOOST_REQUIRE_EQUAL(removed.count(justC.GetHash()), 1U);
+    BOOST_CHECK(removed[ab.GetHash()] == MemPoolRemovalReason::CONFLICT);
+    BOOST_CHECK(removed[justC.GetHash()] == MemPoolRemovalReason::BLOCK);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
