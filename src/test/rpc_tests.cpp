@@ -85,6 +85,16 @@ BOOST_AUTO_TEST_CASE(rpc_rawparams)
     BOOST_CHECK_THROW(CallRPC(std::string("sendrawtransaction ")+rawtx+" extra"), std::runtime_error);
 }
 
+BOOST_AUTO_TEST_CASE(rpc_silentpayments_cli_args)
+{
+    // dogecoin-cli passes every argument as a string unless the table says otherwise
+    for (const std::string method : {"scansilentpayments", "scansilentpaymentsfiltered"}) {
+        UniValue params = RPCConvertValues(method, {"0", "100"});
+        BOOST_CHECK(params[0].isNum() && params[0].get_int() == 0);
+        BOOST_CHECK(params[1].isNum() && params[1].get_int() == 100);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(rpc_togglenetwork)
 {
     UniValue r;

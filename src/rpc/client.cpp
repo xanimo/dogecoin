@@ -46,6 +46,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "getsilentpaymentaddress", 0, "label" },
     { "scansilentpayments", 0, "start" },
     { "scansilentpayments", 1, "stop" },
+    { "scansilentpaymentsfiltered", 0, "start" },
+    { "scansilentpaymentsfiltered", 1, "stop" },
     { "sendtoaddress", 4, "subtractfeefromamount" },
     { "settxfee", 0, "amount" },
     { "getreceivedbyaddress", 1, "minconf" },
