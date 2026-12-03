@@ -133,6 +133,12 @@ class SilentPaymentsTest(BitcoinTestFramework):
         self.sync_all()
 
         txid = sender.sendtosilentpaymentaddress(sp_address, 100)
+        # The change key is stored with the time it was made, not 0, which would make the
+        # wallet's birthday genesis and every later rescan start there.
+        change = [o['scriptPubKey']['addresses'][0] for o in sender.getrawtransaction(txid, 1)['vout']
+                  if sender.validateaddress(o['scriptPubKey']['addresses'][0])['ismine']]
+        assert_equal(len(change), 1)
+        assert sender.validateaddress(change[0])['timestamp'] > 0
         sync_mempools(self.nodes)
         sender.generate(1)
         sync_blocks(self.nodes)

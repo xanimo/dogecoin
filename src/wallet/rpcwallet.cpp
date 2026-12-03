@@ -3544,8 +3544,10 @@ UniValue sendtosilentpaymentaddress(const JSONRPCRequest& request)
                 CKey k;
                 if (!bip352::CSilentPaymentsReceiver::DeriveSpendingKey(k, my_spend, mine[i].tweak))
                     throw JSONRPCError(RPC_WALLET_ERROR, "Refusing to send: cannot key our change");
-                if (!pwalletMain->HaveKey(k.GetPubKey().GetID()) &&
-                    !pwalletMain->AddKeyPubKey(k, k.GetPubKey()))
+                if (pwalletMain->HaveKey(k.GetPubKey().GetID())) continue;
+                // A time of 0 would put the wallet's birthday at genesis on the next load.
+                pwalletMain->mapKeyMetadata[k.GetPubKey().GetID()].nCreateTime = GetTime();
+                if (!pwalletMain->AddKeyPubKey(k, k.GetPubKey()))
                     throw JSONRPCError(RPC_WALLET_ERROR, "Could not import our change key");
             }
         }
