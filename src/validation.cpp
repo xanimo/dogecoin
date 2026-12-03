@@ -1501,6 +1501,15 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
         // Of course, if an assumed valid block is invalid due to false scriptSigs
         // this optimization would allow an invalid chain to be accepted.
         if (fScriptChecks) {
+            // The post-quantum digest commits to every spent output, so they are gathered once
+            // here, ahead of any check handed to the script threads.
+            if ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && !txdata.m_pq_ready) {
+                std::vector<CTxOut> spent;
+                spent.reserve(tx.vin.size());
+                for (const CTxIn& txin : tx.vin)
+                    spent.push_back(inputs.GetOutputFor(txin));
+                txdata.InitPQ(tx, std::move(spent));
+            }
             for (unsigned int i = 0; i < tx.vin.size(); i++) {
                 const COutPoint &prevout = tx.vin[i].prevout;
                 const CCoins* coins = inputs.AccessCoins(prevout.hash);

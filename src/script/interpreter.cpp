@@ -1233,11 +1233,89 @@ uint256 GetOutputsHash(const CTransaction& txTo) {
 
 } // anon namespace
 
-PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo)
+PrecomputedTransactionData::PrecomputedTransactionData(const CTransaction& txTo) : m_pq_ready(false)
 {
     hashPrevouts = GetPrevoutHash(txTo);
     hashSequence = GetSequenceHash(txTo);
     hashOutputs = GetOutputsHash(txTo);
+}
+
+namespace {
+/** Serialises into a single SHA256 */
+class CSHA256Writer
+{
+    CSHA256 ctx;
+public:
+    int GetType() const { return SER_GETHASH; }
+    int GetVersion() const { return 0; }
+    void write(const char* pch, size_t size) { ctx.Write((const unsigned char*)pch, size); }
+    template <typename T> CSHA256Writer& operator<<(const T& obj) { ::Serialize(*this, obj); return *this; }
+    /** Starts as a BIP340 tagged hash: SHA256(tag) twice */
+    void Tag(const std::string& tag)
+    {
+        unsigned char taghash[CSHA256::OUTPUT_SIZE];
+        CSHA256().Write((const unsigned char*)tag.data(), tag.size()).Finalize(taghash);
+        ctx.Write(taghash, sizeof(taghash)).Write(taghash, sizeof(taghash));
+    }
+    uint256 Get() { uint256 r; ctx.Finalize(r.begin()); return r; }
+};
+} // namespace
+
+void PrecomputedTransactionData::InitPQ(const CTransaction& txTo, std::vector<CTxOut>&& spent_outputs)
+{
+    assert(spent_outputs.size() == txTo.vin.size());
+    m_spent_outputs = std::move(spent_outputs);
+    CSHA256Writer prevouts, amounts, spks, sequences, outputs;
+    for (size_t n = 0; n < txTo.vin.size(); n++) {
+        prevouts << txTo.vin[n].prevout;
+        amounts << m_spent_outputs[n].nValue;
+        spks << static_cast<const CScriptBase&>(m_spent_outputs[n].scriptPubKey);
+        sequences << txTo.vin[n].nSequence;
+    }
+    for (const CTxOut& out : txTo.vout)
+        outputs << out;
+    m_prevouts_single = prevouts.Get();
+    m_amounts_single = amounts.Get();
+    m_spks_single = spks.Get();
+    m_sequences_single = sequences.Get();
+    m_outputs_single = outputs.Get();
+    m_pq_ready = true;
+}
+
+bool PQSignatureHash(uint256& hash_out, const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const PrecomputedTransactionData& cache)
+{
+    assert(cache.m_pq_ready && nIn < txTo.vin.size());
+    const int nOutputType = nHashType & 0x03;
+    const bool fAnyoneCanPay = (nHashType & SIGHASH_ANYONECANPAY) != 0;
+    if ((nHashType & ~(0x03 | SIGHASH_ANYONECANPAY)) != 0 || nOutputType == 0)
+        return false;
+
+    CSHA256Writer ss;
+    ss.Tag("DogecoinPQSighash");
+    ss << (unsigned char)0x00; // epoch
+    ss << (unsigned char)nHashType << txTo.nVersion << txTo.nLockTime;
+    if (!fAnyoneCanPay)
+        ss << cache.m_prevouts_single << cache.m_amounts_single << cache.m_spks_single << cache.m_sequences_single;
+    if (nOutputType == SIGHASH_ALL)
+        ss << cache.m_outputs_single;
+    ss << (unsigned char)0x00; // spend type: nothing appended
+    if (fAnyoneCanPay)
+        ss << txTo.vin[nIn].prevout << cache.m_spent_outputs[nIn] << txTo.vin[nIn].nSequence;
+    else
+        ss << (uint32_t)nIn;
+    if (nOutputType == SIGHASH_SINGLE) {
+        if (nIn >= txTo.vout.size())
+            return false;
+        CSHA256Writer single;
+        single << txTo.vout[nIn];
+        ss << single.Get();
+    }
+    // the script code, from the last OP_CODESEPARATOR, in place of BIP342's leaf hash
+    CSHA256Writer code;
+    code << static_cast<const CScriptBase&>(scriptCode);
+    ss << code.Get();
+    hash_out = ss.Get();
+    return true;
 }
 
 uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache)
@@ -1355,9 +1433,12 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     if (vchPubKey.size() != nPubKeySize || vchSigIn.size() != nSigSize + 1)
         return false;
 
-    // BIP143's digest: it commits to the amount, and its hashing is linear in the inputs
-    int nHashType = vchSigIn.back();
-    uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_WITNESS_V0, this->txdata);
+    // Every spent output is committed to, so a checker made without them cannot check
+    if (txdata == NULL || !txdata->m_pq_ready)
+        return false;
+    uint256 sighash;
+    if (!PQSignatureHash(sighash, scriptCode, *txTo, nIn, vchSigIn.back(), *txdata))
+        return false;
 
     if (alg == PQ_ALG_FALCON512)
         return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);

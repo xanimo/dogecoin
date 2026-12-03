@@ -122,7 +122,16 @@ struct PrecomputedTransactionData
 {
     uint256 hashPrevouts, hashSequence, hashOutputs;
 
+    // For the post-quantum digest: the output each input spends, and single SHA256 hashes over
+    // them and over the transaction, as BIP341 takes them. Set only where OP_CHECKSIGPQVERIFY
+    // is enforced, since it needs the coins.
+    bool m_pq_ready;
+    std::vector<CTxOut> m_spent_outputs;
+    uint256 m_prevouts_single, m_amounts_single, m_spks_single, m_sequences_single, m_outputs_single;
+
     PrecomputedTransactionData(const CTransaction& tx);
+    /** One spent output per input, in input order */
+    void InitPQ(const CTransaction& tx, std::vector<CTxOut>&& spent_outputs);
 };
 
 enum SigVersion
@@ -132,6 +141,13 @@ enum SigVersion
 };
 
 uint256 SignatureHash(const CScript &scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache = NULL);
+
+/**
+ * The digest OP_CHECKSIGPQVERIFY signs, after BIP341's: it commits to every spent amount and
+ * scriptPubKey as well as to the script code. False for an undefined hash type, or for
+ * SIGHASH_SINGLE without a matching output.
+ */
+bool PQSignatureHash(uint256& hash_out, const CScript& scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const PrecomputedTransactionData& cache);
 
 class BaseSignatureChecker
 {
