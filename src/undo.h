@@ -70,13 +70,24 @@ class CBlockUndo
 public:
     std::vector<CTxUndo> vtxundo; // for all but the coinbase
     mw::BlockUndo mweb_undo;      // MWEB undo data for reorgs
+    bool fMweb = false;           // the block had an extension block, so mweb_undo is set
 
-    ADD_SERIALIZE_METHODS;
+    // A block without an extension block is written as 1.14 writes it, so either reads it.
+    template <typename Stream>
+    void Serialize(Stream& s) const {
+        s << vtxundo;
+        if (fMweb)
+            s << mweb_undo;
+    }
 
-    template <typename Stream, typename Operation>
-    inline void SerializationOp(Stream& s, Operation ser_action) {
-        READWRITE(vtxundo);
-        READWRITE(mweb_undo);
+    // From a stream holding exactly one record: MWEB undo data is whatever follows.
+    template <typename Stream>
+    void Unserialize(Stream& s) {
+        s >> vtxundo;
+        fMweb = !s.empty();
+        mweb_undo = mw::BlockUndo();
+        if (fMweb)
+            s >> mweb_undo;
     }
 };
 

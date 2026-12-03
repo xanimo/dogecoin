@@ -1673,28 +1673,44 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
 
 bool UndoReadFromDisk(CBlockUndo& blockundo, const CDiskBlockPos& pos, const uint256& hashBlock)
 {
-    // Open history file to read
-    CAutoFile filein(OpenUndoFile(pos, true), SER_DISK, CLIENT_VERSION);
-    if (filein.IsNull())
-        return error("%s: OpenUndoFile failed", __func__);
-
-    // Read block
+    // The record is read by the size in its header, since whether MWEB undo data follows the
+    // transactions' is known only from where the record ends. 1.14 wrote none.
+    unsigned int nSize = 0;
+    if (pos.nPos < sizeof(nSize))
+        return error("%s: no record header", __func__);
+    std::vector<char> vch;
     uint256 hashChecksum;
-    try {
-        filein >> blockundo;
-        filein >> hashChecksum;
-    }
-    catch (const std::exception& e) {
-        return error("%s: Deserialize or I/O error - %s", __func__, e.what());
+    {
+        CAutoFile filein(OpenUndoFile(CDiskBlockPos(pos.nFile, pos.nPos - sizeof(nSize)), true), SER_DISK, CLIENT_VERSION);
+        if (filein.IsNull())
+            return error("%s: OpenUndoFile failed", __func__);
+        try {
+            filein >> nSize;
+            if (nSize > MAX_SIZE)
+                return error("%s: record size %u too large", __func__, nSize);
+            vch.resize(nSize);
+            filein.read(vch.data(), nSize);
+            filein >> hashChecksum;
+        }
+        catch (const std::exception& e) {
+            return error("%s: Deserialize or I/O error - %s", __func__, e.what());
+        }
     }
 
-    // Verify checksum
+    // Verify checksum, over the bytes as written
     CHashWriter hasher(SER_GETHASH, PROTOCOL_VERSION);
     hasher << hashBlock;
-    hasher << blockundo;
+    hasher.write(vch.data(), vch.size());
     if (hashChecksum != hasher.GetHash())
         return error("%s: Checksum mismatch", __func__);
 
+    try {
+        CDataStream ss(vch.data(), vch.data() + vch.size(), SER_DISK, CLIENT_VERSION);
+        ss >> blockundo;
+    }
+    catch (const std::exception& e) {
+        return error("%s: Deserialize error - %s", __func__, e.what());
+    }
     return true;
 }
 
@@ -2280,6 +2296,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             std::move(spentUTXOs),
             std::move(addedOutputIDs)
         );
+        blockundo.fMweb = true;
     }
 
     // Write undo information to disk

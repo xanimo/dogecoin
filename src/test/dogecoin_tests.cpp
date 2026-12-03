@@ -31,6 +31,7 @@
 #include "consensus/merkle.h"
 #include "consensus/validation.h"
 #include "primitives/block.h"
+#include "undo.h"
 #include "validation.h" // cs_main, for the MWEB activation latch
 
 #include <boost/test/unit_test.hpp>
@@ -2396,6 +2397,60 @@ BOOST_AUTO_TEST_CASE(mweb_requires_segwit_whatever_the_parameters)
     reset();
     BOOST_CHECK(IsWitnessEnabled(tip, consensus));
     BOOST_CHECK(IsMWEBEnabled(tip, consensus));
+}
+
+// Undo records are read by their size: one written by 1.14, which has no MWEB undo data, and one
+// for a block with an extension block both read back, and a block without one is written as
+// 1.14 writes it.
+BOOST_FIXTURE_TEST_CASE(mweb_undo_reads_records_of_either_kind, TestingSetup)
+{
+    CBlockUndo plain;
+    plain.vtxundo.resize(1);
+    plain.vtxundo[0].vprevout.push_back(CTxInUndo(CTxOut(5 * COIN, CScript() << OP_TRUE), false, 7, 1));
+    CDataStream ss114(SER_DISK, CLIENT_VERSION);
+    ss114 << plain.vtxundo;
+    CDataStream ssPlain(SER_DISK, CLIENT_VERSION);
+    ssPlain << plain;
+    BOOST_CHECK(ssPlain.str() == ss114.str());
+
+    CBlockUndo withMweb(plain);
+    withMweb.mweb_undo = mw::BlockUndo(nullptr, {}, {mw::Hash(std::vector<uint8_t>(32, 0x42))});
+    withMweb.fMweb = true;
+    CDataStream ssMweb(SER_DISK, CLIENT_VERSION);
+    ssMweb << withMweb;
+
+    // two records back to back in one rev file, each as UndoWriteToDisk lays it out
+    const uint256 hashBlock = uint256S("0x99");
+    const CDiskBlockPos first(99, 8);
+    FILE* file = fopen(GetBlockPosFilename(first, "rev").string().c_str(), "wb");
+    BOOST_REQUIRE(file != NULL);
+    CDiskBlockPos second(99, 0);
+    {
+        CAutoFile out(file, SER_DISK, CLIENT_VERSION);
+        for (const CDataStream* rec : {&ss114, &ssMweb}) {
+            out << FLATDATA(Params().MessageStart()) << (unsigned int)rec->size();
+            if (rec == &ssMweb) second.nPos = ftell(out.Get());
+            out.write(rec->data(), rec->size());
+            CHashWriter hasher(SER_GETHASH, PROTOCOL_VERSION);
+            hasher << hashBlock;
+            hasher.write(rec->data(), rec->size());
+            out << hasher.GetHash();
+        }
+    }
+
+    CBlockUndo read;
+    BOOST_CHECK(UndoReadFromDisk(read, first, hashBlock));
+    BOOST_CHECK(!read.fMweb);
+    BOOST_CHECK_EQUAL(read.vtxundo.size(), 1U);
+    BOOST_CHECK(read.vtxundo[0].vprevout[0].txout == plain.vtxundo[0].vprevout[0].txout);
+
+    CBlockUndo read2;
+    BOOST_CHECK(UndoReadFromDisk(read2, second, hashBlock));
+    BOOST_CHECK(read2.fMweb);
+    BOOST_CHECK_EQUAL(read2.mweb_undo.GetCoinsAdded().size(), 1U);
+
+    // a wrong block hash still fails the checksum
+    BOOST_CHECK(!UndoReadFromDisk(read, first, uint256S("0x98")));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
