@@ -65,7 +65,7 @@ class CheckSigPQTest(BitcoinTestFramework):
     def run_test(self):
         self.nodes[0].generate(70)
         self.sync_all()
-        for alg in ['falcon512', 'slhdsa128s']:
+        for alg in ['falcon512', 'slhdsa128s', 'mldsa44']:
             size = self.spend(alg)
             print("%s spend: %d bytes" % (alg, size))
 

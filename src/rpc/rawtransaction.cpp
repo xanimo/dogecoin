@@ -12,6 +12,7 @@
 #include "chainparams.h"
 #include "crypto/falcon.h"
 #include "crypto/sha256.h"
+#include "crypto/mldsa.h"
 #include "crypto/sphincs.h"
 #include "init.h"
 #include "keystore.h"
@@ -952,7 +953,8 @@ static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
         return PQ_ALG_FALCON512;
     }
     if (name == "slhdsa128s") { nSigSize = PQ_SPHINCS128S_SIG_SIZE; return PQ_ALG_SPHINCS128S; }
-    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512 or slhdsa128s");
+    if (name == "mldsa44") { nSigSize = PQ_MLDSA44_SIG_SIZE; return PQ_ALG_MLDSA44; }
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s or mldsa44");
 }
 
 static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
@@ -970,7 +972,7 @@ UniValue pqkeygen(const JSONRPCRequest& request)
             "pqkeygen \"algorithm\"\n"
             "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
             "\nArguments:\n"
-            "1. \"algorithm\"    (string, required) falcon512 or slhdsa128s\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s or mldsa44\n"
             "\nResult:\n"
             "{\n"
             "  \"pubkey\": \"hex\",\n"
@@ -986,6 +988,10 @@ UniValue pqkeygen(const JSONRPCRequest& request)
     std::vector<unsigned char> pubkey, seckey;
     if (alg == PQ_ALG_FALCON512) {
         CFalcon512KeyPair key;
+        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
+        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
+    } else if (alg == PQ_ALG_MLDSA44) {
+        CMLDSA44KeyPair key;
         if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
         pubkey = key.GetPubKey(); seckey = key.GetSecKey();
     } else {
@@ -1051,6 +1057,13 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
             if (!key.Sign(hash.begin(), 32, sig)) throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
         } while (sig.size() > nSigSize);
         sig.resize(nSigSize, 0);
+    } else if (alg == PQ_ALG_MLDSA44) {
+        if (pubkey.size() != MLDSA44_PUBLICKEY_BYTES || seckey.size() != MLDSA44_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        CMLDSA44KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        if (!key.Sign(hash.begin(), 32, sig) || sig.size() != nSigSize)
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
     } else {
         if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
