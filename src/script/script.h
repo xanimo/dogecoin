@@ -32,8 +32,10 @@ static const unsigned char PQ_ALG_MLDSA44 = 0x03;
 static const unsigned int PQ_MLDSA44_PUBKEY_SIZE = 1312;
 static const unsigned int PQ_MLDSA44_SIG_SIZE = 2420;
 // An SLH-DSA-SHA2-128s verify costs about 20 secp256k1 verifies, so the check counts as that many
-// sigops unless the push just before it is a Falcon-512 commitment, which costs about one.
+// sigops unless the push just before it is a Falcon-512 commitment, which costs about one, or an
+// ML-DSA-44 commitment, which costs about three.
 static const unsigned int PQ_SPHINCS128S_SIGOPS = 20;
+static const unsigned int PQ_MLDSA44_SIGOPS = 3;
 
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;

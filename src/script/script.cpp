@@ -168,8 +168,13 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
             n++;
         else if (fCountPQ && opcode == OP_CHECKSIGPQVERIFY) {
             // the push just before is what the check reads as its commitment
-            const bool fFalcon = lastOpcode <= OP_PUSHDATA4 && lastData.size() == 33 && lastData[0] == PQ_ALG_FALCON512;
-            n += fFalcon ? 1 : PQ_SPHINCS128S_SIGOPS;
+            const bool fCommit = lastOpcode <= OP_PUSHDATA4 && lastData.size() == 33;
+            if (fCommit && lastData[0] == PQ_ALG_FALCON512)
+                n += 1;
+            else if (fCommit && lastData[0] == PQ_ALG_MLDSA44)
+                n += PQ_MLDSA44_SIGOPS;
+            else
+                n += PQ_SPHINCS128S_SIGOPS;
         }
         else if (opcode == OP_CHECKMULTISIG || opcode == OP_CHECKMULTISIGVERIFY)
         {

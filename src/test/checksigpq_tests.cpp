@@ -253,6 +253,15 @@ BOOST_AUTO_TEST_CASE(sigops)
     const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
     BOOST_CHECK_EQUAL((CScript() << commit << OP_CHECKSIGPQVERIFY << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 1 + PQ_SPHINCS128S_SIGOPS);
     BOOST_CHECK_EQUAL((CScript() << commit << OP_NOP << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
+
+    // as ML-DSA-44 after an ML-DSA-44 commitment, and as SLH-DSA after an unknown one
+    valtype mldsa(commit);
+    mldsa[0] = PQ_ALG_MLDSA44;
+    BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_MLDSA44_SIGOPS);
+    BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, false), 0U);
+    valtype unknown(commit);
+    unknown[0] = 0x04;
+    BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
 }
 
 BOOST_AUTO_TEST_CASE(sphincs)
@@ -356,6 +365,7 @@ BOOST_AUTO_TEST_CASE(mldsa)
     BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_OK);
     // a NOP9 where the opcode is not enabled
     BOOST_CHECK_EQUAL(s.Run(scriptSig, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_MLDSA44_SIGOPS);
 
     valtype bad = sig;
     bad[1000] ^= 1;
