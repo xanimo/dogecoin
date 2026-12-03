@@ -545,6 +545,36 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
     }
 }
 
+BOOST_AUTO_TEST_CASE(bare_output_counted_when_spent)
+{
+    // a bare output of SLH-DSA checks, which a block before activation counted as nothing
+    CScript scriptPubKey;
+    for (int i = 0; i < 3; i++)
+        scriptPubKey << valtype(33, PQ_ALG_SPHINCS128S) << OP_CHECKSIGPQVERIFY;
+    scriptPubKey << OP_TRUE;
+    CMutableTransaction create;
+    create.nVersion = 1;
+    create.vin.resize(1);
+    create.vout.assign(1, CTxOut(1, scriptPubKey));
+    CMutableTransaction spend;
+    spend.nVersion = 1;
+    spend.vin.assign(1, CTxIn(COutPoint(create.GetHash(), 0)));
+    spend.vout.assign(1, CTxOut(1, CScript() << OP_TRUE));
+
+    CCoinsView dummy;
+    CCoinsViewCache coins(&dummy);
+    coins.ModifyCoins(create.GetHash())->FromTx(create, 0);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, SCRIPT_VERIFY_P2SH), 0);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, PQ_FLAGS),
+                      3 * PQ_SPHINCS128S_SIGOPS * WITNESS_SCALE_FACTOR);
+
+    // a pay-to-script-hash output is counted from its redeem script, not twice
+    PQSpend s;
+    coins.ModifyCoins(create.GetHash())->vout[0].scriptPubKey = s.scriptPubKey;
+    spend.vin[0].scriptSig = CScript() << valtype(s.redeemScript.begin(), s.redeemScript.end());
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, PQ_FLAGS), WITNESS_SCALE_FACTOR);
+}
+
 BOOST_FIXTURE_TEST_CASE(activation_height, TestChain240Setup)
 {
     // the chain is at 240; the opcode is a NOP9 until 243
