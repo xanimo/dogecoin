@@ -30,6 +30,8 @@ MWEB_START_HEIGHT = 100
 MAJORITY_ENFORCE  = 750
 
 
+KERNEL_FEE = Decimal("0.5")
+
 class MwebP2PRelayTest(BitcoinTestFramework):
 
     def setup_chain(self):
@@ -72,7 +74,7 @@ class MwebP2PRelayTest(BitcoinTestFramework):
         # 2. Ordinary MWEB transaction relay: a peg-in built on node0 reaches
         #    node1's mempool. (If MWEB-tagged fetches were mis-handled, this would
         #    hang -- the failure mode that made advertising NODE_MWEB unsafe.)
-        res = node0.pegin(10.0)
+        res = node0.pegin(10.0, KERNEL_FEE)
         txid = res["txid"]
         assert txid in node0.getrawmempool(), "peg-in not accepted to node0 mempool"
         sync_mempools(self.nodes)
@@ -87,6 +89,12 @@ class MwebP2PRelayTest(BitcoinTestFramework):
         blocktxs = node1.getblock(node1.getbestblockhash())["tx"]
         assert_equal(len(blocktxs), 3)       # coinbase + peg-in + HogEx
         assert txid in blocktxs, "peg-in not in the relayed block on node1"
+        # The coinbase claims the peg-in's kernel fee as well as its canonical fee. The block
+        # before it has no transactions, so its coinbase is the subsidy.
+        prev = node1.getblock(node1.getbestblockhash())["previousblockhash"]
+        subsidy = node1.gettxout(node1.getblock(prev)["tx"][0], 0)["value"]
+        canonical_fee = -node0.gettransaction(txid)["fee"]
+        assert_equal(node1.gettxout(blocktxs[0], 0)["value"], subsidy + canonical_fee + KERNEL_FEE)
         print("peg-in block relayed and accepted by peer (both tips match) OK")
 
         print("")

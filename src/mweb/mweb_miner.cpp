@@ -103,10 +103,11 @@ bool Miner::AddMWEBTransaction(CTxMemPool::txiter iter)
     // HogEx inputs against the peg-in outputs in strict block order.
     mweb_amount_change += (CAmount(pegin_amount) - CAmount(pegout_amount + tx_fee));
 
-    if (pTx->IsMWEBOnly()) {
-        hogex_fees += tx_fee;
+    // Consensus takes every kernel fee into the HogEx, a peg-in's too, and the canonical
+    // entry's fee does not include it, so it is claimed here or nowhere.
+    hogex_fees += tx_fee;
+    if (pTx->IsMWEBOnly())
         hogex_sigops += iter->GetSigOpCost();
-    }
 
     return true;
 }
