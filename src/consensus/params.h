@@ -82,6 +82,11 @@ struct Params {
     bool fAllowLegacyBlocks;
     bool fCheckSigPQ = false; // OP_NOP9 is OP_CHECKSIGPQVERIFY
     /**
+     * OP_CHECKSIGPQVERIFY takes Falcon-512 as well as SLH-DSA-SHA2-128s. Falcon's
+     * standard, FIPS 206, is a draft, so this is set on regtest only.
+     */
+    bool fCheckSigPQFalcon = false;
+    /**
      * OP_CHECKSIGPQVERIFY also activates once blocks with this flag set in
      * the base version reach nMajorityEnforceBlockUpgrade of nMajorityWindow,
      * at or after the start height, and stays active on every descendant.

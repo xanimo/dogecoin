@@ -471,6 +471,12 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 
+/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 only where the chain accepts it */
+static unsigned int CheckSigPQFlags(const CChainParams& chainparams)
+{
+    return SCRIPT_VERIFY_CHECKSIGPQ | (chainparams.GetConsensus(0).fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0);
+}
+
 unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ)
 {
     unsigned int nSigOps = 0;
@@ -752,7 +758,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
         int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
         if (pqEnabled) {
-            nSigOpFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
+            nSigOpFlags |= CheckSigPQFlags(Params());
         }
         int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, nSigOpFlags);
 
@@ -986,7 +992,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             scriptVerifyFlags = GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
         if (pqEnabled) {
-            scriptVerifyFlags |= SCRIPT_VERIFY_CHECKSIGPQ;
+            scriptVerifyFlags |= CheckSigPQFlags(Params());
         }
 
         // Check against previous transactions
@@ -1925,7 +1931,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     }
 
     if (IsCheckSigPQEnabled(pindex->pprev, chainparams)) {
-        flags |= SCRIPT_VERIFY_CHECKSIGPQ;
+        flags |= CheckSigPQFlags(chainparams);
     }
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;

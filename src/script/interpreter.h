@@ -110,6 +110,10 @@ enum
     // Evaluate OP_NOP9 as OP_CHECKSIGPQVERIFY
     //
     SCRIPT_VERIFY_CHECKSIGPQ = (1U << 16),
+
+    // Accept a Falcon-512 commitment in OP_CHECKSIGPQVERIFY, not only SLH-DSA
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ_FALCON = (1U << 17),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);

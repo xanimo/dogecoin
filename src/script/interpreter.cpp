@@ -453,7 +453,7 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     // commitment is the algorithm byte then SHA256 of the key
                     const valtype& vchCommit = stacktop(-1);
                     size_t nPubKeySize, nSigSize;
-                    if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512) {
+                    if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512 && (flags & SCRIPT_VERIFY_CHECKSIGPQ_FALCON)) {
                         nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
                         nSigSize = PQ_FALCON512_SIG_SIZE + 1;
                     } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SPHINCS128S) {

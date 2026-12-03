@@ -945,7 +945,12 @@ static CScript PQRedeemScript(unsigned char alg, const std::vector<unsigned char
 
 static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
 {
-    if (name == "falcon512") { nSigSize = PQ_FALCON512_SIG_SIZE; return PQ_ALG_FALCON512; }
+    if (name == "falcon512") {
+        if (!Params().GetConsensus(0).fCheckSigPQFalcon)
+            throw JSONRPCError(RPC_MISC_ERROR, "Falcon-512 is not accepted on this chain");
+        nSigSize = PQ_FALCON512_SIG_SIZE;
+        return PQ_ALG_FALCON512;
+    }
     if (name == "slhdsa128s") { nSigSize = PQ_SPHINCS128S_SIG_SIZE; return PQ_ALG_SPHINCS128S; }
     throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512 or slhdsa128s");
 }
