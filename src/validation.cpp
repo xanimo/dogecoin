@@ -524,6 +524,14 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
     {
         const CTxOut &prevout = inputs.GetOutputFor(tx.vin[i]);
         nSigOps += CountWitnessSigOps(tx.vin[i].scriptSig, prevout.scriptPubKey, &tx.vin[i].scriptWitness, flags);
+
+        // A bare output's post-quantum checks run when it is spent. One created while the
+        // opcode was a NOP9 was counted as nothing then, so they are counted here.
+        int nVersion;
+        std::vector<unsigned char> program;
+        const CScript& script = prevout.scriptPubKey;
+        if (fCountPQ && !script.IsPayToScriptHash() && !script.IsWitnessProgram(nVersion, program))
+            nSigOps += (script.GetSigOpCount(false, true) - script.GetSigOpCount(false, false)) * WITNESS_SCALE_FACTOR;
     }
     return nSigOps;
 }
