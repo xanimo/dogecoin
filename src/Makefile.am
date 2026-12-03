@@ -281,6 +281,26 @@ crypto_libdogecoin_crypto_a_SOURCES = \
   crypto/sha512.cpp \
   crypto/sha512.h \
   crypto/falcon.h \
+  crypto/mldsa/api.h \
+  crypto/mldsa/fips202.h \
+  crypto/mldsa/ntt.c \
+  crypto/mldsa/ntt.h \
+  crypto/mldsa/packing.c \
+  crypto/mldsa/packing.h \
+  crypto/mldsa/params.h \
+  crypto/mldsa/poly.c \
+  crypto/mldsa/poly.h \
+  crypto/mldsa/polyvec.c \
+  crypto/mldsa/polyvec.h \
+  crypto/mldsa/randombytes.h \
+  crypto/mldsa/reduce.c \
+  crypto/mldsa/reduce.h \
+  crypto/mldsa/rounding.c \
+  crypto/mldsa/rounding.h \
+  crypto/mldsa/sign.c \
+  crypto/mldsa/sign.h \
+  crypto/mldsa/symmetric.h \
+  crypto/mldsa/symmetric-shake.c \
   crypto/falcon/api.h \
   crypto/falcon/fips202.c \
   crypto/falcon/fips202.h \
