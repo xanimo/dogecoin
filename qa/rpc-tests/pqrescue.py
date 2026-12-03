@@ -78,16 +78,27 @@ class PQRescueTest(BitcoinTestFramework):
         dest = node1.getnewaddress()
         thief = node1.getnewaddress()
 
-        before, first, second = [self.fund(owner) for _ in range(3)]
+        before, first, second, stale = [self.fund(owner) for _ in range(4)]
         forked = self.fund(owner2)
         node0.generate(1)
         self.sync_all()
 
         # below the height, an output is spent as it always was
         node0.sendrawtransaction(self.spend(before, thief, 999))
-        node0.generate(RESCUE_HEIGHT - 1 - node0.getblockcount())
+        node0.generate(RESCUE_HEIGHT - 2 - node0.getblockcount())
         self.sync_all()
         assert_equal(node0.getrawmempool(), [])
+
+        # a spend admitted for the block below the height, which that block leaves out
+        stop_node(node1, 1)
+        txid = node0.sendrawtransaction(self.spend(stale, thief, 999))
+        node1 = self.nodes[1] = start_node(1, self.options.tmpdir, ARGS)
+        node1.generate(1)
+        connect_nodes_bi(self.nodes, 0, 1)
+        sync_blocks(self.nodes)
+        assert_equal(node0.getblockcount(), RESCUE_HEIGHT - 1)
+        assert txid not in node0.getrawmempool()
+        node0.getblocktemplate()
 
         # the next block is at the height
         for node in self.nodes:
@@ -111,9 +122,18 @@ class PQRescueTest(BitcoinTestFramework):
             assert_raises_jsonrpc(-26, "bad-txns-pqrescue-destination", node.sendrawtransaction, self.spend(first, dest, 998.5))
         txid = node1.sendrawtransaction(self.spend(first, dest, 999))
         sync_mempools(self.nodes)
-        node0.generate(1)
+
+        # a reorg that takes the claim away takes the rescue spend out of the mempool
+        claim_block = node0.getblockhash(node0.getblockcount() - CLAIM_DEPTH + 1)
+        node0.invalidateblock(claim_block)
+        assert txid not in node0.getrawmempool()
+        node0.getblocktemplate()
+        node0.reconsiderblock(claim_block)
+        assert_equal(node0.getbestblockhash(), node1.getbestblockhash())
+
+        node1.generate(1)
         self.sync_all()
-        assert_equal(node1.getrawtransaction(txid, 1)['confirmations'], 1)
+        assert_equal(node0.getrawtransaction(txid, 1)['confirmations'], 1)
 
         # the index is on disk: after a restart the claim is still found
         stop_nodes(self.nodes)

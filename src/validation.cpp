@@ -2460,6 +2460,30 @@ static void PruneBlockIndexCandidates() {
 }
 
 /**
+ * The rescue rule depends on the tip: it starts at nPQRescueHeight, and a reorg can take a claim
+ * away. A transaction admitted under the old tip and invalid under the new one fails every
+ * template, so it is removed. Call after removeForReorg, which leaves every input available.
+ */
+static void RemoveForPQRescue(const CChainParams& chainparams)
+{
+    AssertLockHeld(cs_main);
+    if (chainActive.Height() + 1 < chainparams.GetConsensus(0).nPQRescueHeight)
+        return;
+    LOCK(mempool.cs);
+    CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
+    CCoinsViewCache view(&viewMemPool);
+    std::vector<CTransactionRef> vRemove;
+    for (const CTxMemPoolEntry& entry : mempool.mapTx) {
+        CValidationState state;
+        const CTransaction& tx = entry.GetTx();
+        if (!view.HaveInputs(tx) || !CheckPQRescue(tx, view, chainActive.Tip(), chainparams, state))
+            vRemove.push_back(entry.GetSharedTx());
+    }
+    for (const CTransactionRef& tx : vRemove)
+        mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+}
+
+/**
  * Try to make some progress towards making pindexMostWork the active block.
  * pblock is either NULL or a pointer to a CBlock corresponding to pindexMostWork.
  */
@@ -2522,8 +2546,14 @@ static bool ActivateBestChainStep(CValidationState& state, const CChainParams& c
         }
     }
 
-    if (fBlocksDisconnected) {
-        mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+    // The next block's height reached the rescue height in this step.
+    const int nRescueHeight = chainparams.GetConsensus(0).nPQRescueHeight;
+    const bool fRescueStarted = (pindexOldTip ? pindexOldTip->nHeight : -1) + 1 < nRescueHeight &&
+                                chainActive.Height() + 1 >= nRescueHeight;
+    if (fBlocksDisconnected || fRescueStarted) {
+        if (fBlocksDisconnected)
+            mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+        RemoveForPQRescue(chainparams);
         LimitMempoolSize(mempool, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
     }
     mempool.check(pcoinsTip);
@@ -2704,6 +2734,7 @@ bool InvalidateBlock(CValidationState& state, const CChainParams& chainparams, C
         // unconditionally valid already, so force disconnect away from it.
         if (!DisconnectTip(state, chainparams)) {
             mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+            RemoveForPQRescue(chainparams);
             return false;
         }
     }
@@ -2744,6 +2775,7 @@ bool InvalidateBlock(CValidationState& state, const CChainParams& chainparams, C
 
     InvalidChainFound(pindex);
     mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+    RemoveForPQRescue(chainparams);
     uiInterface.NotifyBlockTip(IsInitialBlockDownload(), pindex->pprev);
     return true;
 }
