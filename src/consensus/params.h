@@ -101,13 +101,13 @@ struct Params {
      * Rescue of hashed outputs, doc/pq-rescue.md. Claims are indexed where
      * fPQClaimIndex is set. From nPQRescueHeight a spend of a hashed output
      * needs a claim at least nPQRescueClaimDepth blocks deep, and may leave at
-     * most nPQRescueMaxFeePerKB of the claimed value unpaid per started
-     * kilobyte. These are read from the parameters at height 0.
+     * most nPQRescueMaxFeePerInput of the claimed value unpaid per rescued
+     * input, as fee. These are read from the parameters at height 0.
      */
     bool fPQClaimIndex = false;
     int nPQRescueHeight = std::numeric_limits<int>::max();
     int nPQRescueClaimDepth = 1440;
-    int64_t nPQRescueMaxFeePerKB = 100000000;
+    int64_t nPQRescueMaxFeePerInput = 100000000;
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use

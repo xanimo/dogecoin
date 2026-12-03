@@ -758,7 +758,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
-        if (!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state))
+        if (!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state, true))
             return false;
 
         int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
@@ -1982,7 +1982,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
         }
 
-        if (!CheckPQRescue(tx, view, pindex->pprev, chainparams, state))
+        if (!CheckPQRescue(tx, view, pindex->pprev, chainparams, state, false))
             return error("ConnectBlock(): %s", state.GetRejectReason());
 
         // GetTransactionSigOpCost counts 3 types of sigops:
@@ -2476,7 +2476,7 @@ static void RemoveForPQRescue(const CChainParams& chainparams)
     for (const CTxMemPoolEntry& entry : mempool.mapTx) {
         CValidationState state;
         const CTransaction& tx = entry.GetTx();
-        if (!view.HaveInputs(tx) || !CheckPQRescue(tx, view, chainActive.Tip(), chainparams, state))
+        if (!view.HaveInputs(tx) || !CheckPQRescue(tx, view, chainActive.Tip(), chainparams, state, true))
             vRemove.push_back(entry.GetSharedTx());
     }
     for (const CTransactionRef& tx : vRemove)
@@ -3523,7 +3523,7 @@ static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* 
     return false;
 }
 
-bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state)
+bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state, bool fMempool)
 {
     AssertLockHeld(cs_main);
     const Consensus::Params& base = chainparams.GetConsensus(0);
@@ -3531,10 +3531,17 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
     if (nHeight < base.nPQRescueHeight || tx.IsCoinBase())
         return true;
 
-    // what the inputs claim for each destination
+    // A claim found, missing or still shallow depends on this node's chain, which a peer's
+    // may differ from by a block or a reorg, so the mempool refuses those without a ban.
+    const int nChainDoS = fMempool ? 0 : 100;
+
+    // what the inputs claim for each destination, and the value of the inputs that claim nothing
     std::map<uint256, CAmount> mapClaimed;
+    CAmount nUnclaimedIn = 0;
+    unsigned int nRescued = 0;
     for (const CTxIn& txin : tx.vin) {
         const CTxOut& prevout = inputs.GetOutputFor(txin);
+        nUnclaimedIn += prevout.nValue;
         txnouttype type;
         std::vector<std::vector<unsigned char> > vSolutions;
         if (!Solver(prevout.scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
@@ -3556,26 +3563,36 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         uint256 dest;
         int nClaimHeight;
         if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
-            return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
+            return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
         if (nHeight - nClaimHeight < base.nPQRescueClaimDepth)
             return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
         mapClaimed[dest] += prevout.nValue;
+        nUnclaimedIn -= prevout.nValue;
+        nRescued++;
     }
     if (mapClaimed.empty())
         return true;
 
-    // every destination is paid what was claimed for it, less one capped fee for the transaction
+    // every destination is paid what was claimed for it, less a capped fee per rescued input,
+    // and what is withheld goes to fees: the outputs paying no destination are funded by the
+    // inputs that claim nothing
     std::map<uint256, CAmount> mapPaid;
-    for (const CTxOut& txout : tx.vout)
-        mapPaid[PQClaimDest(txout.scriptPubKey)] += txout.nValue;
+    CAmount nOtherOut = 0;
+    for (const CTxOut& txout : tx.vout) {
+        const uint256 dest = PQClaimDest(txout.scriptPubKey);
+        if (mapClaimed.count(dest))
+            mapPaid[dest] += txout.nValue;
+        else
+            nOtherOut += txout.nValue;
+    }
     CAmount nShort = 0;
     for (const std::pair<const uint256, CAmount>& claimed : mapClaimed) {
         const CAmount nPaid = mapPaid.count(claimed.first) ? mapPaid[claimed.first] : 0;
         if (claimed.second > nPaid)
             nShort += claimed.second - nPaid;
     }
-    if (nShort > PQRescueMaxFee(::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION), base.nPQRescueMaxFeePerKB))
-        return state.DoS(100, false, REJECT_INVALID, "bad-txns-pqrescue-destination");
+    if (nShort > PQRescueMaxFee(nRescued, base.nPQRescueMaxFeePerInput) || nOtherOut > nUnclaimedIn)
+        return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-destination");
     return true;
 }
 

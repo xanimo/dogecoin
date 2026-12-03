@@ -730,11 +730,16 @@ struct RescueSetup : public TestChain240Setup {
     // spend an output locked to key, paying nValue to scriptTo
     CMutableTransaction Spend(const COutPoint& prevout, const CScript& scriptTo, CAmount nValue)
     {
+        return Spend(prevout, std::vector<CTxOut>(1, CTxOut(nValue, scriptTo)));
+    }
+
+    CMutableTransaction Spend(const COutPoint& prevout, const std::vector<CTxOut>& vout)
+    {
         CMutableTransaction tx;
         tx.nVersion = 1;
         tx.vin.resize(1);
         tx.vin[0].prevout = prevout;
-        tx.vout.push_back(CTxOut(nValue, scriptTo));
+        tx.vout = vout;
         valtype vchSig;
         uint256 hash = SignatureHash(scriptKey, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
         BOOST_REQUIRE(key.Sign(hash, vchSig));
@@ -775,9 +780,34 @@ BOOST_FIXTURE_TEST_CASE(claim_encoding, BasicTestingSetup)
     BOOST_CHECK(!PQParseClaim(CScript(script) << OP_1, claim));
     BOOST_CHECK(!PQParseClaim(scriptDest, claim));
 
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(0, COIN), 0);
     BOOST_CHECK_EQUAL(PQRescueMaxFee(1, COIN), COIN);
-    BOOST_CHECK_EQUAL(PQRescueMaxFee(1000, COIN), COIN);
-    BOOST_CHECK_EQUAL(PQRescueMaxFee(1001, COIN), 2 * COIN);
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(3, COIN), 3 * COIN);
+}
+
+BOOST_FIXTURE_TEST_CASE(withheld_value_goes_to_fees, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    MineEmpty(2);
+
+    // what is withheld from the destination may not be paid to anyone else
+    std::vector<CTxOut> vout;
+    vout.push_back(CTxOut(nValue - COIN, scriptDest));
+    vout.push_back(CTxOut(COIN / 2, scriptThief));
+    BOOST_CHECK(!Mine(Spend(coin, vout)));
+
+    // and the cap does not grow with the size of the transaction
+    vout[0].nValue = nValue - 2 * COIN;
+    vout[1] = CTxOut(0, CScript() << OP_RETURN << valtype(1500, 0));
+    BOOST_REQUIRE(::GetSerializeSize(Spend(coin2, vout), SER_NETWORK, PROTOCOL_VERSION) > 1000);
+    BOOST_CHECK(!Mine(Spend(coin2, vout)));
+
+    vout[0].nValue = nValue - COIN;
+    BOOST_CHECK(Mine(Spend(coin2, vout)));
 }
 
 BOOST_FIXTURE_TEST_CASE(spend_needs_a_claim, RescueSetup)
@@ -905,12 +935,28 @@ BOOST_FIXTURE_TEST_CASE(mempool_applies_the_rule, RescueSetup)
         return state.GetRejectReason();
     };
 
+    // a refusal that depends on this node's chain costs the peer nothing
+    auto DoS = [](const CMutableTransaction& tx) {
+        LOCK(cs_main);
+        CValidationState state;
+        int nDoS = -1;
+        AcceptToMemoryPool(mempool, state, MakeTransactionRef(tx), false, NULL, NULL, true, 0);
+        BOOST_CHECK(state.IsInvalid(nDoS));
+        return nDoS;
+    };
+
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "bad-txns-pqrescue-noclaim");
+    BOOST_CHECK_EQUAL(DoS(Spend(coin, scriptDest, nValue - COIN)), 0);
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "bad-txns-pqrescue-immature");
     MineEmpty(2);
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptThief, nValue - COIN)), "bad-txns-pqrescue-destination");
+    BOOST_CHECK_EQUAL(DoS(Spend(coin, scriptThief, nValue - COIN)), 0);
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN - 1)), "bad-txns-pqrescue-destination");
+    std::vector<CTxOut> vout;
+    vout.push_back(CTxOut(nValue - COIN, scriptDest));
+    vout.push_back(CTxOut(COIN / 2, scriptThief));
+    BOOST_CHECK_EQUAL(Refusal(Spend(coin, vout)), "bad-txns-pqrescue-destination");
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "");
     BOOST_CHECK_EQUAL(mempool.size(), 1U);
 }

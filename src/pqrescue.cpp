@@ -66,8 +66,8 @@ bool PQParseClaim(const CScript& scriptPubKey, CPQClaim& claim)
     return true;
 }
 
-CAmount PQRescueMaxFee(size_t nTxSize, CAmount nMaxFeePerKB)
+CAmount PQRescueMaxFee(unsigned int nRescued, CAmount nMaxFeePerInput)
 {
-    // by the started kilobyte, so a small transaction is allowed one unit
-    return nMaxFeePerKB * (CAmount)((nTxSize + 999) / 1000);
+    // flat per input, so padding the transaction does not raise it
+    return nMaxFeePerInput * (CAmount)nRescued;
 }

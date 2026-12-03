@@ -54,7 +54,9 @@ output that is not a post-quantum output is valid only if all of this holds:
        at least N blocks deep.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
-       a fee of at most F per kilobyte.
+       at most F per such input, and the outputs paying no claimed d sum to at
+       most the value of the inputs that claim nothing. what is withheld is
+       therefore fee.
 
 rule 2 is first valid claim wins. a claim whose mac does not verify is skipped,
 so an attacker who sees t in the mempool and gets a garbage claim mined ahead of
@@ -65,7 +67,8 @@ rule 3 binds the claim to a destination, not to one transaction. the claim
 therefore covers every output locked by x, including ones that arrive after it,
 and a spend that fails to confirm can be rebuilt freely. once x is public the
 attacker can sign too, but every transaction they can make pays the owner's
-destination, and the fee cap stops them burning the value to miners.
+destination. what they withhold can only go to miners, and only up to F per
+input whatever the size of the transaction.
 
 the depth N exists because of reorgs. without it a miner who sees the spend
 could mine an earlier block carrying their own claim. with it they have to
@@ -113,8 +116,8 @@ wrong address.
 
 ## open
 
-the depth N and the fee cap F. the code has 1440 blocks and 1 doge per started
-kilobyte as placeholders.
+the depth N and the fee cap F. the code has 1440 blocks and 1 doge per rescued
+input as placeholders.
 
 whether activation is one flag day or the two phases of BIP 361, the first of
 which stops new payments to outputs that are not post-quantum.

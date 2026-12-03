@@ -357,7 +357,7 @@ int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::D
  * post-quantum needs a claim of sufficient depth, and the transaction has to
  * pay the destination the claim names. See doc/pq-rescue.md.
  */
-bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state);
+bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state, bool fMempool);
 
 /**
  * Count ECDSA signature operations the old-fashioned (pre-0.6) way

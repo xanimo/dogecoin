@@ -54,7 +54,7 @@ CScript PQClaimScript(const std::vector<unsigned char>& x, const CScript& script
 /** Read a claim out of an output script, if it is one */
 bool PQParseClaim(const CScript& scriptPubKey, CPQClaim& claim);
 
-/** The most a transaction of this size may take from rescued inputs as fee */
-CAmount PQRescueMaxFee(size_t nTxSize, CAmount nMaxFeePerKB);
+/** The most a transaction with this many rescued inputs may take from them as fee */
+CAmount PQRescueMaxFee(unsigned int nRescued, CAmount nMaxFeePerInput);
 
 #endif // DOGECOIN_PQRESCUE_H
