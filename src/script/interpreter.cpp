@@ -8,6 +8,7 @@
 #include "primitives/transaction.h"
 #include "crypto/falcon.h"
 #include "crypto/ripemd160.h"
+#include "crypto/mldsa.h"
 #include "crypto/sphincs.h"
 #include "crypto/sha1.h"
 #include "crypto/sha256.h"
@@ -459,6 +460,9 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SPHINCS128S) {
                         nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
                         nSigSize = PQ_SPHINCS128S_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_MLDSA44) {
+                        nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
+                        nSigSize = PQ_MLDSA44_SIG_SIZE + 1;
                     } else {
                         return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
                     }
@@ -1342,6 +1346,9 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     } else if (alg == PQ_ALG_SPHINCS128S) {
         nPubKeySize = PQ_SPHINCS128S_PUBKEY_SIZE;
         nSigSize = PQ_SPHINCS128S_SIG_SIZE;
+    } else if (alg == PQ_ALG_MLDSA44) {
+        nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
+        nSigSize = PQ_MLDSA44_SIG_SIZE;
     } else {
         return false;
     }
@@ -1354,6 +1361,8 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
 
     if (alg == PQ_ALG_FALCON512)
         return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
+    if (alg == PQ_ALG_MLDSA44)
+        return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
     return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
 }
 

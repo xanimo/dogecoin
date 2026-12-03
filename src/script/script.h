@@ -28,6 +28,9 @@ static const unsigned int PQ_FALCON512_SIG_SIZE = 666;
 static const unsigned char PQ_ALG_SPHINCS128S = 0x02;
 static const unsigned int PQ_SPHINCS128S_PUBKEY_SIZE = 32;
 static const unsigned int PQ_SPHINCS128S_SIG_SIZE = 7856;
+static const unsigned char PQ_ALG_MLDSA44 = 0x03;
+static const unsigned int PQ_MLDSA44_PUBKEY_SIZE = 1312;
+static const unsigned int PQ_MLDSA44_SIG_SIZE = 2420;
 // An SLH-DSA-SHA2-128s verify costs about 20 secp256k1 verifies, so the check counts as that many
 // sigops unless the push just before it is a Falcon-512 commitment, which costs about one.
 static const unsigned int PQ_SPHINCS128S_SIGOPS = 20;
