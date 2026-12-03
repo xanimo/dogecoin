@@ -1936,6 +1936,21 @@ BOOST_AUTO_TEST_CASE(mweb_mutated_block_is_not_permanently_invalid)
         alone.vtx.resize(1);
         CValidationState state4;
         BOOST_CHECK(MWEB::Node::ContextualCheckBlock(alone, consensus, &prev, state4));
+
+        // Either one with a marker and an extension block added, which leave its hash alone.
+        for (const CBlock& base : {ordinary, alone}) {
+            CBlock padded(base);
+            CMutableTransaction marked(*padded.vtx.back());
+            marked.m_hogEx = true;
+            padded.vtx.back() = MakeTransactionRef(marked);
+            padded.mweb_block.m_block = mwebBlock;
+            BOOST_CHECK(padded.GetHash() == base.GetHash());
+            BOOST_CHECK(BlockMerkleRoot(padded) == BlockMerkleRoot(base));
+            CValidationState state5;
+            BOOST_CHECK(!MWEB::Node::ContextualCheckBlock(padded, consensus, &prev, state5));
+            BOOST_CHECK_EQUAL(state5.GetRejectReason(), "bad-hogex");
+            BOOST_CHECK(state5.CorruptionPossible());
+        }
     }
 
     // A kernel whose feature bit is set over an empty field. Swapped into the

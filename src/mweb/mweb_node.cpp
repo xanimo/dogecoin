@@ -138,11 +138,12 @@ bool Node::ContextualCheckBlock(
         }
     }
 
-    // Verify that the first output of the HogEx is a valid HogAddr.
+    // Verify that the first output of the HogEx is a valid HogAddr. Neither the marker nor
+    // the extension block is committed, so a valid block with neither can have both added.
     mw::Hash mweb_hash;
     if (pHogEx->vout.empty() || !pHogEx->vout.front().scriptPubKey.IsMWEBHogAddr(&mweb_hash)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-hogex",
-            false, "HogEx missing or invalid HogAddr");
+            true, "HogEx missing or invalid HogAddr");
     }
 
     // Verify that the MWEB header hash matches. The extension block is not committed
