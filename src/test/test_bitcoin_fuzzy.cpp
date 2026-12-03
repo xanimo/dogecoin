@@ -30,6 +30,10 @@
 #include "chainparamsbase.h"
 #include "key.h"
 #include "utilstrencodings.h"
+#include "dbwrapper.h"
+#include "fs.h"
+#include "index/tweakindex.h"
+#include "util.h"
 
 #include <assert.h>
 #include <stdint.h>
@@ -94,6 +98,51 @@ static void BuildFuzzChain()
         chain.push_back(index);
     }
     chainActive.SetTip(chain[FUZZ_CHAIN_LEN - 1]);
+}
+
+/** The tweak index the getsptweaks target serves from holds heights 0 to this, so a request
+ *  whose first block is above it reaches a block the index has not got to yet. */
+static const int FUZZ_INDEXED_TO = 1100;
+
+/** What the index holds for a height: height % 3 entries, none of them for the coinbase. */
+static std::vector<CTweakEntry> FuzzTweaksFor(int height)
+{
+    // the generator, compressed: any valid key serves, and deriving one needs a signing context
+    static const CPubKey tweak(ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
+    std::vector<CTweakEntry> entries;
+    for (int i = 0; i < height % 3; i++) entries.push_back(CTweakEntry(i + 1, tweak));
+    return entries;
+}
+
+/**
+ * The tweak index for the chain BuildFuzzChain makes, in a data directory of its own. The index
+ * computes entries from undo data, which this chain has none of, so they are written where the
+ * index reads them, in the layout of tweakindex.cpp: 'V' for its version and ('t', height) for a
+ * block's hash beside its entries. One read is checked before anything runs, so a change to that
+ * layout stops the target here rather than leaving it to serve nothing.
+ */
+static void BuildFuzzTweakIndex()
+{
+    static const fs::path dir = fs::temp_directory_path() / strprintf("dogecoin-fuzz-%d", (int)getpid());
+    fs::create_directories(dir);
+    std::atexit([] { fs::remove_all(dir); });
+    ForceSetArg("-datadir", dir.string());
+    ClearDatadirCache();
+    const fs::path path = GetDataDir() / "indexes" / "tweakindex";
+    fs::create_directories(path);
+    {
+        CDBWrapper db(path, 1 << 20, false, true);
+        db.Write('V', 2);
+        for (int height = 0; height <= FUZZ_INDEXED_TO; height++) {
+            db.Write(std::make_pair('t', height),
+                     std::make_pair(ArithToUint256(arith_uint256(height + 1)), FuzzTweaksFor(height)));
+        }
+    }
+    g_tweakindex.reset(new CTweakIndex(1 << 20, false, false));
+
+    LOCK(cs_main);
+    std::vector<CTweakEntry> check;
+    assert(g_tweakindex->ReadBlock(chainActive[5], check) && check.size() == FuzzTweaksFor(5).size());
 }
 
 /**
@@ -429,6 +478,7 @@ static int test_one_input(std::vector<char> buffer)
             //          without it the hash comes off the stream and is almost never known
             //   bit 2  the start height is a uint16 below the stop height rather than a uint32,
             //          which puts the thousand-block limit in reach without coverage feedback
+            //   bit 3  the node has a tweak index, holding heights 0 to FUZZ_INDEXED_TO
             uint8_t flags;
             uint256 stop_hash;
             try {
@@ -448,6 +498,7 @@ static int test_one_input(std::vector<char> buffer)
             static bool fChainBuilt = false;
             if (!fChainBuilt) {
                 BuildFuzzChain();
+                BuildFuzzTweakIndex();
                 // Registered before a node is initialized, or the signal has no slot,
                 // InitializeNode does nothing and the per-peer state the dispatcher
                 // dereferences on its way out is never created.
@@ -507,8 +558,14 @@ static int test_one_input(std::vector<char> buffer)
             node.nProcessQueueSize = payload.size() + CMessageHeader::HEADER_SIZE;
             node.vProcessMsg.push_back(msg);
 
+            // Lent out for an input without the index, and back once the request is handled.
+            std::unique_ptr<CTweakIndex> lent;
+            if (!(flags & 8)) lent = std::move(g_tweakindex);
+
             std::atomic<bool> interrupt(false);
             ProcessMessages(&node, connman, interrupt);
+
+            if (lent) g_tweakindex = std::move(lent);
 
             // Derived from the chain this built, on signed values, so a limit the handler keeps
             // by wrapping a subtraction does not hold here as well.
@@ -523,9 +580,35 @@ static int test_one_input(std::vector<char> buffer)
             GetNodeSignals().FinalizeNode(node.GetId(), fUpdateConnectionTime);
             assert(fDisconnect == !in_spec);
 
-            // There is no tweak index here, so the handler stops before it reads one and the
-            // serving loop, the walk to each ancestor and the stop on a full send buffer are not
-            // covered. This target is about what the peer's own two fields are allowed to ask for.
+            // An answer is the first block of the range, by height and hash, with what the index
+            // holds for it, and nothing more: a connman that has not started has a send buffer
+            // of zero, so the handler stops at its first message, which is the stop this checks.
+            // A second message in a row is not reached. There is no answer without the index or
+            // when the first block is above what it holds, and none to a request refused.
+            const bool fAnswer = in_spec && (flags & 8) && (int64_t)start_height <= FUZZ_INDEXED_TO;
+            if (!fAnswer) {
+                assert(node.vSendMsg.empty());
+            } else {
+                assert(node.vSendMsg.size() == 2 && node.fPauseSend);
+                CDataStream header(node.vSendMsg[0], SER_NETWORK, PROTOCOL_VERSION);
+                CMessageHeader hdr(Params().MessageStart());
+                header >> hdr;
+                assert(hdr.GetCommand() == NetMsgType::SPTWEAKS);
+                CDataStream answer(node.vSendMsg[1], SER_NETWORK, PROTOCOL_VERSION);
+                uint32_t height;
+                uint256 hash;
+                std::vector<CTweakEntry> entries;
+                answer >> height >> hash >> entries;
+                assert(answer.empty());
+                assert(height == start_height);
+                assert(hash == ArithToUint256(arith_uint256(height + 1)));
+                const std::vector<CTweakEntry> want = FuzzTweaksFor(height);
+                assert(entries.size() == want.size());
+                for (size_t i = 0; i < want.size(); i++) {
+                    assert(entries[i].tx_index == want[i].tx_index && entries[i].tweak == want[i].tweak);
+                }
+            }
+
             break;
         }
         default:
