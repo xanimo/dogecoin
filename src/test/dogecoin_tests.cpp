@@ -1337,6 +1337,74 @@ BOOST_AUTO_TEST_CASE(mweb_node_accepts_builder_tx)
     BOOST_CHECK(!MWEB::Node::CheckTransaction(wrap(bad), s2));
 }
 
+// A transaction that a block would be refused for is refused by the mempool: otherwise it is
+// relayed, the builder takes it, and every template fails TestBlockValidity until it expires.
+BOOST_AUTO_TEST_CASE(mweb_mempool_refuses_what_a_block_refuses)
+{
+    auto sk = [](uint8_t b) { return mw::SecretKey(std::vector<uint8_t>(32, b)); };
+    auto blind = [](uint8_t b) { return mw::BlindingFactor(std::vector<uint8_t>(32, b)); };
+    auto wrap = [](const mw::Transaction& t) {
+        CMutableTransaction mtx;
+        mtx.mweb_tx = MWEB::Tx(std::make_shared<mw::Transaction>(t));
+        return CTransaction(mtx);
+    };
+    auto refused = [](const CTransaction& tx, const std::string& reason) {
+        CValidationState state;
+        BOOST_CHECK(!MWEB::Node::CheckTransaction(tx, state));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), reason);
+    };
+
+    // The peg-out feature bit over no peg-outs, signed, so the body itself validates.
+    const mw::SecretKey stealthBlind = sk(0x5a);
+    const mw::Transaction pegin = mw::wallet::TxBuilder::Build(
+        {}, {{100, blind(0x21)}}, /*fee=*/0, /*pegin=*/100,
+        std::vector<mw::PegOutCoin>{}, blind(0x44), stealthBlind);
+    const mw::Kernel& good = pegin.GetKernels()[0];
+    const mw::SecretKey excess = mw::Keys::AddSecretKeys(sk(0x21), mw::Keys::NegateSecretKey(sk(0x44)));
+    const mw::SecretKey sigKey = mw::Keys::AddSecretKeys(mw::Keys::MulSecretKeys(excess,
+        mw::StealthExcessCoefficient(mw::Pedersen::ToPublicKey(good.GetExcess()), good.GetStealthExcess())),
+        stealthBlind);
+    const uint8_t features = good.GetFeatures() | mw::Kernel::PEGOUT_FEATURE_BIT;
+    const mw::Kernel unsigned_k(features, good.GetFee(), good.GetPegIn(), std::vector<mw::PegOutCoin>(),
+        good.GetLockHeight(), good.GetStealthExcess(), good.GetExcess(), mw::Signature());
+    std::vector<mw::Kernel> kers = {mw::Kernel(features, good.GetFee(), good.GetPegIn(),
+        std::vector<mw::PegOutCoin>(), good.GetLockHeight(), good.GetStealthExcess(), good.GetExcess(),
+        mw::Schnorr::Sign(sigKey, unsigned_k.GetSignatureMessage().data()))};
+    std::vector<mw::Input> vin = pegin.GetInputs();
+    std::vector<mw::Output> vout = pegin.GetOutputs();
+    const mw::Transaction empty_pegout(pegin.GetKernelOffset(), pegin.GetStealthOffset(),
+        mw::TxBody(std::move(vin), std::move(vout), std::move(kers)));
+    BOOST_REQUIRE(!empty_pegout.GetKernels()[0].HasCanonicalPegOutFeature());
+    BOOST_REQUIRE_NO_THROW(empty_pegout.Validate());
+    const std::vector<CTxIn> funding(1, CTxIn(COutPoint(uint256S("0x02"), 0)));
+    {
+        CValidationState state;
+        BOOST_CHECK(MWEB::Node::CheckTransaction(MWEB::Wallet::CreatePegInTransaction(pegin, funding), state));
+    }
+    refused(MWEB::Wallet::CreatePegInTransaction(empty_pegout, funding), "bad-mweb-noncanonical-kernel");
+
+    // Peg-outs: to an ordinary script, to a peg-in or the pool, and two that wrap mod 2^64.
+    const std::vector<mw::wallet::Coin> ins = {{100, blind(0x71), mw::Hash(), MwebKey(0x54)}};
+    auto pegout = [&](std::vector<mw::PegOutCoin> pegouts) {
+        const mw::Transaction t = mw::wallet::TxBuilder::Build(ins, {}, 10, 0, pegouts, blind(0x72));
+        BOOST_REQUIRE_NO_THROW(t.Validate());
+        return wrap(t);
+    };
+    const CScript plain = CScript() << OP_TRUE;
+    const std::vector<uint8_t> h(32, 0x01);
+    const CScript to_pegin = CScript() << CScript::EncodeOP_N(MWEB_PEGIN_WITNESS_VERSION) << h;
+    const CScript to_pool = CScript() << CScript::EncodeOP_N(MWEB_HOG_ADDR_WITNESS_VERSION) << h;
+    BOOST_REQUIRE(to_pegin.IsMWEBPegin() && to_pool.IsMWEBHogAddr());
+    {
+        CValidationState state;
+        BOOST_CHECK(MWEB::Node::CheckTransaction(pegout({mw::PegOutCoin(90, plain)}), state));
+    }
+    refused(pegout({mw::PegOutCoin(90, to_pegin)}), "bad-mweb-pegout-script");
+    refused(pegout({mw::PegOutCoin(90, to_pool)}), "bad-mweb-pegout-script");
+    refused(pegout({mw::PegOutCoin(90 + MAX_MONEY, plain), mw::PegOutCoin(-MAX_MONEY, plain)}),
+        "bad-mweb-pegout-amount");
+}
+
 // MWEB: the wallet assembles a peg-in as a complete CTransaction -- an MWEB body
 // pegging value in, paired with the canonical peg-in output the consensus rules
 // require. The node accepts a well-formed one and rejects a canonical output that

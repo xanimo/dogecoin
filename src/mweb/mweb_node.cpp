@@ -379,6 +379,32 @@ bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
             }
         }
 
+        // A block refuses these; the mempool must too, or one such transaction fails every
+        // template that includes it (TestBlockValidity) for as long as it is in the pool.
+        for (const mw::Kernel& kernel : tx.mweb_tx.m_transaction->GetKernels()) {
+            if (!kernel.HasCanonicalPegOutFeature() || !kernel.HasCanonicalExtraDataFeature() ||
+                !kernel.HasCanonicalStealthExcessFeature()) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-mweb-noncanonical-kernel");
+            }
+        }
+        for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            if (!input.HasCanonicalStealthKeyFeature()) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-mweb-empty-stealthkey");
+            }
+        }
+        // Peg-outs become HogEx outputs: each must be a valid output amount, and their sum
+        // too, since the kernel sum is taken mod 2^64. Nor may one pay a peg-in or the pool.
+        CAmount pegout_total = 0;
+        for (const mw::PegOutCoin& pegout : tx.mweb_tx.m_transaction->GetPegOuts()) {
+            if (!MoneyRange(pegout.GetAmount()) || !MoneyRange(pegout_total + pegout.GetAmount())) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-mweb-pegout-amount");
+            }
+            pegout_total += pegout.GetAmount();
+            if (pegout.GetScriptPubKey().IsMWEBPegin() || pegout.GetScriptPubKey().IsMWEBHogAddr()) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-mweb-pegout-script");
+            }
+        }
+
         // If the transaction has MWEB data, call the libmw transaction validation logic.
         try {
             tx.mweb_tx.m_transaction->Validate();
