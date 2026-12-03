@@ -183,8 +183,18 @@ bool CWallet::GetSilentPaymentsKeys(CKey& scan_key, CKey& spend_key) const
 
 bool CWallet::MarkSilentPaymentsSeedUsed()
 {
+    AssertLockHeld(cs_main);
     if (hdChain.masterKeyID.IsNull()) return false;
-    return CWalletDB(strWalletFile).WriteSilentPaymentSeed(hdChain.masterKeyID);
+    CWalletDB db(strWalletFile);
+    if (!db.WriteSilentPaymentSeed(hdChain.masterKeyID)) return false;
+
+    // The live scan's first mark, at the tip, since nothing before it can pay an address
+    // handed out now. Set in UpdatedBlockTip instead, it waited for an unlocked notification
+    // and skipped every block that came while the wallet was locked.
+    int height;
+    if (db.ReadSilentPaymentScanHeight(height) || chainActive.Tip() == NULL) return true;
+    return db.WriteSilentPaymentScanHeight(chainActive.Height()) &&
+           db.WriteSilentPaymentScanBlock(chainActive.Tip()->GetBlockHash());
 }
 
 bool CWallet::GetSilentPaymentsKeysFor(const CKeyID& master_id, CKey& scan_key, CKey& spend_key) const

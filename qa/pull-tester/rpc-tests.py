@@ -193,6 +193,7 @@ testScripts = [
     'silentpayments-live-enable.py',
     'silentpayments-mixed-keys.py',
     'silentpayments-reorg-mark.py',
+    'silentpayments-locked-first.py',
     'silentpayments-spec.py',
 ]
 if ENABLE_ZMQ:
