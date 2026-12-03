@@ -986,6 +986,67 @@ BOOST_FIXTURE_TEST_CASE(claim_at_the_same_position_is_kept, RescueSetup)
     BOOST_CHECK_EQUAL(CountClaims(PQClaimTag(x)), 2);
 }
 
+// A rescue spend in the mempool follows the claim through reorgs: out when the claim is no
+// longer deep enough, and out when the new branch has another claim first.
+BOOST_FIXTURE_TEST_CASE(mempool_follows_the_claim_across_reorgs, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    const valtype x = ToByteVector(key.GetPubKey());
+    COutPoint coin = Fund(nValue);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+
+    auto Accept = [](const CMutableTransaction& tx) {
+        LOCK(cs_main);
+        CValidationState state;
+        return AcceptToMemoryPool(mempool, state, MakeTransactionRef(tx), false, NULL, NULL, true, 0);
+    };
+    auto Invalidate = [](CBlockIndex* pindex) {
+        {
+            LOCK(cs_main);
+            CValidationState state;
+            BOOST_REQUIRE(InvalidateBlock(state, Params(), pindex));
+        }
+        CValidationState state;
+        BOOST_REQUIRE(ActivateBestChain(state, Params()));
+    };
+    auto Reconsider = [](CBlockIndex* pindex) {
+        {
+            LOCK(cs_main);
+            BOOST_REQUIRE(ResetBlockFailureFlags(pindex));
+        }
+        CValidationState state;
+        BOOST_REQUIRE(ActivateBestChain(state, Params()));
+    };
+    CBlockIndex* pindexFork = chainActive.Tip();
+
+    // branch B, built first and set aside: someone else's claim first, then four blocks
+    MineOutput(PQClaimScript(x, scriptThief));
+    CBlockIndex* pindexB = chainActive.Tip();
+    MineEmpty(3);
+    Invalidate(pindexB);
+    BOOST_REQUIRE(chainActive.Tip() == pindexFork);
+    mempool.clear(); // B's claim is back in it, and its fee would be in the next coinbase
+
+    // branch A: the owner's claim and two blocks, so a spend to it is mature for the next one
+    MineOutput(PQClaimScript(x, scriptDest));
+    MineEmpty(2);
+    const CMutableTransaction spend = Spend(coin, scriptDest, nValue - COIN);
+    BOOST_REQUIRE(Accept(spend));
+
+    // one block of A taken off: the claim is a block short of the depth
+    CBlockIndex* pindexTip = chainActive.Tip();
+    Invalidate(pindexTip);
+    BOOST_CHECK(!mempool.exists(spend.GetHash()));
+    Reconsider(pindexTip);
+    BOOST_REQUIRE(chainActive.Tip() == pindexTip);
+    BOOST_REQUIRE(Accept(spend));
+
+    // B has more work, and a reorg to it in one step puts the other claim first
+    Reconsider(pindexB);
+    BOOST_REQUIRE(chainActive.Contains(pindexB));
+    BOOST_CHECK(!mempool.exists(spend.GetHash()));
+}
+
 BOOST_FIXTURE_TEST_CASE(post_quantum_spend_is_exempt, RescueSetup)
 {
     PQSpend s;
