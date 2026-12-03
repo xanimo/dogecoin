@@ -176,6 +176,15 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         # that the new stealth output was recognised and confirmed.
         sp2 = node.mwebspend()
         assert_equal(sp2["spent_output"], sp["new_output"])
+        # A reorg that takes away the block with the output sp2 spends takes sp2 out of the
+        # mempool; left in, every template charged its weight and then dropped it.
+        created = node.getbestblockhash()
+        node.invalidateblock(created)
+        assert sp2["txid"] not in node.getrawmempool(), "MWEB spend of a reorged-out output kept"
+        node.reconsiderblock(created)
+        assert_equal(node.getbestblockhash(), created)
+        sp2 = node.mwebspend()
+        assert_equal(sp2["spent_output"], sp["new_output"])
         node.generate(1)
         print("MWEB spend confirmed: pegged-in output spent, change re-spendable OK")
 

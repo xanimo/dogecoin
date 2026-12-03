@@ -2767,6 +2767,34 @@ static void PruneBlockIndexCandidates() {
 }
 
 /**
+ * MWEB inputs are checked against the state when a transaction enters the mempool, and
+ * removeForReorg does not look at them. A transaction whose input a reorg took away stayed,
+ * and every template charged its weight and then dropped it at the builder. Call after
+ * removeForReorg.
+ */
+static void RemoveForMWEBReorg()
+{
+    AssertLockHeld(cs_main);
+    if (!g_mweb_state)
+        return;
+    LOCK(mempool.cs);
+    std::vector<CTransactionRef> vRemove;
+    for (const CTxMemPoolEntry& entry : mempool.mapTx) {
+        const CTransaction& tx = entry.GetTx();
+        if (!tx.HasMWEBTx())
+            continue;
+        for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            if (!g_mweb_state->State().IsUnspentByOutputID(input.GetOutputID()) || !g_mweb_state->CheckInput(input)) {
+                vRemove.push_back(entry.GetSharedTx());
+                break;
+            }
+        }
+    }
+    for (const CTransactionRef& tx : vRemove)
+        mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+}
+
+/**
  * Try to make some progress towards making pindexMostWork the active block.
  * pblock is either NULL or a pointer to a CBlock corresponding to pindexMostWork.
  */
@@ -2831,6 +2859,7 @@ static bool ActivateBestChainStep(CValidationState& state, const CChainParams& c
 
     if (fBlocksDisconnected) {
         mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+        RemoveForMWEBReorg();
         LimitMempoolSize(mempool, GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000, GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
     }
     mempool.check(pcoinsTip);
@@ -3011,6 +3040,7 @@ bool InvalidateBlock(CValidationState& state, const CChainParams& chainparams, C
         // unconditionally valid already, so force disconnect away from it.
         if (!DisconnectTip(state, chainparams)) {
             mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+            RemoveForMWEBReorg();
             return false;
         }
     }
@@ -3051,6 +3081,7 @@ bool InvalidateBlock(CValidationState& state, const CChainParams& chainparams, C
 
     InvalidChainFound(pindex);
     mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+    RemoveForMWEBReorg();
     uiInterface.NotifyBlockTip(IsInitialBlockDownload(), pindex->pprev);
     return true;
 }
