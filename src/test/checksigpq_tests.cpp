@@ -5,6 +5,7 @@
 #include "crypto/falcon.h"
 #include "chainparams.h"
 #include "consensus/validation.h"
+#include "crypto/mldsa.h"
 #include "crypto/sha256.h"
 #include "crypto/sphincs.h"
 #include "consensus/consensus.h"
@@ -200,10 +201,14 @@ BOOST_AUTO_TEST_CASE(commitment)
     PQSpend s;
     valtype pubkey = s.key.GetPubKey();
 
-    // unknown algorithm byte
-    CScript redeem = PQSpend::Redeem(0x03, pubkey);
-    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
-    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
+    // unknown algorithm bytes
+    for (unsigned char alg : {0x00, 0x04, 0xff}) {
+        CScript redeem = PQSpend::Redeem(alg, pubkey);
+        s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
+        BOOST_CHECK(GetScriptForPQ(valtype(redeem.begin() + 1, redeem.begin() + 34)).empty());
+    }
+    CScript redeem;
 
     // too few items under the commitment
     redeem = s.redeemScript;
@@ -304,6 +309,75 @@ BOOST_AUTO_TEST_CASE(sphincs)
     CScript scriptSigGood = Build::ScriptSig(sig, pubkey, redeem);
     s.tx.vout[0].nValue += 1;
     BOOST_CHECK_EQUAL(s.Run(scriptSigGood), SCRIPT_ERR_PQ_SIG);
+}
+
+BOOST_AUTO_TEST_CASE(mldsa)
+{
+    PQSpend s; // for the transaction only
+    CMLDSA44KeyPair key;
+    BOOST_REQUIRE(key.Generate());
+    valtype pubkey = key.GetPubKey();
+    valtype commit(33);
+    commit[0] = PQ_ALG_MLDSA44;
+    CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
+    // five signature pushes, three key pushes and the commitment to clear
+    CScript redeem = GetScriptForPQ(commit);
+    BOOST_CHECK(redeem == (CScript() << commit << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_2DROP << OP_2DROP << OP_DROP << OP_1));
+    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+
+    uint256 hash = SignatureHash(redeem, s.tx, 0, SIGHASH_ALL, AMOUNT, SIGVERSION_WITNESS_V0);
+    valtype sig;
+    BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig));
+    BOOST_REQUIRE_EQUAL(sig.size(), PQ_MLDSA44_SIG_SIZE);
+    sig.push_back(SIGHASH_ALL);
+
+    struct Build {
+        static void Push(CScript& script, const valtype& data, size_t first)
+        {
+            for (size_t pos = 0, n = first; pos < data.size(); pos += n, n = MAX_SCRIPT_ELEMENT_SIZE) {
+                n = std::min(n, data.size() - pos);
+                script << valtype(data.begin() + pos, data.begin() + pos + n);
+            }
+        }
+        static CScript ScriptSig(const valtype& sig, const valtype& pubkey, const CScript& redeem, size_t first = MAX_SCRIPT_ELEMENT_SIZE)
+        {
+            CScript scriptSig;
+            Push(scriptSig, sig, first);
+            Push(scriptSig, pubkey, MAX_SCRIPT_ELEMENT_SIZE);
+            return scriptSig << valtype(redeem.begin(), redeem.end());
+        }
+    };
+
+    CScript scriptSig = Build::ScriptSig(sig, pubkey, redeem);
+    BOOST_CHECK(IsPQSpend(scriptSig));
+    BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+    // and where Falcon-512 is not accepted
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_OK);
+    // a NOP9 where the opcode is not enabled
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+
+    valtype bad = sig;
+    bad[1000] ^= 1;
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
+    bad = sig;
+    bad.back() = SIGHASH_NONE;
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
+
+    // the same bytes with the first push one short
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(sig, pubkey, redeem, MAX_SCRIPT_ELEMENT_SIZE - 1)), SCRIPT_ERR_PQ_ENCODING);
+
+    CMLDSA44KeyPair other;
+    BOOST_REQUIRE(other.Generate());
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(sig, other.GetPubKey(), redeem)), SCRIPT_ERR_PQ_PUBKEY);
+
+    // the signature commits to the outputs and to the amount
+    CMutableTransaction tx(s.tx);
+    s.tx.vout[0].nValue += 1;
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
+    s.tx = tx;
+    s.amount += 1;
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
 }
 
 BOOST_AUTO_TEST_CASE(standardness)
