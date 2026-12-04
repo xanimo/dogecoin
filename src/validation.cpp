@@ -3561,6 +3561,9 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
     std::map<uint256, std::pair<CAmount, CAmount> > mapClaimed;
     std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapFound;
     CAmount nUnclaimedIn = 0;
+    // Until the opcode is enforced a post-quantum output is spendable by anyone who has seen
+    // its redeem script, so it is exempt only from then on.
+    const bool fPQActive = IsCheckSigPQEnabled(pindexPrev, chainparams);
     for (const CTxIn& txin : tx.vin) {
         const CTxOut& prevout = inputs.GetOutputFor(txin);
         nUnclaimedIn += prevout.nValue;
@@ -3568,7 +3571,7 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         std::vector<std::vector<unsigned char> > vSolutions;
         if (!Solver(prevout.scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
             continue; // not a hashed output
-        if (type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig))
+        if (fPQActive && type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig))
             continue; // already post-quantum
 
         // x is the last push of the scriptSig, and must be what the output hashed

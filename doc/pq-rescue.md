@@ -46,7 +46,9 @@ from the address being rescued publishes x one step too early.
 ## the spend
 
 after activation, an input spending a pay-to-pubkey-hash or pay-to-script-hash
-output that is not a post-quantum output is valid only if all of this holds:
+output that is not a post-quantum output is valid only if all of this holds.
+a post-quantum output counts as one only where OP_CHECKSIGPQVERIFY is enforced,
+since before that anyone who has seen its redeem script can spend it:
 
     1. the script verifies as it does today, signature included.
     2. take x from the scriptSig. among the claims indexed under t(x), in chain

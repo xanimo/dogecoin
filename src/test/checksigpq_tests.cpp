@@ -1136,11 +1136,19 @@ BOOST_FIXTURE_TEST_CASE(post_quantum_spend_is_exempt, RescueSetup)
     BOOST_REQUIRE(Mine(fund));
     UpdateRegtestPQRescue(chainActive.Height() + 1, 5);
 
-    // a pay-to-script-hash output whose redeem script is the post-quantum check needs no claim
     s.tx.vin[0].prevout = COutPoint(fund.GetHash(), 0);
     s.tx.vout[0].nValue = 999 * COIN;
     s.tx.vout[0].scriptPubKey = scriptThief;
     s.amount = 1000 * COIN;
+
+    // while the opcode is a NOP9 the output is an ordinary hashed one, and no signature spends it
+    UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
+    s.tx.vin[0].scriptSig = PQSpend::ScriptSig(valtype(s.Sign().size(), 0), s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK(!Mine(s.tx));
+    UpdateRegtestCheckSigPQHeight(0);
+    BOOST_CHECK(!Mine(s.tx));
+
+    // a pay-to-script-hash output whose redeem script is the post-quantum check needs no claim
     s.sig = s.Sign();
     s.tx.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
     BOOST_CHECK(Mine(s.tx));
