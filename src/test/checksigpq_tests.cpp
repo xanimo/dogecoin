@@ -838,8 +838,9 @@ BOOST_FIXTURE_TEST_CASE(claim_encoding, BasicTestingSetup)
     BOOST_CHECK(!PQParseClaim(scriptDest, claim));
 
     BOOST_CHECK_EQUAL(PQRescueMaxFee(0, COIN), 0);
-    BOOST_CHECK_EQUAL(PQRescueMaxFee(1, COIN), COIN);
-    BOOST_CHECK_EQUAL(PQRescueMaxFee(3, COIN), 3 * COIN);
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(1, COIN), 1);
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(COIN, COIN), COIN);
+    BOOST_CHECK_EQUAL(PQRescueMaxFee(1000 * COIN, COIN), COIN);
 }
 
 BOOST_FIXTURE_TEST_CASE(withheld_value_goes_to_fees, RescueSetup)
@@ -1048,6 +1049,25 @@ BOOST_FIXTURE_TEST_CASE(shortfall_cannot_reach_another_destination, RescueSetup)
     // two inputs under one x: one lookup, and a cap for each
     vout.assign(1, CTxOut(9 * COIN, scriptDest));
     BOOST_CHECK(Mine(SpendMany({{victim, &key}, {victim2, &key}, {victim4, &key}}, vout)));
+}
+
+BOOST_FIXTURE_TEST_CASE(dust_does_not_raise_the_cap, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    std::vector<std::pair<COutPoint, const CKey*> > ins(1, std::make_pair(Fund(nValue), &key));
+    for (int i = 0; i < 3; i++)
+        ins.push_back(std::make_pair(Fund(1), &key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    MineEmpty(2);
+
+    // four inputs: F for the one that holds it and their own value for the other three
+    std::vector<CTxOut> vout(1, CTxOut(nValue - 4 * COIN, scriptDest));
+    BOOST_CHECK(!Mine(SpendMany(ins, vout)));
+    vout[0].nValue = nValue - COIN - 1;
+    BOOST_CHECK(!Mine(SpendMany(ins, vout)));
+    vout[0].nValue = nValue - COIN;
+    BOOST_CHECK(Mine(SpendMany(ins, vout)));
 }
 
 BOOST_FIXTURE_TEST_CASE(mempool_follows_the_claim_across_reorgs, RescueSetup)

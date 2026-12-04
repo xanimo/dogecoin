@@ -54,7 +54,8 @@ output that is not a post-quantum output is valid only if all of this holds:
        at least N blocks deep.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
-       at most F per such input. the outputs paying no claimed d, together with
+       at most F per such input and no more than the input's own value. the
+       outputs paying no claimed d, together with
        what any claimed d is paid above its inputs' value, sum to at most the
        value of the inputs that claim nothing. what is withheld is therefore
        fee, and it cannot reach another claimed d.
@@ -69,7 +70,9 @@ therefore covers every output locked by x, including ones that arrive after it,
 and a spend that fails to confirm can be rebuilt freely. once x is public the
 attacker can sign too, but every transaction they can make pays the owner's
 destination. what they withhold can only go to miners, and only up to F per
-input whatever the size of the transaction.
+input whatever the size of the transaction. an input worth less than F adds
+only its own value, so dust paid to the address does not raise the cap, and an
+output worth F or less can be withheld whole.
 
 the depth N exists because of reorgs. without it a miner who sees the spend
 could mine an earlier block carrying their own claim. with it they have to

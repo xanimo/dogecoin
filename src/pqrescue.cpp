@@ -6,6 +6,7 @@
 
 #include "crypto/sha256.h"
 
+#include <algorithm>
 #include <string.h>
 
 static const unsigned char PQ_CLAIM_MARKER[2] = {'P', 'Q'};
@@ -66,8 +67,9 @@ bool PQParseClaim(const CScript& scriptPubKey, CPQClaim& claim)
     return true;
 }
 
-CAmount PQRescueMaxFee(unsigned int nRescued, CAmount nMaxFeePerInput)
+CAmount PQRescueMaxFee(CAmount nValue, CAmount nMaxFeePerInput)
 {
-    // flat per input, so padding the transaction does not raise it
-    return nMaxFeePerInput * (CAmount)nRescued;
+    // flat per input, so padding the transaction does not raise it, and no more than the
+    // input holds, so neither does adding inputs worth less
+    return std::min(nValue, nMaxFeePerInput);
 }

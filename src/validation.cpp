@@ -3555,10 +3555,10 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
     // may differ from by a block or a reorg, so the mempool refuses those without a ban.
     const int nChainDoS = fMempool ? 0 : 100;
 
-    // what the inputs claim for each destination and how many inputs that is, and the value of
-    // the inputs that claim nothing. A claim is looked up once per x: the walk covers every
+    // what the inputs claim for each destination and how much of it may go unpaid, and the value
+    // of the inputs that claim nothing. A claim is looked up once per x: the walk covers every
     // claim under the tag, and an input count would multiply it.
-    std::map<uint256, std::pair<CAmount, unsigned int> > mapClaimed;
+    std::map<uint256, std::pair<CAmount, CAmount> > mapClaimed;
     std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapFound;
     CAmount nUnclaimedIn = 0;
     for (const CTxIn& txin : tx.vin) {
@@ -3593,15 +3593,16 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         }
         if (nHeight - found->second.second < base.nPQRescueClaimDepth)
             return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
-        std::pair<CAmount, unsigned int>& claimed = mapClaimed[found->second.first];
+        std::pair<CAmount, CAmount>& claimed = mapClaimed[found->second.first];
         claimed.first += prevout.nValue;
-        claimed.second++;
+        claimed.second += PQRescueMaxFee(prevout.nValue, base.nPQRescueMaxFeePerInput);
         nUnclaimedIn -= prevout.nValue;
     }
     if (mapClaimed.empty())
         return true;
 
-    // Each destination is paid what was claimed for it, less at most F per input claimed for it.
+    // Each destination is paid what was claimed for it, less at most F per input claimed for it
+    // and never more than the input holds, so dust paid to the address does not raise the cap.
     // What a destination is paid above its claim counts with the outputs that pay none, and
     // all of that must come from the inputs that claim nothing, so what is withheld is fee.
     // Pooled, the shortfall of one destination could be paid to another's.
@@ -3614,9 +3615,9 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         else
             nExtraOut += txout.nValue;
     }
-    for (const std::pair<const uint256, std::pair<CAmount, unsigned int> >& claimed : mapClaimed) {
+    for (const std::pair<const uint256, std::pair<CAmount, CAmount> >& claimed : mapClaimed) {
         const CAmount nPaid = mapPaid.count(claimed.first) ? mapPaid[claimed.first] : 0;
-        if (nPaid < claimed.second.first - PQRescueMaxFee(claimed.second.second, base.nPQRescueMaxFeePerInput))
+        if (nPaid < claimed.second.first - claimed.second.second)
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-destination");
         if (nPaid > claimed.second.first)
             nExtraOut += nPaid - claimed.second.first;
