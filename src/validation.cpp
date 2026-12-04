@@ -764,11 +764,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
-        int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
-        if (pqEnabled) {
-            nSigOpFlags |= CheckSigPQFlags(Params());
-        }
-        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, nSigOpFlags);
+        // Counted before activation too: the entry keeps this cost across it and a reorg.
+        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ);
 
         CAmount nValueOut = tx.GetValueOut();
         CAmount nFees = nValueIn-nValueOut;
