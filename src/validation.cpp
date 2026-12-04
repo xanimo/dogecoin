@@ -770,11 +770,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state, true))
             return false;
 
-        int nSigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
-        if (pqEnabled) {
-            nSigOpFlags |= CheckSigPQFlags(Params());
-        }
-        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, nSigOpFlags);
+        // Counted before activation too: the entry keeps this cost across it and a reorg.
+        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ);
 
         CAmount nValueOut = tx.GetValueOut();
         CAmount nFees = nValueIn-nValueOut;
