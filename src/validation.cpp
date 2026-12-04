@@ -3508,8 +3508,10 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
             fAny = true;
         }
     }
+    // The last block indexed, which the coins tip is checked against when the index is loaded.
+    batch.Write('Q', pindex->GetBlockHash());
     // Synced: a claim lost while the coins database records a tip above it is refused for good.
-    return !fAny || pblocktree->WriteBatch(batch, true);
+    return pblocktree->WriteBatch(batch, fAny);
 }
 
 /** The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies */
@@ -4037,6 +4039,14 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
     pblocktree->ReadFlag("pqclaimindex", fPQClaimIndexed);
+    // A block connected by a binary without the index leaves the tip off the chain last indexed.
+    BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
+    if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
+        uint256 hashIndexed;
+        BlockMap::iterator itIndexed = pblocktree->Read('Q', hashIndexed) ? mapBlockIndex.find(hashIndexed) : mapBlockIndex.end();
+        if (itIndexed == mapBlockIndex.end() || itIndexed->second->GetAncestor(itTip->second->nHeight) != itTip->second)
+            fPQClaimIndexed = false;
+    }
     LogPrintf("%s: transaction index %s\n", __func__, fTxIndex ? "enabled" : "disabled");
 
     // Load pointer to end of best chain
