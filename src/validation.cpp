@@ -767,9 +767,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
-        if (!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state, true))
-            return false;
-
         // Counted before activation too: the entry keeps this cost across it and a reorg.
         int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ);
 
@@ -842,6 +839,10 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.Invalid(false,
                 REJECT_HIGHFEE, "absurdly-high-fee",
                 strprintf("%d > %d", nFees, nAbsurdFee));
+
+        // After the fee checks: a refusal here has cost a walk over the claims under a tag.
+        if (!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state, true))
+            return false;
 
         // Calculate in-mempool ancestors, up to a limit.
         CTxMemPool::setEntries setAncestors;
@@ -3515,7 +3516,7 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
 }
 
 /** The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies */
-static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight)
+static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight)
 {
     CPQClaimKey key;
     key.tag = PQClaimTag(x);
@@ -3545,6 +3546,33 @@ static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* 
     return false;
 }
 
+/**
+ * What WalkPQClaims found for each x on the chain ending at one block, with a height of -1 for
+ * no claim. A block and the mempool above its parent ask about the same chain, so the walk,
+ * which covers every claim under a tag, is made once per x and tip and not once per transaction.
+ */
+static uint256 hashPQClaimCache;
+static std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapPQClaimCache;
+static const size_t MAX_PQ_CLAIM_CACHE = 10000;
+
+static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight)
+{
+    AssertLockHeld(cs_main);
+    if (hashPQClaimCache != pindexPrev->GetBlockHash() || mapPQClaimCache.size() >= MAX_PQ_CLAIM_CACHE) {
+        mapPQClaimCache.clear();
+        hashPQClaimCache = pindexPrev->GetBlockHash();
+    }
+    std::map<std::vector<unsigned char>, std::pair<uint256, int> >::const_iterator it = mapPQClaimCache.find(x);
+    if (it == mapPQClaimCache.end()) {
+        if (!WalkPQClaims(x, pindexPrev, dest, nClaimHeight))
+            nClaimHeight = -1;
+        it = mapPQClaimCache.insert(std::make_pair(x, std::make_pair(dest, nClaimHeight))).first;
+    }
+    dest = it->second.first;
+    nClaimHeight = it->second.second;
+    return nClaimHeight >= 0;
+}
+
 bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state, bool fMempool)
 {
     AssertLockHeld(cs_main);
@@ -3558,10 +3586,8 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
     const int nChainDoS = fMempool ? 0 : 100;
 
     // what the inputs claim for each destination and how much of it may go unpaid, and the value
-    // of the inputs that claim nothing. A claim is looked up once per x: the walk covers every
-    // claim under the tag, and an input count would multiply it.
+    // of the inputs that claim nothing.
     std::map<uint256, std::pair<CAmount, CAmount> > mapClaimed;
-    std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapFound;
     CAmount nUnclaimedIn = 0;
     // Until the opcode is enforced a post-quantum output is spendable by anyone who has seen
     // its redeem script, so it is exempt only from then on.
@@ -3588,17 +3614,13 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         if (Hash160(x) != uint160(vSolutions[0]))
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
 
-        std::map<std::vector<unsigned char>, std::pair<uint256, int> >::const_iterator found = mapFound.find(x);
-        if (found == mapFound.end()) {
-            uint256 dest;
-            int nClaimHeight;
-            if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
-                return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
-            found = mapFound.insert(std::make_pair(x, std::make_pair(dest, nClaimHeight))).first;
-        }
-        if (nHeight - found->second.second < base.nPQRescueClaimDepth)
+        uint256 dest;
+        int nClaimHeight;
+        if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
+            return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
+        if (nHeight - nClaimHeight < base.nPQRescueClaimDepth)
             return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
-        std::pair<CAmount, CAmount>& claimed = mapClaimed[found->second.first];
+        std::pair<CAmount, CAmount>& claimed = mapClaimed[dest];
         claimed.first += prevout.nValue;
         claimed.second += PQRescueMaxFee(prevout.nValue, base.nPQRescueMaxFeePerInput);
         nUnclaimedIn -= prevout.nValue;
@@ -4268,6 +4290,8 @@ bool RewindBlockIndex(const CChainParams& params)
 void UnloadBlockIndex()
 {
     LOCK(cs_main);
+    mapPQClaimCache.clear();
+    hashPQClaimCache.SetNull();
     setBlockIndexCandidates.clear();
     chainActive.SetTip(NULL);
     pindexBestInvalid = NULL;

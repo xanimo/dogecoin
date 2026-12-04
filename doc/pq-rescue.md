@@ -88,8 +88,10 @@ an index from t to the claims under it in chain order, which is d, mac and the
 hash of the block for each claim, keyed by t and the claim's position. nothing
 is erased on a disconnect: a lookup reads only the entries whose block is an
 ancestor of the block being checked, so an entry from an abandoned branch is
-never honoured. looking up a spend costs one SHA256 per claim under its t. nothing caps the number of claims under one t, since a
-cap would let an attacker crowd out the owner; the cost of filling it is the
+never honoured. looking up an x costs one SHA256 per claim under its t, and the
+result is kept per tip, so a block or a mempool pays it once per x and not once
+per transaction. nothing caps the number of claims under one t, since a cap
+would let an attacker crowd out the owner; the cost of filling it is the
 attacker's fees.
 
 ## what it does not do
@@ -121,6 +123,13 @@ claim to a script the owner cannot spend loses the coins, the same as paying a
 wrong address.
 
 ## open
+
+the cost of a lookup. claims under a tag stay on chain for good, and each
+block can spend under as many tags as it has room for, so garbage claims
+bought once slow every later block that walks them: 100000 under one tag
+measured 130 ms. storing the resolved claim for an x once a spend under it
+confirms, and walking only when that claim's block is not an ancestor, would
+bound it.
 
 the depth N and the fee cap F. the code has 1440 blocks and 1 doge per rescued
 input as placeholders.
