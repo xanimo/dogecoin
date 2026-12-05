@@ -464,7 +464,12 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                         nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
                         nSigSize = PQ_MLDSA44_SIG_SIZE + 1;
                     } else {
-                        return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
+                        if (vchCommit.empty())
+                            return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
+                        // Any other commitment passes, so a soft fork can give it a meaning.
+                        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ)
+                            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
+                        break;
                     }
 
                     // Key and signature are each cut into full pushes and one
