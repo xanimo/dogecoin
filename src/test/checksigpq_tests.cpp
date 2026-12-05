@@ -122,7 +122,17 @@ BOOST_AUTO_TEST_CASE(falcon_only_where_accepted)
     PQSpend s;
     CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
-    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_PQ_COMMITMENT);
+
+    // where it is not accepted the commitment is an unknown one: it passes, signed or not, and policy refuses it
+    const unsigned int NO_FALCON = PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, NO_FALCON), SCRIPT_ERR_OK);
+    valtype bad = s.sig;
+    bad[100] ^= 1;
+    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(bad, s.key.GetPubKey(), s.redeemScript), NO_FALCON), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, NO_FALCON | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_OK);
+    BOOST_CHECK(STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ);
+    BOOST_CHECK(!(MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ));
 
     // regtest accepts it, and no other chain does
     BOOST_CHECK(Params(CBaseChainParams::REGTEST).GetConsensus(0).fCheckSigPQFalcon);
@@ -199,14 +209,26 @@ BOOST_AUTO_TEST_CASE(commitment)
     PQSpend s;
     valtype pubkey = s.key.GetPubKey();
 
-    // unknown algorithm bytes
+    // unknown algorithm bytes pass and are refused by policy
     for (unsigned char alg : {0x00, 0x04, 0xff}) {
         CScript redeem = PQSpend::Redeem(alg, pubkey);
         s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
-        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
+        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem), PQ_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ),
+                          SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
         BOOST_CHECK(GetScriptForPQ(valtype(redeem.begin() + 1, redeem.begin() + 34)).empty());
     }
     CScript redeem;
+
+    // a commitment of another size is unknown too, and an empty one fails
+    redeem = CScript() << valtype(32, 1) << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
+    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem), PQ_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ),
+                      SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
+    redeem = CScript() << OP_0 << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
+    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
 
     // too few items under the commitment
     redeem = s.redeemScript;

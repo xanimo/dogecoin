@@ -114,6 +114,10 @@ enum
     // Accept a Falcon-512 commitment in OP_CHECKSIGPQVERIFY, not only SLH-DSA
     //
     SCRIPT_VERIFY_CHECKSIGPQ_FALCON = (1U << 17),
+
+    // Fail OP_CHECKSIGPQVERIFY on a commitment whose algorithm is not known or not accepted
+    //
+    SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ = (1U << 18),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
