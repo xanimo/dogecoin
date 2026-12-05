@@ -1341,6 +1341,16 @@ bool TransactionSignatureChecker::CheckSig(const vector<unsigned char>& vchSigIn
     return true;
 }
 
+std::vector<unsigned char> PQFalconMessage(const uint256& sighash)
+{
+    std::vector<unsigned char> msg;
+    msg.push_back(0);
+    msg.push_back((unsigned char)PQ_SIG_CONTEXT.size());
+    msg.insert(msg.end(), PQ_SIG_CONTEXT.begin(), PQ_SIG_CONTEXT.end());
+    msg.insert(msg.end(), sighash.begin(), sighash.end());
+    return msg;
+}
+
 bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<unsigned char>& vchSigIn, const vector<unsigned char>& vchPubKey, const CScript& scriptCode) const
 {
     size_t nPubKeySize, nSigSize;
@@ -1364,11 +1374,14 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     int nHashType = vchSigIn.back();
     uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_WITNESS_V0, this->txdata);
 
-    if (alg == PQ_ALG_FALCON512)
-        return CFalcon512Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
+    if (alg == PQ_ALG_FALCON512) {
+        const std::vector<unsigned char> msg = PQFalconMessage(sighash);
+        return CFalcon512Verify(vchPubKey.data(), msg.data(), msg.size(), vchSigIn.data(), nSigSize);
+    }
     if (alg == PQ_ALG_MLDSA44)
-        return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
-    return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize);
+        return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
+    return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSigIn.data(), nSigSize);
 }
 
 bool TransactionSignatureChecker::CheckLockTime(const CScriptNum& nLockTime) const
