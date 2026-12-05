@@ -109,12 +109,16 @@ public:
 
     /** Create a detached signature for a message. */
     bool Sign(const unsigned char* msg, size_t msglen,
-              std::vector<unsigned char>& sig) const {
-        if (!fValid) return false;
+              std::vector<unsigned char>& sig,
+              const unsigned char* ctx = NULL, size_t ctxlen = 0) const {
+        if (!fValid || ctxlen > 255) return false;
         sig.resize(SPHINCS_SIG_BYTES);
         size_t siglen = 0;
-        // pure interface, empty context: 0x00, the context length, the message
-        std::vector<unsigned char> m(2, 0);
+        // pure interface: 0x00, the context length, the context, the message
+        std::vector<unsigned char> m;
+        m.push_back(0);
+        m.push_back((unsigned char)ctxlen);
+        if (ctxlen > 0) m.insert(m.end(), ctx, ctx + ctxlen);
         m.insert(m.end(), msg, msg + msglen);
         int ret = PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_signature(
                 sig.data(), &siglen, m.data(), m.size(), sk);

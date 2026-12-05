@@ -88,9 +88,10 @@ struct PQSpend {
     valtype Sign(int nHashType = SIGHASH_ALL) const
     {
         uint256 hash = Hash(redeemScript, nHashType);
+        const valtype msg = PQFalconMessage(hash);
         valtype s;
         do {
-            BOOST_REQUIRE(key.Sign(hash.begin(), 32, s));
+            BOOST_REQUIRE(key.Sign(msg.data(), msg.size(), s));
         } while (s.size() > PQ_FALCON512_SIG_SIZE);
         s.resize(PQ_FALCON512_SIG_SIZE, 0);
         s.push_back((unsigned char)nHashType);
@@ -256,13 +257,23 @@ BOOST_AUTO_TEST_CASE(bad_signature)
     CFalcon512KeyPair other;
     BOOST_REQUIRE(other.Generate());
     uint256 hash = s.Hash(s.redeemScript);
+    const valtype msg = PQFalconMessage(hash);
     valtype forged;
     do {
-        BOOST_REQUIRE(other.Sign(hash.begin(), 32, forged));
+        BOOST_REQUIRE(other.Sign(msg.data(), msg.size(), forged));
     } while (forged.size() > PQ_FALCON512_SIG_SIZE);
     forged.resize(PQ_FALCON512_SIG_SIZE, 0);
     forged.push_back(SIGHASH_ALL);
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(forged, s.key.GetPubKey(), s.redeemScript)), SCRIPT_ERR_PQ_SIG);
+
+    // signature by the right key over the digest alone, without the context string
+    valtype bare;
+    do {
+        BOOST_REQUIRE(s.key.Sign(hash.begin(), 32, bare));
+    } while (bare.size() > PQ_FALCON512_SIG_SIZE);
+    bare.resize(PQ_FALCON512_SIG_SIZE, 0);
+    bare.push_back(SIGHASH_ALL);
+    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(bare, s.key.GetPubKey(), s.redeemScript)), SCRIPT_ERR_PQ_SIG);
 }
 
 BOOST_AUTO_TEST_CASE(wrong_key)
@@ -291,14 +302,15 @@ BOOST_AUTO_TEST_CASE(one_encoding)
 
     // the unpadded encoding of a signature the bare verifier accepts
     uint256 hash = s.Hash(s.redeemScript);
+    const valtype msg = PQFalconMessage(hash);
     valtype raw;
     do {
-        BOOST_REQUIRE(s.key.Sign(hash.begin(), 32, raw));
+        BOOST_REQUIRE(s.key.Sign(msg.data(), msg.size(), raw));
     } while (raw.size() >= PQ_FALCON512_SIG_SIZE);
-    BOOST_CHECK(CFalcon512Verify(pubkey, hash.begin(), 32, raw));
+    BOOST_CHECK(CFalcon512Verify(pubkey, msg.data(), msg.size(), raw));
     valtype padded(raw);
     padded.resize(PQ_FALCON512_SIG_SIZE, 0);
-    BOOST_CHECK(CFalcon512Verify(pubkey, hash.begin(), 32, padded));
+    BOOST_CHECK(CFalcon512Verify(pubkey, msg.data(), msg.size(), padded));
 
     raw.push_back(SIGHASH_ALL);
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(raw, pubkey, s.redeemScript)), SCRIPT_ERR_PQ_ENCODING);
@@ -404,7 +416,7 @@ BOOST_AUTO_TEST_CASE(sphincs)
 
     uint256 hash = s.Hash(redeem);
     valtype sig;
-    BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig));
+    BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig, (const unsigned char*)PQ_SIG_CONTEXT.data(), PQ_SIG_CONTEXT.size()));
     BOOST_REQUIRE_EQUAL(sig.size(), PQ_SPHINCS128S_SIG_SIZE);
     sig.push_back(SIGHASH_ALL);
 
@@ -431,6 +443,11 @@ BOOST_AUTO_TEST_CASE(sphincs)
 
     valtype bad = sig;
     bad[4000] ^= 1;
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
+
+    // signed with the empty context string
+    BOOST_REQUIRE(key.Sign(hash.begin(), 32, bad));
+    bad.push_back(SIGHASH_ALL);
     BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
 
     // the same bytes with the first push one short
@@ -461,7 +478,7 @@ BOOST_AUTO_TEST_CASE(mldsa)
 
     uint256 hash = s.Hash(redeem);
     valtype sig;
-    BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig));
+    BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig, (const unsigned char*)PQ_SIG_CONTEXT.data(), PQ_SIG_CONTEXT.size()));
     BOOST_REQUIRE_EQUAL(sig.size(), PQ_MLDSA44_SIG_SIZE);
     sig.push_back(SIGHASH_ALL);
 
@@ -497,6 +514,11 @@ BOOST_AUTO_TEST_CASE(mldsa)
     BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
     bad = sig;
     bad.back() = SIGHASH_NONE;
+    BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
+
+    // signed with the empty context string
+    BOOST_REQUIRE(key.Sign(hash.begin(), 32, bad));
+    bad.push_back(SIGHASH_ALL);
     BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(bad, pubkey, redeem)), SCRIPT_ERR_PQ_SIG);
 
     // the same bytes with the first push one short

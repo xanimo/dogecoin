@@ -120,6 +120,9 @@ enum
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ = (1U << 18),
 };
 
+/** What a Falcon-512 key signs for OP_CHECKSIGPQVERIFY: the digest framed with PQ_SIG_CONTEXT */
+std::vector<unsigned char> PQFalconMessage(const uint256& sighash);
+
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
 
 struct PrecomputedTransactionData
