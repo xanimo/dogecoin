@@ -31,6 +31,9 @@ static const unsigned int PQ_SPHINCS128S_SIG_SIZE = 7856;
 static const unsigned char PQ_ALG_MLDSA44 = 0x03;
 static const unsigned int PQ_MLDSA44_PUBKEY_SIZE = 1312;
 static const unsigned int PQ_MLDSA44_SIG_SIZE = 2420;
+// The context string of FIPS 204 and 205 that the signatures are made under. Falcon-512 has none
+// and signs 0x00, the length, the string and the digest, which is the framing those two use.
+static const std::string PQ_SIG_CONTEXT = "dogecoin-checksigpq-v1";
 // An SLH-DSA-SHA2-128s verify costs about 20 secp256k1 verifies, so the check counts as that many
 // sigops unless the push just before it is a Falcon-512 commitment, which costs about one, or an
 // ML-DSA-44 commitment, which costs about three.

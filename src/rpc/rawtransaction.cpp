@@ -1047,14 +1047,16 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     uint256 hash = SignatureHash(redeemScript, mtx, nIn, SIGHASH_ALL, amount, SIGVERSION_WITNESS_V0);
 
     std::vector<unsigned char> sig;
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
     if (alg == PQ_ALG_FALCON512) {
         if (pubkey.size() != FALCON512_PUBLICKEY_BYTES || seckey.size() != FALCON512_SECRETKEY_BYTES)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
         CFalcon512KeyPair key;
         key.SetKeys(pubkey.data(), seckey.data());
         // sign again until the signature fits the padded length
+        const std::vector<unsigned char> msg = PQFalconMessage(hash);
         do {
-            if (!key.Sign(hash.begin(), 32, sig)) throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+            if (!key.Sign(msg.data(), msg.size(), sig)) throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
         } while (sig.size() > nSigSize);
         sig.resize(nSigSize, 0);
     } else if (alg == PQ_ALG_MLDSA44) {
@@ -1062,14 +1064,14 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
         CMLDSA44KeyPair key;
         key.SetKeys(pubkey.data(), seckey.data());
-        if (!key.Sign(hash.begin(), 32, sig) || sig.size() != nSigSize)
+        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
     } else {
         if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
         CSphincsKeyPair key;
         key.SetKeys(pubkey.data(), seckey.data());
-        if (!key.Sign(hash.begin(), 32, sig) || sig.size() != nSigSize)
+        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
     }
     sig.push_back(SIGHASH_ALL);
