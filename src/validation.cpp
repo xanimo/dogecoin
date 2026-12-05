@@ -3448,6 +3448,15 @@ bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chai
     return chainparams.GetConsensus(nHeight).fCheckSigPQ || IsCheckSigPQLatched(pindexPrev, chainparams);
 }
 
+int32_t CheckSigPQSignalFlag(const CBlockIndex* pindexPrev, const CChainParams& chainparams)
+{
+    const Consensus::Params& base = chainparams.GetConsensus(0);
+    const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
+    if (base.nCheckSigPQSignalFlag == 0 || nHeight < base.nCheckSigPQStartHeight)
+        return 0;
+    return IsCheckSigPQEnabled(pindexPrev, chainparams) ? 0 : base.nCheckSigPQSignalFlag;
+}
+
 bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock)
 {
     {
