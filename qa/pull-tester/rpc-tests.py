@@ -147,6 +147,7 @@ testScripts = [
     'signrawtransactions.py',
     'checksigpq.py',
     'checksigpq-activation.py',
+    'checksigpq-signalling.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',

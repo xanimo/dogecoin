@@ -787,6 +787,44 @@ BOOST_FIXTURE_TEST_CASE(activation_height, TestChain240Setup)
     UpdateRegtestCheckSigPQHeight(0);
 }
 
+BOOST_FIXTURE_TEST_CASE(miner_signals, TestChain240Setup)
+{
+    // off by height, so only signalling can enable it
+    UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
+    const Consensus::Params& params = Params().GetConsensus(chainActive.Height());
+    const int nRequired = params.nMajorityEnforceBlockUpgrade;
+    const int nStart = Params().GetConsensus(0).nCheckSigPQStartHeight;
+    CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+    const std::vector<CMutableTransaction> noTxns;
+
+    // from the start height and not before
+    BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive[nStart - 2], Params()), 0);
+    BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive[nStart - 1], Params()), 0x40);
+
+    // a created block carries the flag unless the node is told not to signal
+    CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x44);
+    ForceSetArg("-signalchecksigpq", "0");
+    CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
+    ForceSetArg("-signalchecksigpq", "1");
+
+    // the miner's own blocks reach the threshold, and it stops signalling once the opcode is enforced
+    for (int i = 1; i < nRequired - 1; i++)
+        CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
+    CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x44);
+    BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
+    BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive.Tip(), Params()), 0);
+    CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
+
+    // and does not signal where it is enforced by height
+    UpdateRegtestCheckSigPQHeight(0);
+    BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive[nStart], Params()), 0);
+}
+
 BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
 {
     // off by height, so only signalling can enable it

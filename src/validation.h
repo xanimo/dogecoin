@@ -360,6 +360,11 @@ int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::D
 /** Whether OP_CHECKSIGPQVERIFY is enforced in the block that follows pindexPrev, by height or by signalling */
 bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chainparams);
 
+/** Default for -signalchecksigpq */
+static const bool DEFAULT_SIGNAL_CHECKSIGPQ = true;
+/** The base version flag a block on pindexPrev sets to signal for OP_CHECKSIGPQVERIFY, or 0: from the start height until the opcode is enforced */
+int32_t CheckSigPQSignalFlag(const CBlockIndex* pindexPrev, const CChainParams& chainparams);
+
 unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ = false);
 
 /**
