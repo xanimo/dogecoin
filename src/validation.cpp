@@ -3599,7 +3599,8 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         std::vector<std::vector<unsigned char> > vSolutions;
         if (!Solver(prevout.scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
             continue; // not a hashed output
-        if (fPQActive && type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig))
+        // Falcon-512 where the chain does not accept it passes unsigned, so it is not exempt.
+        if (fPQActive && type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig, chainparams.GetConsensus(0).fCheckSigPQFalcon))
             continue; // already post-quantum
 
         // x is the last push of the scriptSig, and must be what the output hashed

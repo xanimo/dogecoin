@@ -57,7 +57,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     return whichType != TX_NONSTANDARD;
 }
 
-bool IsPQSpend(const CScript& scriptSig)
+bool IsPQSpend(const CScript& scriptSig, bool fFalcon)
 {
     // push only, ending in exactly the redeem script GetScriptForPQ makes for its commitment
     if (!scriptSig.IsPushOnly())
@@ -70,6 +70,8 @@ bool IsPQSpend(const CScript& scriptSig)
             return false;
     }
     if (data.size() < 35 || data[0] != 33)
+        return false;
+    if (!fFalcon && data[1] == PQ_ALG_FALCON512)
         return false;
     const CScript redeem = GetScriptForPQ(std::vector<unsigned char>(data.begin() + 1, data.begin() + 34));
     return !redeem.empty() && CScript(data.begin(), data.end()) == redeem;

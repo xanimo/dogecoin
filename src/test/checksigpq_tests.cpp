@@ -398,6 +398,7 @@ BOOST_AUTO_TEST_CASE(mldsa)
 
     CScript scriptSig = Build::ScriptSig(sig, pubkey, redeem);
     BOOST_CHECK(IsPQSpend(scriptSig));
+    BOOST_CHECK(IsPQSpend(scriptSig, false));
     BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
     // and where Falcon-512 is not accepted
@@ -440,6 +441,8 @@ BOOST_AUTO_TEST_CASE(standardness)
     s.tx.vout[0].scriptPubKey = GetScriptForDestination(CKeyID(uint160()));
     s.tx.vin[0].scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
     BOOST_CHECK(IsPQSpend(s.tx.vin[0].scriptSig));
+    // and is not one for the rescue rule where Falcon-512 is not accepted
+    BOOST_CHECK(!IsPQSpend(s.tx.vin[0].scriptSig, false));
 
     // a Falcon spend is under the existing scriptSig limit either way
     std::string reason;
