@@ -6,7 +6,8 @@
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 from test_framework.mininode import CTransaction, FromHex, ToHex
-from test_framework.script import CScript
+from test_framework.script import CScript, OP_NOP9
+from test_framework.blocktools import create_block, create_coinbase
 
 
 class CheckSigPQTest(BitcoinTestFramework):
@@ -68,12 +69,36 @@ class CheckSigPQTest(BitcoinTestFramework):
         assert_equal(node.getrawtransaction(spend, 1)['confirmations'], 1)
         return len(signed) // 2
 
+    def unknown_algorithm(self):
+        # an algorithm byte no node knows passes in a block and is not relayed
+        node = self.nodes[0]
+        redeem = CScript([bytes([0x04]) + bytes(32), OP_NOP9])
+        address = node.decodescript(bytes_to_hex_str(redeem))['p2sh']
+        txid = node.sendtoaddress(address, 100)
+        node.generate(1)
+        vouts = [o['n'] for o in node.getrawtransaction(txid, 1)['vout']
+                 if o['scriptPubKey'].get('addresses') == [address]]
+        tx = FromHex(CTransaction(), node.createrawtransaction([{'txid': txid, 'vout': vouts[0]}], {node.getnewaddress(): 99}))
+        tx.vin[0].scriptSig = bytes(CScript([bytes(redeem)]))
+        tx.rehash()
+        assert_raises_jsonrpc(-26, "Key commitment reserved for soft-fork upgrades", node.sendrawtransaction, ToHex(tx))
+
+        tip = node.getblock(node.getbestblockhash())
+        block = create_block(int(tip['hash'], 16), create_coinbase(tip['height'] + 1), tip['time'] + 1)
+        block.vtx.append(tx)
+        block.hashMerkleRoot = block.calc_merkle_root()
+        block.solve()
+        assert_equal(node.submitblock(ToHex(block)), None)
+        assert_equal(node.getbestblockhash(), block.hash)
+        self.sync_all()
+
     def run_test(self):
         self.nodes[0].generate(70)
         self.sync_all()
         for alg in ['falcon512', 'slhdsa128s', 'mldsa44']:
             size = self.spend(alg)
             print("%s spend: %d bytes" % (alg, size))
+        self.unknown_algorithm()
 
 
 if __name__ == '__main__':
