@@ -65,16 +65,16 @@ struct PQSpend {
                          << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
     }
 
-    valtype Sign() const
+    valtype Sign(int nHashType = SIGHASH_ALL) const
     {
-        uint256 hash = SignatureHash(redeemScript, tx, 0, SIGHASH_ALL, amount, SIGVERSION_WITNESS_V0);
+        uint256 hash = SignatureHash(redeemScript, tx, 0, nHashType, amount, SIGVERSION_WITNESS_V0);
         const valtype msg = PQFalconMessage(hash);
         valtype s;
         do {
             BOOST_REQUIRE(key.Sign(msg.data(), msg.size(), s));
         } while (s.size() > PQ_FALCON512_SIG_SIZE);
         s.resize(PQ_FALCON512_SIG_SIZE, 0);
-        s.push_back(SIGHASH_ALL);
+        s.push_back((unsigned char)nHashType);
         return s;
     }
 
@@ -169,6 +169,20 @@ BOOST_AUTO_TEST_CASE(bad_signature)
     bare.resize(PQ_FALCON512_SIG_SIZE, 0);
     bare.push_back(SIGHASH_ALL);
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(bare, s.key.GetPubKey(), s.redeemScript)), SCRIPT_ERR_PQ_SIG);
+}
+
+BOOST_AUTO_TEST_CASE(hash_type)
+{
+    // each signature is made over the digest for its own hash-type byte
+    PQSpend s;
+    for (int nHashType = 0; nHashType < 256; nHashType++) {
+        const int nBase = nHashType & ~SIGHASH_ANYONECANPAY;
+        const bool fDefined = nBase >= SIGHASH_ALL && nBase <= SIGHASH_SINGLE;
+        if (!fDefined && nHashType != 0x00 && nHashType != 0x04 && nHashType != 0x41 && nHashType != 0x80 && nHashType != 0xff)
+            continue;
+        const CScript scriptSig = PQSpend::ScriptSig(s.Sign(nHashType), s.key.GetPubKey(), s.redeemScript);
+        BOOST_CHECK_EQUAL(s.Run(scriptSig), fDefined ? SCRIPT_ERR_OK : SCRIPT_ERR_PQ_SIG);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(wrong_key)
