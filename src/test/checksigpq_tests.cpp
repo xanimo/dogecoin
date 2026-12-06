@@ -537,6 +537,90 @@ BOOST_AUTO_TEST_CASE(mldsa)
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
 }
 
+BOOST_AUTO_TEST_CASE(two_checks)
+{
+    // one redeem script that needs an SLH-DSA signature and a second scheme's
+    PQSpend s; // for the transaction and its Falcon-512 key
+    CSphincsKeyPair slh;
+    CMLDSA44KeyPair mldsa;
+    BOOST_REQUIRE(slh.Generate() && mldsa.Generate());
+
+    struct Build {
+        static valtype Commit(unsigned char alg, const valtype& pubkey)
+        {
+            valtype commit(33);
+            commit[0] = alg;
+            CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
+            return commit;
+        }
+        static size_t Items(size_t n) { return (n + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE; }
+        static void Push(CScript& script, const valtype& data)
+        {
+            for (size_t pos = 0; pos < data.size(); pos += MAX_SCRIPT_ELEMENT_SIZE)
+                script << valtype(data.begin() + pos, data.begin() + std::min(data.size(), pos + MAX_SCRIPT_ELEMENT_SIZE));
+        }
+        static void Check(CScript& script, unsigned char alg, const valtype& pubkey, size_t nSigSize)
+        {
+            script << Commit(alg, pubkey) << OP_CHECKSIGPQVERIFY;
+            size_t nItems = 1 + Items(pubkey.size()) + Items(nSigSize + 1);
+            for (; nItems >= 2; nItems -= 2)
+                script << OP_2DROP;
+            if (nItems)
+                script << OP_DROP;
+        }
+    };
+
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
+    for (unsigned char alg : {PQ_ALG_FALCON512, PQ_ALG_MLDSA44}) {
+        const bool fFalcon = alg == PQ_ALG_FALCON512;
+        const valtype second = fFalcon ? s.key.GetPubKey() : mldsa.GetPubKey();
+        CScript redeem;
+        Build::Check(redeem, alg, second, fFalcon ? PQ_FALCON512_SIG_SIZE : PQ_MLDSA44_SIG_SIZE);
+        Build::Check(redeem, PQ_ALG_SPHINCS128S, slh.GetPubKey(), PQ_SPHINCS128S_SIG_SIZE);
+        redeem << OP_1;
+        s.redeemScript = redeem;
+        s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+
+        const uint256 hash = s.Hash(redeem);
+        valtype sigSlh, sigSecond;
+        BOOST_REQUIRE(slh.Sign(hash.begin(), 32, sigSlh, ctx, PQ_SIG_CONTEXT.size()));
+        sigSlh.push_back(SIGHASH_ALL);
+        if (fFalcon) {
+            sigSecond = s.Sign();
+        } else {
+            BOOST_REQUIRE(mldsa.Sign(hash.begin(), 32, sigSecond, ctx, PQ_SIG_CONTEXT.size()));
+            sigSecond.push_back(SIGHASH_ALL);
+        }
+
+        auto ScriptSig = [&](const valtype& sig1, const valtype& sig2) {
+            CScript scriptSig;
+            Build::Push(scriptSig, sig1);
+            Build::Push(scriptSig, slh.GetPubKey());
+            Build::Push(scriptSig, sig2);
+            Build::Push(scriptSig, second);
+            return scriptSig << valtype(redeem.begin(), redeem.end());
+        };
+        const CScript scriptSig = ScriptSig(sigSlh, sigSecond);
+
+        if (fFalcon) {
+            // both signatures fit in one scriptSig, and each is needed
+            BOOST_CHECK_EQUAL(scriptSig.size(), 9596U);
+            BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+            valtype bad = sigSlh;
+            bad[100] ^= 1;
+            BOOST_CHECK_EQUAL(s.Run(ScriptSig(bad, sigSecond)), SCRIPT_ERR_PQ_SIG);
+            bad = sigSecond;
+            bad[100] ^= 1;
+            BOOST_CHECK_EQUAL(s.Run(ScriptSig(sigSlh, bad)), SCRIPT_ERR_PQ_SIG);
+        } else {
+            // SLH-DSA with ML-DSA is over the script size limit
+            BOOST_CHECK_EQUAL(scriptSig.size(), 11780U);
+            BOOST_CHECK(scriptSig.size() > MAX_SCRIPT_SIZE);
+            BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_SCRIPT_SIZE);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(standardness)
 {
     PQSpend s;
