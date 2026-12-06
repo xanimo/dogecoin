@@ -1372,6 +1372,10 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
 
     // BIP143's digest: it commits to the amount, and its hashing is linear in the inputs
     int nHashType = vchSigIn.back();
+    // Only the six defined hash types: the digest would hash any other byte as given.
+    const int nBaseType = nHashType & ~SIGHASH_ANYONECANPAY;
+    if (nBaseType < SIGHASH_ALL || nBaseType > SIGHASH_SINGLE)
+        return false;
     uint256 sighash = SignatureHash(scriptCode, *txTo, nIn, nHashType, amount, SIGVERSION_WITNESS_V0, this->txdata);
 
     const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
