@@ -537,6 +537,38 @@ BOOST_AUTO_TEST_CASE(mldsa)
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
 }
 
+BOOST_AUTO_TEST_CASE(digest_vectors)
+{
+    // a fixed two-input transaction, signed at input 0
+    valtype commit(33, 0x11);
+    commit[0] = PQ_ALG_SPHINCS128S;
+    const CScript scriptCode = GetScriptForPQ(commit);
+
+    CMutableTransaction mtx;
+    mtx.nVersion = 1;
+    mtx.nLockTime = 0;
+    mtx.vin.push_back(CTxIn(COutPoint(uint256S("01"), 0), CScript(), 0xffffffff));
+    mtx.vin.push_back(CTxIn(COutPoint(uint256S("02"), 1), CScript(), 0xfffffffe));
+    mtx.vout.push_back(CTxOut(1 * COIN, CScript() << OP_1));
+    mtx.vout.push_back(CTxOut(2 * COIN, CScript() << OP_2));
+    std::vector<CTxOut> spent;
+    spent.push_back(CTxOut(5 * COIN, GetScriptForDestination(CScriptID(scriptCode))));
+    spent.push_back(CTxOut(7 * COIN, CScript() << OP_TRUE));
+
+    const CTransaction tx(mtx);
+    PrecomputedTransactionData txdata(tx);
+    txdata.InitPQ(tx, std::move(spent));
+
+    const std::pair<int, const char*> vectors[] = {
+        {0x01, "1623b05dcf045234515d43227a127436a1764d48b4c2fa02a2ca3f0bd640af1a"}, {0x02, "d71aa94637d964197124fa64bdba58582f67c61187a881a3d8518a08da02d8cd"}, {0x03, "ecd7a6cbc0fba6e31b7f366838bef5004b9145a906b1053b9ae12c8d9cb2fd44"}, {0x81, "8cfee54291d5d8499b8f7c33ae3febfb131f010ccb3ca781e307eace06e63259"}, {0x82, "53231aef6141e021fd28163fdac7c1cddc5d9dbd9328d3ee65b60b2521acc73f"}, {0x83, "7502bdf5aaecb8cec3faec0bdc7b6a6f7d20ef81471c3a047712f79744ebabc7"},
+    };
+    for (const std::pair<int, const char*>& v : vectors) {
+        uint256 hash;
+        BOOST_REQUIRE(PQSignatureHash(hash, scriptCode, tx, 0, v.first, txdata));
+        BOOST_CHECK_EQUAL(HexStr(hash.begin(), hash.end()), v.second);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(two_checks)
 {
     // one redeem script that needs an SLH-DSA signature and a second scheme's
