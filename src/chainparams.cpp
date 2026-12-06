@@ -380,6 +380,11 @@ private:
     Consensus::Params auxpowConsensus;
     Consensus::Params pqConsensus;
 public:
+    void UpdateCheckSigPQFalcon(bool fFalcon)
+    {
+        consensus.fCheckSigPQFalcon = fFalcon;
+    }
+
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
     // parameter change, or from genesis again when the height is 0.
     void UpdateCheckSigPQHeight(uint32_t nHeight)
@@ -556,4 +561,9 @@ void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime,
 void UpdateRegtestCheckSigPQHeight(uint32_t nHeight)
 {
     regTestParams.UpdateCheckSigPQHeight(nHeight);
+}
+
+void UpdateRegtestCheckSigPQFalcon(bool fFalcon)
+{
+    regTestParams.UpdateCheckSigPQFalcon(fFalcon);
 }

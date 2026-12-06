@@ -130,4 +130,9 @@ void UpdateRegtestBIP9Parameters(Consensus::DeploymentPos d, int64_t nStartTime,
  */
 void UpdateRegtestCheckSigPQHeight(uint32_t nHeight);
 
+/**
+ * Sets whether regtest accepts Falcon-512 in OP_CHECKSIGPQVERIFY.
+ */
+void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
+
 #endif // BITCOIN_CHAINPARAMS_H
