@@ -135,4 +135,9 @@ void UpdateRegtestCheckSigPQHeight(uint32_t nHeight);
  */
 void UpdateRegtestPQRescue(int nHeight, int nClaimDepth);
 
+/**
+ * Sets whether regtest accepts Falcon-512 in OP_CHECKSIGPQVERIFY.
+ */
+void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
+
 #endif // BITCOIN_CHAINPARAMS_H

@@ -387,6 +387,11 @@ public:
         consensus.nPQRescueClaimDepth = nClaimDepth;
     }
 
+    void UpdateCheckSigPQFalcon(bool fFalcon)
+    {
+        consensus.fCheckSigPQFalcon = fFalcon;
+    }
+
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
     // parameter change, or from genesis again when the height is 0.
     void UpdateCheckSigPQHeight(uint32_t nHeight)
@@ -570,4 +575,9 @@ void UpdateRegtestCheckSigPQHeight(uint32_t nHeight)
 void UpdateRegtestPQRescue(int nHeight, int nClaimDepth)
 {
     regTestParams.UpdatePQRescue(nHeight, nClaimDepth);
+}
+
+void UpdateRegtestCheckSigPQFalcon(bool fFalcon)
+{
+    regTestParams.UpdateCheckSigPQFalcon(fFalcon);
 }

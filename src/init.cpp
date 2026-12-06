@@ -442,6 +442,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-pqrescueheight=<n>", "Require a claim to spend a hashed output from this height (regtest-only, default: never)");
         strUsage += HelpMessageOpt("-pqrescuedepth=<n>", "Depth a claim needs before it is honoured (regtest-only, default: 10)");
         strUsage += HelpMessageOpt("-checksigpqheight=<n>", "Enable OP_CHECKSIGPQVERIFY from this height and not before, 0 for genesis (regtest-only, default: 0)");
+        strUsage += HelpMessageOpt("-checksigpqfalcon", "Accept Falcon-512 in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
     }
     std::string debugCategories = "addrman, alert, bench, cmpctblock, coindb, db, http, libevent, lock, mempool, mempoolrej, net, proxy, prune, rand, reindex, rpc, selectcoins, tor, zmq"; // Don't translate these and qt below
     if (mode == HMM_BITCOIN_QT)
@@ -1148,6 +1149,13 @@ bool AppInitParameterInteraction()
             return InitError("-checksigpqheight is 0 or a height above 20.");
         }
         UpdateRegtestCheckSigPQHeight(nHeight);
+    }
+
+    if (IsArgSet("-checksigpqfalcon")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("-checksigpqfalcon may only be set on regtest.");
+        }
+        UpdateRegtestCheckSigPQFalcon(GetBoolArg("-checksigpqfalcon", true));
     }
 
     if (mapMultiArgs.count("-bip9params")) {
