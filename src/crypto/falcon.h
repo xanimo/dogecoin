@@ -39,6 +39,8 @@
 #include <cstring>
 #include <vector>
 
+#include "crypto/falcon512_verify.h"
+
 /** Falcon-512 public key size in bytes */
 static const size_t FALCON512_PUBLICKEY_BYTES = 897;
 
@@ -205,8 +207,7 @@ inline bool CFalcon512Verify(const unsigned char* pubkey,
                              const unsigned char* msg, size_t msglen,
                              const unsigned char* sig, size_t siglen)
 {
-    return PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(
-        sig, siglen, msg, msglen, pubkey) == 0;
+    return Falcon512Verify(pubkey, FALCON512_PUBLICKEY_BYTES, msg, msglen, sig, siglen);
 }
 
 /**
