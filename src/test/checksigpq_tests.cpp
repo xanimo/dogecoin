@@ -15,6 +15,7 @@
 #include "script/interpreter.h"
 #include "script/script.h"
 #include "script/script_error.h"
+#include "script/sigcache.h"
 #include "script/standard.h"
 #include "test/test_bitcoin.h"
 #include "txmempool.h"
@@ -199,6 +200,42 @@ BOOST_AUTO_TEST_CASE(altered_transaction)
     CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
     s.tx.vout[0].nValue += 1;
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
+}
+
+BOOST_AUTO_TEST_CASE(signature_cache)
+{
+    PQSpend s;
+    const CScript scriptSig = PQSpend::ScriptSig(s.sig, s.key.GetPubKey(), s.redeemScript);
+    auto run = [&](const CScript& sigIn, bool store) {
+        const CTransaction tx(s.tx);
+        PrecomputedTransactionData txdata(tx);
+        ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
+        VerifyScript(sigIn, s.scriptPubKey, NULL, PQ_FLAGS,
+                     CachingTransactionSignatureChecker(&tx, 0, s.amount, store, txdata), &err);
+        return err;
+    };
+
+    // a failed check is not stored
+    valtype bad = s.sig;
+    bad[40] ^= 1;
+    const CScript scriptSigBad = PQSpend::ScriptSig(bad, s.key.GetPubKey(), s.redeemScript);
+    BOOST_CHECK_EQUAL(run(scriptSigBad, true), SCRIPT_ERR_PQ_SIG);
+    BOOST_CHECK_EQUAL(run(scriptSigBad, true), SCRIPT_ERR_PQ_SIG);
+
+    BOOST_CHECK_EQUAL(run(scriptSig, true), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(run(scriptSig, true), SCRIPT_ERR_OK);
+
+    // the stored entry is for one digest: another amount or another transaction misses it
+    s.amount += 1;
+    BOOST_CHECK_EQUAL(run(scriptSig, true), SCRIPT_ERR_PQ_SIG);
+    s.amount -= 1;
+    s.tx.vout[0].nValue += 1;
+    BOOST_CHECK_EQUAL(run(scriptSig, true), SCRIPT_ERR_PQ_SIG);
+    s.tx.vout[0].nValue -= 1;
+
+    // a check that does not store takes the entry out and then verifies in full
+    BOOST_CHECK_EQUAL(run(scriptSig, false), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(run(scriptSig, false), SCRIPT_ERR_OK);
 }
 
 BOOST_AUTO_TEST_CASE(one_encoding)

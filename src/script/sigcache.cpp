@@ -63,6 +63,13 @@ public:
         CSHA256().Write(nonce.begin(), 32).Write(hash.begin(), 32).Write(&pubkey[0], pubkey.size()).Write(&vchSig[0], vchSig.size()).Finalize(entry.begin());
     }
 
+    //! The algorithm byte leads, so no entry is also SHA256(nonce || signature hash || ...).
+    void
+    ComputePQEntry(uint256& entry, unsigned char alg, const uint256 &hash, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey)
+    {
+        CSHA256().Write(nonce.begin(), 32).Write(&alg, 1).Write(hash.begin(), 32).Write(vchPubKey.data(), vchPubKey.size()).Write(vchSig.data(), vchSig.size()).Finalize(entry.begin());
+    }
+
     bool
     Get(const uint256& entry, const bool erase)
     {
@@ -108,6 +115,19 @@ bool CachingTransactionSignatureChecker::VerifySignature(const std::vector<unsig
     if (signatureCache.Get(entry, !store))
         return true;
     if (!TransactionSignatureChecker::VerifySignature(vchSig, pubkey, sighash))
+        return false;
+    if (store)
+        signatureCache.Set(entry);
+    return true;
+}
+
+bool CachingTransactionSignatureChecker::VerifyPQSignature(unsigned char alg, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey, const uint256& sighash) const
+{
+    uint256 entry;
+    signatureCache.ComputePQEntry(entry, alg, sighash, vchSig, vchPubKey);
+    if (signatureCache.Get(entry, !store))
+        return true;
+    if (!TransactionSignatureChecker::VerifyPQSignature(alg, vchSig, vchPubKey, sighash))
         return false;
     if (store)
         signatureCache.Set(entry);
