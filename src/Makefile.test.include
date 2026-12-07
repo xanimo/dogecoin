@@ -105,6 +105,7 @@ BITCOIN_TESTS =\
   test/falcon_tests.cpp \
   test/sphincs_tests.cpp \
   test/mldsa_tests.cpp \
+  test/pqverify_tests.cpp \
   test/getarg_tests.cpp \
   test/hash_tests.cpp \
   test/key_tests.cpp \
