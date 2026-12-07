@@ -151,7 +151,10 @@ bool SLHDSASHA2128sVerifyInternal(const unsigned char* pk, size_t pklen,
     // H_msg = MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), 30)
     unsigned char inner[CSHA256::OUTPUT_SIZE], digest[CSHA256::OUTPUT_SIZE];
     const unsigned char counter[4] = {0, 0, 0, 0};
-    CSHA256().Write(sig, N).Write(pk, 2 * N).Write(msg, msglen).Finalize(inner);
+    CSHA256 hm;
+    hm.Write(sig, N).Write(pk, 2 * N);
+    if (msglen) hm.Write(msg, msglen);
+    hm.Finalize(inner);
     CSHA256().Write(sig, N).Write(pk, N).Write(inner, sizeof(inner)).Write(counter, 4).Finalize(digest);
 
     // md is 21 bytes, then 7 bytes of tree index (54 bits) and 2 of leaf index (9 bits).
@@ -198,7 +201,7 @@ bool SLHDSASHA2128sVerify(const unsigned char* pk, size_t pklen,
     std::vector<unsigned char> m;
     m.reserve(2 + ctxlen + msglen);
     m.insert(m.end(), pre, pre + 2);
-    m.insert(m.end(), ctx, ctx + ctxlen);
-    m.insert(m.end(), msg, msg + msglen);
+    if (ctxlen) m.insert(m.end(), ctx, ctx + ctxlen);
+    if (msglen) m.insert(m.end(), msg, msg + msglen);
     return SLHDSASHA2128sVerifyInternal(pk, pklen, m.data(), m.size(), sig, siglen);
 }
