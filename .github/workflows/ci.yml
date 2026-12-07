@@ -11,6 +11,78 @@ on:
       - '**/*.md'
 
 jobs:
+  pqc:
+    name: x86_64-linux-pqc
+    runs-on: ubuntu-24.04
+    container: ubuntu:20.04
+    timeout-minutes: 120
+    env:
+      HOST: x86_64-unknown-linux-gnu
+      MAKEJOBS: "-j3"
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential cmake libtool autotools-dev automake \
+            pkg-config bsdmainutils curl ca-certificates ccache rsync git python3
+      - uses: actions/checkout@v5
+      - name: Build PQC dependencies
+        run: make $MAKEJOBS -C depends HOST=$HOST NO_QT=1 RACCOON_G=y
+      - name: Configure and build
+        run: |
+          ./autogen.sh
+          ./configure --prefix="$PWD/depends/$HOST" --with-gui=no \
+            --enable-experimental --enable-c++14 --with-liboqs --with-raccoon-g
+          make $MAKEJOBS
+          make $MAKEJOBS -C src test/test_dogecoin
+      - name: Check dynamic libraries and run PQC tests
+        run: |
+          export LD_LIBRARY_PATH="$PWD/depends/$HOST/lib"
+          readelf -d src/test/test_dogecoin | grep -E 'NEEDED.*libmpfr\.so'
+          readelf -d "depends/$HOST/lib/libmpfr.so" | grep -E 'NEEDED.*libgmp\.so'
+          ldd src/test/test_dogecoin | grep -F "$PWD/depends/$HOST/lib/libmpfr.so"
+          ldd src/test/test_dogecoin | grep -F "$PWD/depends/$HOST/lib/libgmp.so"
+          src/test/test_dogecoin --run_test='pqc_*'
+      - name: Check source distribution fixtures
+        run: |
+          make dist
+          archive=$(find . -maxdepth 1 -name 'dogecoin-*.tar.gz' -print)
+          test "$(echo "$archive" | wc -l)" -eq 1
+          root=$(basename "$archive" .tar.gz)
+          tar -tzf "$archive" > dist-contents.txt
+          for fixture in src/test/data/raccoong_*_vectors.h src/test/pqc_raccoong44_mainnet_data.h; do
+            grep -Fx "$root/$fixture" dist-contents.txt
+          done
+      - name: Package experimental Linux binaries
+        run: |
+          mkdir -p pqc-package/bin pqc-package/libexec pqc-package/lib pqc-package/share/licenses
+          cp src/dogecoind src/dogecoin-tx pqc-package/libexec/
+          cp -a depends/$HOST/lib/libgmp.so* depends/$HOST/lib/libmpfr.so* pqc-package/lib/
+          cp -a depends/$HOST/share/licenses/gmp depends/$HOST/share/licenses/mpfr pqc-package/share/licenses/
+          cp COPYING pqc-package/
+          printf '%s\n' \
+            'This experimental build uses dynamically linked GMP 6.3.0 and MPFR 4.2.1.' \
+            'Their license texts and corresponding source archives are in share/licenses/gmp and share/licenses/mpfr.' \
+            'The shared libraries in lib may be replaced with compatible versions.' \
+            > pqc-package/THIRD-PARTY-NOTICES
+          for program in dogecoind dogecoin-tx; do
+            printf '%s\n' '#!/bin/sh' \
+              'dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)' \
+              'LD_LIBRARY_PATH="$dir/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' \
+              'export LD_LIBRARY_PATH' \
+              'exec "$dir/../libexec/$(basename -- "$0")" "$@"' > "pqc-package/bin/$program"
+            chmod +x "pqc-package/bin/$program"
+          done
+          for lib in libgmp libmpfr; do
+            LD_LIBRARY_PATH="$PWD/pqc-package/lib" ldd pqc-package/libexec/dogecoind | grep -F "$PWD/pqc-package/lib/${lib}.so"
+          done
+          env -u LD_LIBRARY_PATH pqc-package/bin/dogecoind --version
+          tar -czf dogecoin-pqc-linux-experimental.tar.gz pqc-package
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dogecoin-${{ github.sha }}-x86_64-linux-pqc-experimental
+          path: dogecoin-pqc-linux-experimental.tar.gz
+
   build:
     name: ${{ matrix.name }}
 
@@ -177,11 +249,12 @@ jobs:
               update-binfmts --display
             run-bench: false
             test-script: |
+              x86_64-w64-mingw32-objdump -f depends/x86_64-w64-mingw32/lib/liboqs.a | grep -q 'file format pe-x86-64'
               make check $MAKEJOBS VERBOSE=1
             check-security: true
             check-symbols: false
             dep-opts: "AVX2=1 MINGW=1"
-            config-opts: "--enable-experimental --enable-scrypt-sse2 --with-intel-avx2 --with-gui=qt5 --enable-c++14"
+            config-opts: "--enable-experimental --enable-scrypt-sse2 --with-intel-avx2 --with-gui=qt5 --with-liboqs --enable-c++14"
             goal: install
           - name: x86_64-macos
             host: x86_64-apple-darwin11

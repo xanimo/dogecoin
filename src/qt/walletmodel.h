@@ -45,9 +45,9 @@ QT_END_NAMESPACE
 class SendCoinsRecipient
 {
 public:
-    explicit SendCoinsRecipient() : amount(0), fSubtractFeeFromAmount(false), includePqcCommitment(false), pqcCarrierMode(false), pqcCarrierParts(1), nVersion(SendCoinsRecipient::CURRENT_VERSION) { }
+    explicit SendCoinsRecipient() : amount(0), fSubtractFeeFromAmount(false), includePqcCommitment(false), pqcCarrierMode(false), pqcCarrierParts(1), pqcRestoreIndex(0), nVersion(SendCoinsRecipient::CURRENT_VERSION) { }
     explicit SendCoinsRecipient(const QString &addr, const QString &_label, const CAmount& _amount, const QString &_message):
-        address(addr), label(_label), amount(_amount), message(_message), fSubtractFeeFromAmount(false), includePqcCommitment(false), pqcCarrierMode(false), pqcCarrierParts(1), nVersion(SendCoinsRecipient::CURRENT_VERSION) {}
+        address(addr), label(_label), amount(_amount), message(_message), fSubtractFeeFromAmount(false), includePqcCommitment(false), pqcCarrierMode(false), pqcCarrierParts(1), pqcRestoreIndex(0), nVersion(SendCoinsRecipient::CURRENT_VERSION) {}
 
     // If from an unauthenticated payment request, this is used for storing
     // the addresses, e.g. address-A<br />address-B<br />address-C.
@@ -64,7 +64,12 @@ public:
     bool includePqcCommitment; // memory only, tx-level setting attached in UI
     bool pqcCarrierMode;       // memory only, when true TX_C includes P2SH carrier outputs
     uint8_t pqcCarrierParts;   // memory only, number of P2SH carrier outputs needed (1..N)
+    uint8_t pqcRestoreIndex;   // memory only, TX_BASE output that receives carrier value
     QString pqcCommitmentScriptPubKey; // memory only, hex encoded script
+    QString pqcAlgorithm; // memory only
+    QString pqcPublicKeyHex; // memory only
+    QString pqcSignatureHex; // memory only
+    QString pqcSenderPubKeyHex; // memory only, compressed secp256k1 sender key
 
     static const int CURRENT_VERSION = 1;
     int nVersion;
@@ -177,6 +182,8 @@ public:
                                 CTxDestination& changeAddr_out,
                                 int& nChangePosRet_out,
                                 uint32_t& nLockTimeRet_out,
+                                uint8_t& restoreIndex_out,
+                                std::vector<unsigned char>& senderPubkey_out,
                                 PQCCommitmentType pqcType,
                                 uint8_t carrierParts,
                                 bool carrierMode);
@@ -190,6 +197,8 @@ public:
                        PQCCommitmentType pqcType,
                        const std::vector<unsigned char>& pubkey,
                        const std::vector<unsigned char>& signature,
+                       uint8_t restoreIndex,
+                       const std::vector<unsigned char>& senderPubkey,
                        uint256& txr_txid_out,
                        QString& error_out);
 #endif
@@ -240,6 +249,8 @@ public:
     bool saveReceiveRequest(const std::string &sAddress, const int64_t nId, const std::string &sRequest);
     bool getWalletMeta(const std::string &key, std::string *value) const;
     bool saveWalletMeta(const std::string &key, const std::string &value);
+    bool replaceWalletMeta(const std::string &key, const std::string &expected,
+                           const std::string &value);
     // Enumerate all wallet metadata entries on the default key destination whose
     // storage key begins with the given prefix. Returns (storageKey, value) pairs.
     // Used by the PQC key UI to list multiple stored keys per algorithm.

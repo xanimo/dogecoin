@@ -16,10 +16,8 @@ gracefully (exit 0 with a SKIP message).
 Test scenarios
 --------------
 1. generatepqccommitment — correct output format and known-vector values.
-2. sendpqccommitment     — broadcasts TX_C; returns a 64-hex-char txid.
-3. sendpqcreveal         — broadcasts TX_R from TX_C; returns a 64-hex-char txid.
-4. TX_R confirmable      — mining a block confirms TX_R.
-5. Error cases           — invalid address / algorithm / hex / missing TX_C.
+2. sendpqccommitment and sendpqcreveal fail closed until the RPC API can
+   construct, sign, and verify the version-2 TX_BASE carrier flow.
 """
 
 import hashlib
@@ -28,9 +26,7 @@ import sys
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     start_nodes,
-    connect_nodes_bi,
     assert_equal,
-    assert_raises_message,
     JSONRPCException,
 )
 
@@ -44,18 +40,10 @@ def _sha256_natural(pubkey_hex: str, sig_hex: str) -> str:
     ).digest().hex()
 
 
-def _sha256_reversed(pubkey_hex: str, sig_hex: str) -> str:
-    """SHA256(pubkey||sig) byte-reversed — matches uint256::GetHex()."""
-    raw = hashlib.sha256(
-        bytes.fromhex(pubkey_hex) + bytes.fromhex(sig_hex)
-    ).digest()
-    return raw[::-1].hex()
-
-
 def _expected_script(algo: str, pubkey_hex: str, sig_hex: str) -> str:
     tag_map = {
         "falcon512": "464c4331", "flc1": "464c4331",
-        "dilithium2": "44494c32", "dil2": "44494c32",
+        "mldsa44": "44494c32", "dilithium2": "44494c32", "dil2": "44494c32",
         "raccoong44": "52434734", "rcg4": "52434734",
     }
     tag = tag_map[algo.lower()]
@@ -89,10 +77,6 @@ class PQCSendRPCTest(BitcoinTestFramework):
                 return False
             raise
 
-    def _fund_node(self):
-        """Mine 101 blocks so the coinbase output is spendable."""
-        self.nodes[0].generate(101)
-
     # generatepqccommitment
 
     def _test_generate_commitment(self):
@@ -104,7 +88,7 @@ class PQCSendRPCTest(BitcoinTestFramework):
         assert "commitment" in result, "missing 'commitment' key"
         assert "scriptPubKey" in result, "missing 'scriptPubKey' key"
 
-        assert_equal(result["commitment"], _sha256_reversed("aa55", "bb66"))
+        assert_equal(result["commitment"], _sha256_natural("aa55", "bb66"))
         assert_equal(result["scriptPubKey"], _expected_script("falcon512", "aa55", "bb66"))
         assert "FLC1" in result["algorithm"].upper()
 
@@ -117,13 +101,16 @@ class PQCSendRPCTest(BitcoinTestFramework):
         result_dil = node.generatepqccommitment("dilithium2", "aa55", "bb66")
         assert result_dil["scriptPubKey"].startswith("6a2444494c32"), \
             "dilithium2 script must start with OP_RETURN PUSH36 DIL2"
-        assert_equal(result_dil["commitment"], _sha256_reversed("aa55", "bb66"))
+        assert_equal(result_dil["commitment"], _sha256_natural("aa55", "bb66"))
 
         # dil2 alias
         result_dil2 = node.generatepqccommitment("dil2", "aabb", "ccdd")
         result_dil_full = node.generatepqccommitment("dilithium2", "aabb", "ccdd")
         assert_equal(result_dil2["commitment"],   result_dil_full["commitment"])
         assert_equal(result_dil2["scriptPubKey"], result_dil_full["scriptPubKey"])
+        result_mldsa44 = node.generatepqccommitment("mldsa44", "aabb", "ccdd")
+        assert_equal(result_mldsa44["algorithm"], "ML-DSA-44/DIL2")
+        assert_equal(result_mldsa44["scriptPubKey"], result_dil_full["scriptPubKey"])
 
         # script is always 38 bytes (76 hex chars)
         assert_equal(len(result["scriptPubKey"]), 76)
@@ -164,141 +151,27 @@ class PQCSendRPCTest(BitcoinTestFramework):
 
     def _test_send_commitment(self):
         node = self.nodes[0]
-        addr = node.getnewaddress()
-
-        # valid send
-        txc_txid = node.sendpqccommitment(addr, 4.0, "falcon512", "aa55", "bb66")
-        assert isinstance(txc_txid, str), "txid must be a string"
-        assert_equal(len(txc_txid), 64)
-        assert all(c in "0123456789abcdef" for c in txc_txid), \
-            "txid must be lowercase hex"
-
-        # TX_C is in the mempool
-        mempool = node.getrawmempool()
-        assert txc_txid in mempool, "TX_C must be in the mempool after broadcast"
-
-        # TX_C must contain an OP_RETURN output with the PQC commitment script
-        raw = node.getrawtransaction(txc_txid, 1)
-        expected_spk = _expected_script("falcon512", "aa55", "bb66")
-        spk_values = [vout["scriptPubKey"]["hex"] for vout in raw["vout"]]
-        assert expected_spk in spk_values, \
-            f"TX_C vout must include PQC OP_RETURN script {expected_spk}; got {spk_values}"
-
-        # error: invalid address
+        mempool_before = set(node.getrawmempool())
         try:
-            node.sendpqccommitment("notanaddress", 4.0, "falcon512", "aa55", "bb66")
-            raise AssertionError("expected RPC error for invalid address")
+            node.sendpqccommitment(node.getnewaddress(), 4.0, "falcon512", "aa55", "bb66")
+            raise AssertionError("legacy sendpqccommitment must fail closed")
         except JSONRPCException as exc:
-            assert "address" in str(exc).lower() or "invalid" in str(exc).lower(), \
-                f"unexpected error: {exc}"
-
-        # error: unknown algorithm
-        try:
-            node.sendpqccommitment(addr, 4.0, "badalgo", "aa55", "bb66")
-            raise AssertionError("expected RPC error for bad algorithm")
-        except JSONRPCException as exc:
-            assert "algorithm" in str(exc).lower() or "unknown" in str(exc).lower(), \
-                f"unexpected error: {exc}"
-
-        # error: non-hex pubkey
-        try:
-            node.sendpqccommitment(addr, 4.0, "falcon512", "zzzz", "bb66")
-            raise AssertionError("expected RPC error for non-hex pubkey")
-        except JSONRPCException as exc:
-            assert "hex" in str(exc).lower(), f"unexpected error: {exc}"
-
-        # Mine TX_C so the carrier outputs are confirmed for the reveal test
-        node.generate(1)
-        txc_info = node.getrawtransaction(txc_txid, 1)
-        assert txc_info.get("confirmations", 0) >= 1, "TX_C should be confirmed"
-
-        print("  sendpqccommitment: PASS")
-        return txc_txid
+            assert "disabled" in str(exc).lower(), f"unexpected error: {exc}"
+        assert_equal(set(node.getrawmempool()), mempool_before)
+        print("  sendpqccommitment fail-closed: PASS")
 
     # sendpqcreveal
 
     def _test_send_reveal(self, txc_txid: str):
         node = self.nodes[0]
-
-        # valid reveal
-        txr_txid = node.sendpqcreveal(txc_txid, "falcon512", "aa55", "bb66")
-        assert isinstance(txr_txid, str), "txid must be a string"
-        assert_equal(len(txr_txid), 64)
-        assert all(c in "0123456789abcdef" for c in txr_txid), \
-            "txid must be lowercase hex"
-
-        # TX_R is different from TX_C
-        assert txr_txid != txc_txid, "TX_R txid must differ from TX_C txid"
-
-        # TX_R is in the mempool
-        mempool = node.getrawmempool()
-        assert txr_txid in mempool, "TX_R must be in the mempool after broadcast"
-
-        # TX_R must spend the carrier output(s) from TX_C
-        raw_r = node.getrawtransaction(txr_txid, 1)
-        spent_txids = [vin["txid"] for vin in raw_r["vin"]]
-        assert txc_txid in spent_txids, \
-            "TX_R must spend outputs from TX_C"
-
-        # Mine TX_R and verify confirmation
-        node.generate(1)
-        txr_info = node.getrawtransaction(txr_txid, 1)
-        assert txr_info.get("confirmations", 0) >= 1, \
-            "TX_R should be confirmed after mining"
-
-        # error: TX_C txid not in wallet
-        fake_txid = "00" * 32
+        mempool_before = set(node.getrawmempool())
         try:
-            node.sendpqcreveal(fake_txid, "falcon512", "aa55", "bb66")
-            raise AssertionError("expected RPC error for unknown TX_C txid")
+            node.sendpqcreveal(txc_txid, "falcon512", "aa55", "bb66")
+            raise AssertionError("legacy sendpqcreveal must fail closed")
         except JSONRPCException as exc:
-            assert "not found" in str(exc).lower() or "wallet" in str(exc).lower(), \
-                f"unexpected error: {exc}"
-
-        # error: wrong algorithm for existing TX_C
-        try:
-            node.sendpqcreveal(txc_txid, "badalgox", "aa55", "bb66")
-            raise AssertionError("expected RPC error for bad algorithm")
-        except JSONRPCException as exc:
-            assert "algorithm" in str(exc).lower() or "unknown" in str(exc).lower(), \
-                f"unexpected error: {exc}"
-
-        # error: non-hex pubkey
-        try:
-            node.sendpqcreveal(txc_txid, "falcon512", "zzzz", "bb66")
-            raise AssertionError("expected RPC error for non-hex pubkey")
-        except JSONRPCException as exc:
-            assert "hex" in str(exc).lower(), f"unexpected error: {exc}"
-
-        print("  sendpqcreveal: PASS")
-
-    # Full flow: dilithium2 alias
-
-    def _test_dilithium2_alias_flow(self):
-        """Quick smoke-test using dil2 alias."""
-        node = self.nodes[0]
-        addr = node.getnewaddress()
-
-        txc_txid = node.sendpqccommitment(addr, 2.0, "dil2", "aabb", "ccdd")
-        assert_equal(len(txc_txid), 64)
-
-        # Verify OP_RETURN script uses DIL2 tag
-        raw = node.getrawtransaction(txc_txid, 1)
-        spk_values = [vout["scriptPubKey"]["hex"] for vout in raw["vout"]]
-        expected_spk = _expected_script("dilithium2", "aabb", "ccdd")
-        assert expected_spk in spk_values, \
-            f"TX_C must contain DIL2 commitment; got {spk_values}"
-
-        node.generate(1)
-
-        txr_txid = node.sendpqcreveal(txc_txid, "dil2", "aabb", "ccdd")
-        assert_equal(len(txr_txid), 64)
-        node.generate(1)
-
-        txr_info = node.getrawtransaction(txr_txid, 1)
-        assert txr_info.get("confirmations", 0) >= 1
-
-        print("  dilithium2 (dil2) alias flow: PASS")
+            assert "disabled" in str(exc).lower(), f"unexpected error: {exc}"
+        assert_equal(set(node.getrawmempool()), mempool_before)
+        print("  sendpqcreveal fail-closed: PASS")
 
     # Main entry point
 
@@ -306,20 +179,14 @@ class PQCSendRPCTest(BitcoinTestFramework):
         if not self._check_pqc_available():
             return
 
-        print("Funding node (mining 101 blocks)...")
-        self._fund_node()
-
         print("Testing generatepqccommitment...")
         self._test_generate_commitment()
 
-        print("Testing sendpqccommitment...")
-        txc_txid = self._test_send_commitment()
+        print("Testing sendpqccommitment fail-closed...")
+        self._test_send_commitment()
 
-        print("Testing sendpqcreveal...")
-        self._test_send_reveal(txc_txid)
-
-        print("Testing dilithium2 alias flow...")
-        self._test_dilithium2_alias_flow()
+        print("Testing sendpqcreveal fail-closed...")
+        self._test_send_reveal("00" * 32)
 
         print("All PQC send RPC tests PASSED")
 

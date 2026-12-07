@@ -123,7 +123,7 @@ void TxToJSON(const CTransaction& tx, const uint256 hashBlock, UniValue& entry)
         UniValue pqc(UniValue::VOBJ);
         pqc.pushKV("detected", true);
         pqc.pushKV("type", PQCCommitmentTypeToString(pqcType));
-        pqc.pushKV("commitment", pqcCommitment.GetHex());
+        pqc.pushKV("commitment", HexStr(pqcCommitment.begin(), pqcCommitment.end()));
         pqc.pushKV("output_index", (int64_t)pqcOutputIndex);
 
         // Carrier mode validation: extract PQC pubkey+sig from P2SH carrier scriptSig

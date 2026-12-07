@@ -544,6 +544,22 @@ CLEANFILES += zmq/*.gcda zmq/*.gcno
 DISTCLEANFILES = obj/build.h
 
 EXTRA_DIST = $(CTAES_DIST)
+EXTRA_DIST += \
+  test/pqc_raccoong44_mainnet_data.h \
+  test/data/pqc_interop_vectors.h \
+  test/data/raccoong_buff_mu_vectors.h \
+  test/data/raccoong_chal_poly_vectors.h \
+  test/data/raccoong_gaussian_vectors.h \
+  test/data/raccoong_hash_vec_vectors.h \
+  test/data/raccoong_hd_derive_vectors.h \
+  test/data/raccoong_keygen_t_vectors.h \
+  test/data/raccoong_keypair_vectors.h \
+  test/data/raccoong_matvec_vectors.h \
+  test/data/raccoong_ntt_vectors.h \
+  test/data/raccoong_polyr_vectors.h \
+  test/data/raccoong_sign_vectors.h \
+  test/data/raccoong_signature_serialize_vectors.h \
+  test/data/raccoong_xof_sample_q_vectors.h
 
 
 config/bitcoin-config.h: config/stamp-h1

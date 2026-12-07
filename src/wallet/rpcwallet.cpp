@@ -559,7 +559,7 @@ UniValue generatepqccommitment(const JSONRPCRequest& request)
             "generatepqccommitment \"algorithm\" \"public_key_hex\" \"signature_hex\"\n"
             "\nGenerate a PQC OP_RETURN commitment artifact from a PQC public key and signature.\n"
             "\nArguments:\n"
-            "1. \"algorithm\"         (string, required) PQC algorithm: falcon512|flc1, dilithium2|dil2"
+            "1. \"algorithm\"         (string, required) PQC algorithm: falcon512|flc1, mldsa44|dilithium2|dil2"
 #ifdef ENABLE_LIBOQS_RACCOON
             ", or raccoong44|rcg4"
 #endif
@@ -569,7 +569,7 @@ UniValue generatepqccommitment(const JSONRPCRequest& request)
             "\nResult:\n"
             "{\n"
             "  \"algorithm\": \"str\",       (string) Canonical algorithm label with tag\n"
-            "  \"commitment\": \"hex\",      (string) SHA256(public_key || signature), little-endian uint256 hex\n"
+            "  \"commitment\": \"hex\",      (string) SHA256(public_key || signature), natural digest order\n"
             "  \"scriptPubKey\": \"hex\"     (string) Canonical OP_RETURN PQC commitment script\n"
             "}\n"
             "\nExamples:\n"
@@ -583,7 +583,7 @@ UniValue generatepqccommitment(const JSONRPCRequest& request)
 
     PQCCommitmentType type;
     if (!ParsePQCCommitmentType(algo, type)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQC algorithm. Use falcon512|flc1, dilithium2|dil2"
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQC algorithm. Use falcon512|flc1, mldsa44|dilithium2|dil2"
 #ifdef ENABLE_LIBOQS_RACCOON
             ", or raccoong44|rcg4"
 #endif
@@ -608,7 +608,7 @@ UniValue generatepqccommitment(const JSONRPCRequest& request)
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("algorithm", PQCCommitmentTypeToString(type));
-    result.pushKV("commitment", commitment.GetHex());
+    result.pushKV("commitment", HexStr(commitment.begin(), commitment.end()));
     result.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
     return result;
 }
@@ -625,7 +625,7 @@ UniValue sendpqcreveal(const JSONRPCRequest& request)
             "output(s) from a previously broadcast TX_C commitment transaction.\n"
             "\nArguments:\n"
             "1. \"txc_txid\"          (string, required) The txid of the TX_C commitment transaction.\n"
-            "2. \"algorithm\"         (string, required) PQC algorithm: falcon512|flc1, dilithium2|dil2"
+            "2. \"algorithm\"         (string, required) PQC algorithm: falcon512|flc1, mldsa44|dilithium2|dil2"
 #ifdef ENABLE_LIBOQS_RACCOON
             ", or raccoong44|rcg4"
 #endif
@@ -639,6 +639,9 @@ UniValue sendpqcreveal(const JSONRPCRequest& request)
             + HelpExampleRpc("sendpqcreveal", "\"<txc_txid>\", \"falcon512\", \"<pubkey_hex>\", \"<sig_hex>\"")
         );
 
+    throw JSONRPCError(RPC_INVALID_PARAMETER,
+        "Legacy sendpqcreveal is disabled. Use the wallet PQC reveal workflow, which binds the reveal to TX_BASE.");
+
     const std::string txc_txid_str = request.params[0].get_str();
     const std::string algo = request.params[1].get_str();
     const std::string pubkey_hex = request.params[2].get_str();
@@ -649,7 +652,7 @@ UniValue sendpqcreveal(const JSONRPCRequest& request)
 
     PQCCommitmentType type;
     if (!ParsePQCCommitmentType(algo, type)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQC algorithm. Use falcon512|flc1, dilithium2|dil2"
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQC algorithm. Use falcon512|flc1, mldsa44|dilithium2|dil2"
 #ifdef ENABLE_LIBOQS_RACCOON
             ", or raccoong44|rcg4"
 #endif
@@ -786,7 +789,7 @@ UniValue sendpqccommitment(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"address\"           (string, required) The recipient Dogecoin address.\n"
             "2. amount               (numeric, required) The amount to send in DOGE.\n"
-            "3. \"algorithm\"         (string, required) PQC algorithm: falcon512|flc1, dilithium2|dil2"
+            "3. \"algorithm\"         (string, required) PQC algorithm: falcon512|flc1, mldsa44|dilithium2|dil2"
 #ifdef ENABLE_LIBOQS_RACCOON
             ", or raccoong44|rcg4"
 #endif
@@ -799,6 +802,9 @@ UniValue sendpqccommitment(const JSONRPCRequest& request)
             + HelpExampleCli("sendpqccommitment", "\"DRF7yvmFHR5gMXRtijkbkPzmLYnMfTYMGZ\" 4.0 \"falcon512\" \"<pubkey_hex>\" \"<sig_hex>\"")
             + HelpExampleRpc("sendpqccommitment", "\"DRF7yvmFHR5gMXRtijkbkPzmLYnMfTYMGZ\", 4.0, \"falcon512\", \"<pubkey_hex>\", \"<sig_hex>\"")
         );
+
+    throw JSONRPCError(RPC_INVALID_PARAMETER,
+        "Legacy sendpqccommitment is disabled. Use the wallet PQC commitment workflow, which constructs and signs TX_BASE before broadcasting.");
 
     const std::string strAddress = request.params[0].get_str();
     CAmount nAmount = AmountFromValue(request.params[1]);
@@ -815,7 +821,7 @@ UniValue sendpqccommitment(const JSONRPCRequest& request)
 
     PQCCommitmentType type;
     if (!ParsePQCCommitmentType(algo, type)) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQC algorithm. Use falcon512|flc1, dilithium2|dil2"
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Unknown PQC algorithm. Use falcon512|flc1, mldsa44|dilithium2|dil2"
 #ifdef ENABLE_LIBOQS_RACCOON
             ", or raccoong44|rcg4"
 #endif
@@ -877,7 +883,7 @@ UniValue sendpqccommitment(const JSONRPCRequest& request)
     }
 
     uint256 txcHash = wtxNew.GetHash();
-    LogPrintf("PQC RPC: TX_C broadcast: %s (commitment %s)\n", txcHash.GetHex(), commitment.GetHex());
+    LogPrintf("PQC RPC: TX_C broadcast: %s (commitment %s)\n", txcHash.GetHex(), HexStr(commitment.begin(), commitment.end()));
     return txcHash.GetHex();
 }
 #endif // ENABLE_LIBOQS

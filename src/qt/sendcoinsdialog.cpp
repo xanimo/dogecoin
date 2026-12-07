@@ -22,6 +22,7 @@
 #include "dogecoin-fees.h"
 #if ENABLE_LIBOQS
 #include "pqc/pqc_commitment.h"
+#include "pqc_key_validation.h"
 #include "support/experimental.h"
 EXPERIMENTAL_FEATURE
 #endif
@@ -284,6 +285,7 @@ void SendCoinsDialog::setModel(WalletModel *_model)
 
 SendCoinsDialog::~SendCoinsDialog()
 {
+    memory_cleanse(pqcDecryptedSecretKey.data(), pqcDecryptedSecretKey.size());
     QSettings settings;
     settings.setValue("fFeeSectionMinimized", fFeeMinimized);
     settings.setValue("nFeeRadio", ui->groupFee->checkedId());
@@ -327,6 +329,9 @@ void SendCoinsDialog::on_sendButton_clicked()
     bool pqcEnabled = pqcIncludeCommitmentCheckBox && pqcIncludeCommitmentCheckBox->isChecked();
 
 #if ENABLE_LIBOQS
+    CCoinControl pqcCtrl;
+    CMutableTransaction pqcExpectedBase;
+    CScript pqcInputScript;
     // ── PQC sighash32(TX_BASE) signing flow per the BIP spec ──
     // TX_BASE is reconstructed from the full TX_C structure (strip OP_RETURN
     // + carriers, restore carrier cost to vout[0]) so that signer and
@@ -359,6 +364,8 @@ void SendCoinsDialog::on_sendButton_clicked()
         CTxDestination changeAddr;
         int pqcChangePos = -1;
         uint32_t pqcLockTime = 0;
+        uint8_t pqcRestoreIndex = 0;
+        std::vector<unsigned char> pqcSenderPubkey;
         bool pqcLockTimeResolved = false;
 
         uint8_t resolvedCarrierParts = 0;
@@ -385,10 +392,20 @@ void SendCoinsDialog::on_sendButton_clicked()
             // on the same locktime and converge on a byte-identical
             // TX_BASE for signing.
             baseCtrl.nLockTime = pqcLockTimeResolved ? static_cast<int64_t>(pqcLockTime) : -1;
+            if (!selectedCoins.empty()) {
+                for (const COutPoint& outpoint : selectedCoins) {
+                    baseCtrl.Select(outpoint);
+                }
+            }
+            if (!(boost::get<CNoDestination>(&changeAddr))) {
+                baseCtrl.destChange = changeAddr;
+            }
             uint32_t iterLockTime = 0;
             if (!model->prepareBaseTransaction(recipients, &baseCtrl, txBase, scriptPubKeyInput0,
                                                input0Amount, selectedCoins, baseFee, baseError,
-                                               changeAddr, pqcChangePos, iterLockTime, pqcType, partsForThisIteration, carrierMode)) {
+                                               changeAddr, pqcChangePos, iterLockTime,
+                                               pqcRestoreIndex, pqcSenderPubkey,
+                                               pqcType, partsForThisIteration, carrierMode)) {
                 Q_EMIT message(tr("PQC Commitment"), tr("Failed to build base transaction for PQC signing: %1").arg(baseError), CClientUIInterface::MSG_ERROR);
                 memory_cleanse(pqcDecryptedSecretKey.data(), pqcDecryptedSecretKey.size());
                 pqcDecryptedSecretKey.clear();
@@ -401,7 +418,9 @@ void SendCoinsDialog::on_sendButton_clicked()
             sighash32 = SignatureHash(scriptPubKeyInput0, txBaseConst, 0, SIGHASH_ALL, input0Amount, SIGVERSION_BASE);
 
             signatureBytes.clear();
-            bool signOk = PQCSign(pqcType, pqcDecryptedSecretKey, sighash32.begin(), 32, signatureBytes);
+            const bool signOk = pqcType == PQCCommitmentType::DILITHIUM2
+                ? PQCSignCommitmentV1(pqcDecryptedSecretKey, sighash32.begin(), 32, signatureBytes)
+                : PQCSign(pqcType, pqcDecryptedSecretKey, sighash32.begin(), 32, signatureBytes);
             if (!signOk || signatureBytes.empty()) {
                 memory_cleanse(pqcDecryptedSecretKey.data(), pqcDecryptedSecretKey.size());
                 pqcDecryptedSecretKey.clear();
@@ -436,6 +455,8 @@ void SendCoinsDialog::on_sendButton_clicked()
             Q_EMIT message(tr("PQC Commitment"), tr("Failed to resolve stable carrier part count for TX_BASE signing."), CClientUIInterface::MSG_ERROR);
             return;
         }
+        pqcExpectedBase = txBase;
+        pqcInputScript = scriptPubKeyInput0;
 
         pqcSelectedSignatureHex = QString::fromStdString(HexStr(signatureBytes.begin(), signatureBytes.end()));
         pqcSigningMessageHex = QString::fromStdString(HexStr(sighash32.begin(), sighash32.end()));
@@ -452,7 +473,7 @@ void SendCoinsDialog::on_sendButton_clicked()
             return;
         }
         pqcCommitmentScriptPubKeyHex = QString::fromStdString(HexStr(commitScript.begin(), commitScript.end()));
-        pqcCommitmentLineEdit->setText(QString::fromStdString(commitment.GetHex()));
+        pqcCommitmentLineEdit->setText(QString::fromStdString(HexStr(commitment.begin(), commitment.end())));
 
         // Step 6: Set PQC commitment info on recipients for prepareTransaction
         recipients[0].includePqcCommitment = true;
@@ -460,11 +481,16 @@ void SendCoinsDialog::on_sendButton_clicked()
         recipients[0].pqcCarrierMode = carrierMode;
         if (carrierMode) {
             recipients[0].pqcCarrierParts = resolvedCarrierParts > 0 ? resolvedCarrierParts : 1;
+            recipients[0].pqcRestoreIndex = pqcRestoreIndex;
+            recipients[0].pqcAlgorithm = pqcSelectedAlgorithm;
+            recipients[0].pqcPublicKeyHex = pqcSelectedPublicKeyHex;
+            recipients[0].pqcSignatureHex = pqcSelectedSignatureHex;
+            recipients[0].pqcSenderPubKeyHex =
+                QString::fromStdString(HexStr(pqcSenderPubkey.begin(), pqcSenderPubkey.end()));
         }
 
         // Step 7: Lock the same coins and force the same change address
         //         so TX_C has identical structure to the final signed TX_BASE template
-        CCoinControl pqcCtrl;
         if (model->getOptionsModel()->getCoinControlFeatures())
             pqcCtrl = *CoinControlDialog::coinControl;
         if (ui->radioSmartFee->isChecked())
@@ -494,9 +520,6 @@ void SendCoinsDialog::on_sendButton_clicked()
         if (pqcLockTimeResolved) {
             pqcCtrl.nLockTime = static_cast<int64_t>(pqcLockTime);
         }
-        // Replace ctrl for the main prepareTransaction call below
-        CoinControlDialog::coinControl->UnSelectAll();
-        *CoinControlDialog::coinControl = pqcCtrl;
     }
 #endif
 
@@ -518,19 +541,8 @@ void SendCoinsDialog::on_sendButton_clicked()
     if (model->getOptionsModel()->getCoinControlFeatures())
         ctrl = *CoinControlDialog::coinControl;
 #if ENABLE_LIBOQS
-    // When PQC commitment is enabled, the signer has pinned the coin
-    // selection, change destination, and change-output position on
-    // CoinControlDialog::coinControl so that the final signed TX_C
-    // matches the TX_BASE template byte-for-byte. That pinning must be
-    // honored regardless of whether the coin-control UI panel is
-    // visible — otherwise prepareTransaction gets a default CCoinControl
-    // (nChangePosition=-1, no selected coins, no forced change), the
-    // wallet picks a fresh layout for TX_C, and the reconstructed
-    // sighash32(TX_BASE) no longer matches the one that was actually
-    // signed (breaking libdogecoin/SPV cross-validation even though
-    // the commitment and stored-sighash fallback still verify).
-    else if (pqcEnabled)
-        ctrl = *CoinControlDialog::coinControl;
+    if (pqcEnabled)
+        ctrl = pqcCtrl;
 #endif
     if (ui->radioSmartFee->isChecked())
         ctrl.nPriority = static_cast<FeeRatePreset>(ui->sliderSmartFee->value());
@@ -547,6 +559,57 @@ void SendCoinsDialog::on_sendButton_clicked()
         fNewRecipientAllowed = true;
         return;
     }
+
+#if ENABLE_LIBOQS
+    if (pqcEnabled) {
+        const CTransaction& txc = *currentTransaction.getTransaction()->tx;
+        const SendCoinsRecipient& pqcRecipient = recipients[0];
+        PQCCommitmentType type;
+        uint256 commitment;
+        uint32_t commitmentIndex = 0;
+        bool matches = PQCExtractCommitmentFromTx(txc, type, commitment, commitmentIndex) &&
+            txc.vout[commitmentIndex].nValue == 0 &&
+            HexStr(txc.vout[commitmentIndex].scriptPubKey.begin(),
+                   txc.vout[commitmentIndex].scriptPubKey.end()) ==
+                pqcCommitmentScriptPubKeyHex.toStdString();
+        CMutableTransaction base(txc);
+        for (CTxIn& input : base.vin) input.scriptSig.clear();
+        if (matches && pqcRecipient.pqcCarrierMode) {
+            const uint8_t parts = pqcRecipient.pqcCarrierParts;
+            const std::vector<unsigned char> pk = ParseHex(pqcRecipient.pqcPublicKeyHex.toStdString());
+            const std::vector<unsigned char> sig = ParseHex(pqcRecipient.pqcSignatureHex.toStdString());
+            const std::vector<unsigned char> sender = ParseHex(pqcRecipient.pqcSenderPubKeyHex.toStdString());
+            matches = PQCCheckInput0(txc, pqcInputScript) &&
+                txc.vout.size() == static_cast<size_t>(commitmentIndex) + 1 + parts;
+            CAmount carrierValue = 0;
+            for (uint8_t part = 0; matches && part < parts; ++part) {
+                CScript redeem;
+                const CTxOut& output = txc.vout[commitmentIndex + 1 + part];
+                matches = PQCBuildCarrierPartRedeemScriptV2(type, pk, sig, part,
+                    pqcRecipient.pqcRestoreIndex, sender, redeem) &&
+                    output.scriptPubKey == GetScriptForDestination(CScriptID(redeem)) &&
+                    output.nValue == PQC_CARRIER_OUTPUT_VALUE;
+                if (matches) carrierValue += output.nValue;
+            }
+            if (matches) {
+                base.vout.erase(base.vout.begin() + commitmentIndex, base.vout.end());
+                matches = pqcRecipient.pqcRestoreIndex < base.vout.size() &&
+                    MoneyRange(base.vout[pqcRecipient.pqcRestoreIndex].nValue) &&
+                    base.vout[pqcRecipient.pqcRestoreIndex].nValue <= MAX_MONEY - carrierValue;
+                if (matches) base.vout[pqcRecipient.pqcRestoreIndex].nValue += carrierValue;
+            }
+        } else if (matches) {
+            base.vout.erase(base.vout.begin() + commitmentIndex);
+        }
+        if (!matches || CTransaction(base).GetHash() != CTransaction(pqcExpectedBase).GetHash()) {
+            Q_EMIT message(tr("PQC Commitment"),
+                tr("The final transaction does not match the signed PQC transaction template."),
+                CClientUIInterface::MSG_ERROR);
+            fNewRecipientAllowed = true;
+            return;
+        }
+    }
+#endif
 
     CAmount txFee = currentTransaction.getTransactionFee();
 
@@ -600,6 +663,20 @@ void SendCoinsDialog::on_sendButton_clicked()
     // add total amount in all subdivision units
     questionString.append("<hr />");
     CAmount totalAmount = currentTransaction.getTotalTransactionAmount() + txFee;
+#if ENABLE_LIBOQS
+    CAmount carrierValue = 0;
+    Q_FOREACH(const SendCoinsRecipient &rcp, currentTransaction.getRecipients())
+    {
+        if (rcp.includePqcCommitment) {
+            if (rcp.pqcCarrierMode) {
+                const uint8_t parts = rcp.pqcCarrierParts > 0 ? rcp.pqcCarrierParts : 1;
+                carrierValue = static_cast<CAmount>(parts) * PQC_CARRIER_OUTPUT_VALUE;
+                totalAmount += carrierValue;
+            }
+            break;
+        }
+    }
+#endif
     QStringList alternativeUnits;
     Q_FOREACH(BitcoinUnits::Unit u, BitcoinUnits::availableUnits())
     {
@@ -615,9 +692,9 @@ void SendCoinsDialog::on_sendButton_clicked()
 #if ENABLE_LIBOQS
     Q_FOREACH(const SendCoinsRecipient &rcp, currentTransaction.getRecipients())
     {
-        if (rcp.includePqcCommitment && rcp.pqcCarrierMode)
+        if (rcp.includePqcCommitment)
         {
-            hasPqcCarrierSend = true;
+            hasPqcCarrierSend = rcp.pqcCarrierMode;
             break;
         }
     }
@@ -629,20 +706,10 @@ void SendCoinsDialog::on_sendButton_clicked()
                 continue;
 
             uint8_t parts = rcp.pqcCarrierParts > 0 ? rcp.pqcCarrierParts : 1;
-            CAmount carrierValue = static_cast<CAmount>(parts) * PQC_CARRIER_OUTPUT_VALUE;
-
-            // Estimate TX_R fee: use payload size (from stored hex) with standard fee rate
-            CAmount txrFeeEst = PQC_CARRIER_MIN_FEE;
-            if (!pqcSelectedPublicKeyHex.isEmpty() && !pqcSelectedSignatureHex.isEmpty()) {
-                size_t pubSize = static_cast<size_t>(pqcSelectedPublicKeyHex.length()) / 2;
-                size_t sigSize = static_cast<size_t>(pqcSelectedSignatureHex.length()) / 2;
-                size_t payloadSize = pubSize + sigSize;
-                // TX_R size: 10 bytes overhead + parts*(40 bytes prevout/seq + scriptSig) + 34 bytes output
-                // scriptSig per part ≈ payload bytes + ~60 bytes tag/hdr/redeemscript/pushdata overhead
-                size_t txrSizeEst = 44 + static_cast<size_t>(parts) * 100 + payloadSize;
-                txrFeeEst = static_cast<CAmount>(txrSizeEst) * PQC_CARRIER_FEE_RATE;
-                if (txrFeeEst < PQC_CARRIER_MIN_FEE) txrFeeEst = PQC_CARRIER_MIN_FEE;
-            }
+            const size_t txrSizeEst = 43 + (parts < 253 ? 1 : 3) +
+                static_cast<size_t>(parts) * (43 + PQC_CARRIER_MAX_SCRIPTSIG_BYTES);
+            CAmount txrFeeEst = static_cast<CAmount>(txrSizeEst) * PQC_CARRIER_FEE_RATE;
+            if (txrFeeEst < PQC_CARRIER_MIN_FEE) txrFeeEst = PQC_CARRIER_MIN_FEE;
             CAmount txrReturn = carrierValue - txrFeeEst;
 
             questionString.append("<hr /><b>");
@@ -656,7 +723,7 @@ void SendCoinsDialog::on_sendButton_clicked()
             questionString.append(":</b> ");
             //: %1 = total amount including fees, %2 = TX_C fee
             questionString.append(tr("%1 total (%2 to recipient + fees + %3 carrier)")
-                .arg(BitcoinUnits::formatHtmlWithUnit(model->getOptionsModel()->getDisplayUnit(), currentTransaction.getTotalTransactionAmount() + txFee))
+                .arg(BitcoinUnits::formatHtmlWithUnit(model->getOptionsModel()->getDisplayUnit(), totalAmount))
                 .arg(BitcoinUnits::formatHtmlWithUnit(model->getOptionsModel()->getDisplayUnit(), currentTransaction.getTotalTransactionAmount()))
                 .arg(BitcoinUnits::formatHtmlWithUnit(model->getOptionsModel()->getDisplayUnit(), carrierValue)));
 
@@ -721,11 +788,15 @@ void SendCoinsDialog::on_sendButton_clicked()
                 if (ParsePQCCommitmentType(pqcSelectedAlgorithm.toStdString(), pqcType)) {
                     const std::vector<unsigned char> pubkeyBytes = ParseHex(pqcSelectedPublicKeyHex.toStdString());
                     const std::vector<unsigned char> sigBytes = ParseHex(pqcSelectedSignatureHex.toStdString());
+                    const std::vector<unsigned char> senderPubkeyBytes =
+                        ParseHex(rcp.pqcSenderPubKeyHex.toStdString());
 
                     uint256 txrTxid;
                     QString txrError;
                     const CTransaction& txc = *currentTransaction.getTransaction()->tx;
-                    if (model->sendCarrierTx(txc, pqcType, pubkeyBytes, sigBytes, txrTxid, txrError)) {
+                    if (model->sendCarrierTx(txc, pqcType, pubkeyBytes, sigBytes,
+                                             rcp.pqcRestoreIndex, senderPubkeyBytes,
+                                             txrTxid, txrError)) {
                         carrierSent = true;
                         Q_EMIT message(tr("PQC Carrier"),
                             tr("TX_R (carrier reveal) broadcast successfully.\nTX_R txid: %1").arg(QString::fromStdString(txrTxid.GetHex())),
@@ -749,6 +820,8 @@ void SendCoinsDialog::on_sendButton_clicked()
 
 void SendCoinsDialog::clear()
 {
+    memory_cleanse(pqcDecryptedSecretKey.data(), pqcDecryptedSecretKey.size());
+    pqcDecryptedSecretKey.clear();
     pqcSelectedAlgorithm.clear();
     pqcSelectedPublicKeyHex.clear();
     pqcSelectedSignatureHex.clear();
@@ -883,6 +956,7 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
     // hex matches the user's selection.
     const std::string storagePrefix = std::string("pqc_sigkey_") + algorithm.toStdString();
     std::string metaJson;
+    std::string storageKey;
     bool foundKey = false;
     const auto entries = model->listWalletMetaWithPrefix(storagePrefix);
     for (const auto& kv : entries) {
@@ -891,6 +965,7 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
         const QString storedPubHex = doc.object().value("public_key_hex").toString().trimmed();
         if (storedPubHex == publicKeyHex) {
             metaJson = kv.second;
+            storageKey = kv.first;
             foundKey = true;
             break;
         }
@@ -905,6 +980,13 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
     const QString encryptedHex = metaObj.value("encrypted_private_key_hex").toString().trimmed();
     const QString saltHex = metaObj.value("salt_hex").toString().trimmed();
     const int kdfRounds = metaObj.value("kdf_rounds").toInt(25000);
+    const int metadataVersion = metaObj.value("version").toInt(1);
+    if (metadataVersion < 1 || metadataVersion > 2 ||
+        (metadataVersion == 2 &&
+         metaObj.value("encryption").toString() != "aes256cbc-hmacsha256-v1")) {
+        Q_EMIT message(tr("PQC Commitment"), tr("Stored PQC key uses an unsupported encryption format."), CClientUIInterface::MSG_ERROR);
+        return;
+    }
 
     if (encryptedHex.isEmpty() || saltHex.isEmpty()) {
         Q_EMIT message(tr("PQC Commitment"), tr("Stored PQC key is missing encrypted private key or salt."), CClientUIInterface::MSG_ERROR);
@@ -921,6 +1003,7 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
         QString(),
         &ok);
     if (!ok || passphrase.isEmpty()) {
+        passphrase.fill(QChar(0));
         Q_EMIT message(tr("PQC Commitment"), tr("PQC signing cancelled."), CClientUIInterface::MSG_WARNING);
         return;
     }
@@ -929,6 +1012,7 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
     std::vector<unsigned char> encryptedPrivate = ParseHex(encryptedHex.toStdString());
     std::vector<unsigned char> salt = ParseHex(saltHex.toStdString());
     QByteArray passphraseBytes = passphrase.toUtf8();
+    passphrase.fill(QChar(0));
     SecureString pass(passphraseBytes.constData(), passphraseBytes.constData() + passphraseBytes.size());
     memory_cleanse(passphraseBytes.data(), passphraseBytes.size());
 
@@ -939,16 +1023,42 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
     }
 
     CKeyingMaterial decryptedMaterial;
-    if (!keyCrypter.Decrypt(encryptedPrivate, decryptedMaterial)) {
+    const std::string encryptionContext = PQCKeyEncryptionContext(
+        algorithm.toStdString(), publicKeyHex.toStdString());
+    const bool decrypted = metadataVersion == 2
+        ? keyCrypter.DecryptAuthenticated(encryptedPrivate, encryptionContext, decryptedMaterial)
+        : keyCrypter.Decrypt(encryptedPrivate, decryptedMaterial);
+    if (!decrypted) {
         Q_EMIT message(tr("PQC Commitment"), tr("Failed to decrypt PQC private key. Wrong passphrase?"), CClientUIInterface::MSG_ERROR);
         return;
+    }
+
+    const std::vector<unsigned char> publicKey = ParseHex(publicKeyHex.toStdString());
+    std::vector<unsigned char> keyForValidation(decryptedMaterial.begin(), decryptedMaterial.end());
+    const bool keyPairValid = PQCValidateKeyPair(pqcType, publicKey, keyForValidation);
+    memory_cleanse(keyForValidation.data(), keyForValidation.size());
+    if (!keyPairValid) {
+        memory_cleanse(decryptedMaterial.data(), decryptedMaterial.size());
+        Q_EMIT message(tr("PQC Commitment"), tr("The decrypted private key does not match the selected public key."), CClientUIInterface::MSG_ERROR);
+        return;
+    }
+    if (metadataVersion == 1) {
+        if (!PQCUpgradeLegacyKeyMetadata(metaObj, keyCrypter, encryptionContext, decryptedMaterial) ||
+            !model->replaceWalletMeta(storageKey, metaJson,
+                QJsonDocument(metaObj).toJson(QJsonDocument::Compact).toStdString())) {
+            memory_cleanse(decryptedMaterial.data(), decryptedMaterial.size());
+            Q_EMIT message(tr("PQC Commitment"), tr("Failed to upgrade the legacy encrypted key."),
+                           CClientUIInterface::MSG_ERROR);
+            return;
+        }
     }
 
     // Store the decrypted secret key for later signing during on_sendButton_clicked().
     // PQC signing is deferred until after the base transaction (TX_BASE) is built,
     // because per the BIP spec the PQC signature covers sighash32(TX_BASE).
+    memory_cleanse(pqcDecryptedSecretKey.data(), pqcDecryptedSecretKey.size());
     pqcDecryptedSecretKey.assign(decryptedMaterial.begin(), decryptedMaterial.end());
-    memory_cleanse(&decryptedMaterial[0], decryptedMaterial.size());
+    memory_cleanse(decryptedMaterial.data(), decryptedMaterial.size());
 
     pqcSelectedAlgorithm = algorithm;
     pqcSelectedPublicKeyHex = publicKeyHex;
@@ -992,9 +1102,13 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
         CTxDestination changeAddr;
         int previewChangePos = -1;
         uint32_t previewLockTime = 0;
+        uint8_t previewRestoreIndex = 0;
+        std::vector<unsigned char> previewSenderPubkey;
         if (!model->prepareBaseTransaction(recipients, &baseCtrl, txBase, scriptPubKeyInput0,
                                            input0Amount, selectedCoins, baseFee, previewError,
-                                           changeAddr, previewChangePos, previewLockTime, pqcType, estimatedParts, carrierMode)) {
+                                           changeAddr, previewChangePos, previewLockTime,
+                                           previewRestoreIndex, previewSenderPubkey,
+                                           pqcType, estimatedParts, carrierMode)) {
             if (previewError.isEmpty()) {
                 previewError = tr("Failed to prepare base transaction for PQC preview.");
             }
@@ -1005,7 +1119,9 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
         uint256 sighash32 = SignatureHash(scriptPubKeyInput0, txBaseConst, 0, SIGHASH_ALL, input0Amount, SIGVERSION_BASE);
 
         std::vector<unsigned char> signatureBytes;
-        bool signOk = PQCSign(pqcType, pqcDecryptedSecretKey, sighash32.begin(), 32, signatureBytes);
+        const bool signOk = pqcType == PQCCommitmentType::DILITHIUM2
+            ? PQCSignCommitmentV1(pqcDecryptedSecretKey, sighash32.begin(), 32, signatureBytes)
+            : PQCSign(pqcType, pqcDecryptedSecretKey, sighash32.begin(), 32, signatureBytes);
         if (!signOk || signatureBytes.empty()) {
             previewError = tr("PQC preview signing over sighash32(TX_BASE) failed.");
             break;
@@ -1026,7 +1142,7 @@ void SendCoinsDialog::onGeneratePqcCommitmentClicked()
         pqcSelectedSignatureHex = QString::fromStdString(HexStr(signatureBytes.begin(), signatureBytes.end()));
         pqcSigningMessageHex = QString::fromStdString(HexStr(sighash32.begin(), sighash32.end()));
         pqcCommitmentScriptPubKeyHex = QString::fromStdString(HexStr(commitScript.begin(), commitScript.end()));
-        pqcCommitmentLineEdit->setText(QString::fromStdString(commitment.GetHex()));
+        pqcCommitmentLineEdit->setText(QString::fromStdString(HexStr(commitment.begin(), commitment.end())));
         pqcDecodeButton->setEnabled(true);
         previewReady = true;
     } while (false);
@@ -1232,9 +1348,9 @@ void SendCoinsDialog::onDecodePqcCommitmentClicked()
             if (pkMatch && commitmentMatch && !pqcSigningMessageHex.isEmpty()
                 && IsHex(pqcSigningMessageHex.toStdString())) {
                 const std::vector<unsigned char> messageBytes = ParseHex(pqcSigningMessageHex.toStdString());
-                cryptoVerified = PQCVerify(detectedType, pubkeyBytes,
-                                           messageBytes.data(), messageBytes.size(),
-                                           sigBytes);
+                cryptoVerified = detectedType == PQCCommitmentType::DILITHIUM2
+                    ? PQCVerifyCommitmentV1(pubkeyBytes, messageBytes.data(), messageBytes.size(), sigBytes)
+                    : PQCVerify(detectedType, pubkeyBytes, messageBytes.data(), messageBytes.size(), sigBytes);
             }
 
             html += "<b>" + tr("TX_C sighash (hex)") + ":</b> "

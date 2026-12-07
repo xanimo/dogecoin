@@ -239,7 +239,7 @@ AC_ARG_WITH([armv82-crypto],
 
 AC_ARG_WITH([liboqs],
   [AS_HELP_STRING([--with-liboqs],
-  [enable liboqs support with upstream liboqs (Falcon-512 and Dilithium2 only; default is no)])],
+  [enable liboqs support with upstream liboqs (Falcon-512 and ML-DSA-44; default is no)])],
   [use_liboqs=$withval],
   [use_liboqs=no])
 
@@ -364,7 +364,9 @@ case $host in
 
      # -static is interpreted by libtool, where it has a different meaning.
      # In libtool-speak, it's -all-static.
-     AX_CHECK_LINK_FLAG([[-static]],[LIBTOOL_APP_LDFLAGS="$LIBTOOL_APP_LDFLAGS -all-static"])
+     if test "x$use_raccoon_g" != "xyes"; then
+       AX_CHECK_LINK_FLAG([[-static]],[LIBTOOL_APP_LDFLAGS="$LIBTOOL_APP_LDFLAGS -all-static"])
+     fi
 
      AC_PATH_PROG([MAKENSIS], [makensis], none)
      if test x$MAKENSIS = xnone; then

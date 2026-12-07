@@ -326,7 +326,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
         QString pqcTypeStr = QString::fromLatin1(PQCCommitmentTypeToString(pqcType));
         strHTML += "<br><b>" + tr("Commitment Transaction (TX_C)") + ":</b><br>";
         strHTML += "<b>" + tr("PQC algorithm") + ":</b> " + pqcTypeStr + "<br>";
-        strHTML += "<b>" + tr("PQC commitment") + ":</b> " + QString::fromStdString(pqcCommitment.GetHex()) + "<br>";
+        strHTML += "<b>" + tr("PQC commitment") + ":</b> " + QString::fromStdString(HexStr(pqcCommitment.begin(), pqcCommitment.end())) + "<br>";
         strHTML += "<b>" + tr("PQC OP_RETURN output index") + ":</b> " + QString::number(pqcOutputIndex) + "<br>";
 
         // Show the OP_RETURN scriptPubKey hex
@@ -409,7 +409,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                     bool commitmentMatch = false;
                     if (PQCComputeCommitment(txrPubkey, txrSig, recomputed)) {
                         commitmentMatch = (recomputed == pqcCommitment);
-                        strHTML += "<b>" + tr("SHA256(pk||sig)") + ":</b> " + QString::fromStdString(recomputed.GetHex()) + "<br>";
+                        strHTML += "<b>" + tr("SHA256(pk||sig)") + ":</b> " + QString::fromStdString(HexStr(recomputed.begin(), recomputed.end())) + "<br>";
                         strHTML += "<b>" + tr("Commitment matches") + ":</b> "
                                   + (commitmentMatch
                                       ? "<span style=\"color:green;\">" + tr("yes") + "</span>"
@@ -609,7 +609,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                     uint32_t commitOutIdx = 0;
                     if (PQCExtractCommitmentFromTx(*it->second.tx, txcType, txcCommitment, commitOutIdx)) {
                         foundCommitment = true;
-                        strHTML += "<b>" + tr("TX_C commitment") + ":</b> " + QString::fromStdString(txcCommitment.GetHex()) + "<br>";
+                        strHTML += "<b>" + tr("TX_C commitment") + ":</b> " + QString::fromStdString(HexStr(txcCommitment.begin(), txcCommitment.end())) + "<br>";
                     }
                 }
             }
@@ -618,7 +618,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
             uint256 recomputed;
             bool commitmentMatch = false;
             if (PQCComputeCommitment(txrPubkey, txrSig, recomputed)) {
-                strHTML += "<b>" + tr("SHA256(pk||sig)") + ":</b> " + QString::fromStdString(recomputed.GetHex()) + "<br>";
+                strHTML += "<b>" + tr("SHA256(pk||sig)") + ":</b> " + QString::fromStdString(HexStr(recomputed.begin(), recomputed.end())) + "<br>";
                 if (foundCommitment) {
                     commitmentMatch = (recomputed == txcCommitment);
                     strHTML += "<b>" + tr("Commitment matches TX_C") + ":</b> "
