@@ -271,6 +271,8 @@ crypto_libdogecoin_crypto_a_SOURCES = \
   crypto/hmac_sha512.h \
   crypto/ripemd160.cpp \
   crypto/ripemd160.h \
+  crypto/rounded_gaussian.cpp \
+  crypto/rounded_gaussian.h \
   crypto/scrypt.cpp \
   crypto/scrypt.h \
   crypto/sha1.cpp \
