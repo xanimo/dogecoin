@@ -38,7 +38,15 @@ bool NewMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& 
 
 bool OldMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig)
 {
-    return CMLDSA44Verify(pk.data(), msg.data(), msg.size(), sig.data(), sig.size(), ctx.data(), ctx.size());
+    return PQCLEAN_MLDSA44_CLEAN_crypto_sign_verify_ctx(sig.data(), sig.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), pk.data()) == 0;
+}
+
+/** The vendored verifier over M' = 0 || 0 || M. */
+bool OldSLHDSA(const Bytes& pk, const Bytes& msg, const Bytes& sig)
+{
+    Bytes m(2, 0);
+    m.insert(m.end(), msg.begin(), msg.end());
+    return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(sig.data(), sig.size(), m.data(), m.size(), pk.data()) == 0;
 }
 } // namespace
 
@@ -176,6 +184,7 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
     BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
     BOOST_REQUIRE_EQUAL(sig.size(), SLHDSA_SHA2_128S_VERIFY_SIG_BYTES);
     BOOST_CHECK(SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size()));
+    BOOST_CHECK(OldSLHDSA(pk, msg, sig));
 
     for (unsigned int i = 0; i < 300; i++) {
         Bytes pk2 = pk, msg2 = msg, sig2 = sig;
@@ -184,7 +193,7 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
         case 1: pk2[Next() % pk2.size()] ^= 1 << (Next() % 8); break;
         case 2: msg2[Next() % msg2.size()] ^= 1; break;
         }
-        const bool fOld = CSphincsVerify(pk2.data(), msg2.data(), msg2.size(), NULL, 0, sig2.data(), sig2.size());
+        const bool fOld = OldSLHDSA(pk2, msg2, sig2);
         const bool fNew = SLHDSASHA2128sVerify(pk2.data(), pk2.size(), msg2.data(), msg2.size(), NULL, 0, sig2.data(), sig2.size());
         BOOST_CHECK_MESSAGE(fNew == fOld, "case " << i);
         BOOST_CHECK(!fNew);

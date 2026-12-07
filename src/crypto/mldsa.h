@@ -3,8 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 /**
- * ML-DSA-44 (FIPS 204) signatures: PQClean's clean implementation, checked
- * against the NIST ACVP vectors in mldsa_tests. Sign and Verify are the pure
+ * ML-DSA-44 (FIPS 204) signatures: PQClean's clean implementation for key
+ * generation and signing, mldsa44_verify for verification, checked against
+ * the NIST ACVP vectors in mldsa_tests. Sign and Verify are the pure
  * interface with an empty context string. Signing is hedged unless given rnd.
  *
  * Public key 1,312 bytes, secret key 2,560, signature 2,420, seed 32.
@@ -18,6 +19,7 @@
 #include <string.h>
 #include <vector>
 
+#include "crypto/mldsa44_verify.h"
 #include "support/cleanse.h"
 
 extern "C" {
@@ -80,7 +82,7 @@ inline bool CMLDSA44Verify(const unsigned char* pk, const unsigned char* msg, si
                            const unsigned char* sig, size_t siglen,
                            const unsigned char* ctx = NULL, size_t ctxlen = 0)
 {
-    return PQCLEAN_MLDSA44_CLEAN_crypto_sign_verify_ctx(sig, siglen, msg, msglen, ctx, ctxlen, pk) == 0;
+    return MLDSA44Verify(pk, MLDSA44_PUBLICKEY_BYTES, msg, msglen, ctx, ctxlen, sig, siglen);
 }
 
 #endif // DOGECOIN_CRYPTO_MLDSA_H

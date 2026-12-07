@@ -32,6 +32,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "crypto/slhdsa_sha2_128s_verify.h"
+
 /* SPHINCS+-SHA2-128s-simple parameter constants */
 static const size_t SPHINCS_PUBLICKEY_BYTES = 32;
 static const size_t SPHINCS_SECRETKEY_BYTES = 64;
@@ -212,8 +214,7 @@ inline bool CSphincsVerify(const unsigned char* pk,
 inline bool CSphincsVerifyInternal(const unsigned char* pk,
                                    const unsigned char* msg, size_t msglen,
                                    const unsigned char* sig, size_t siglen) {
-    return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(
-            sig, siglen, msg, msglen, pk) == 0;
+    return SLHDSASHA2128sVerifyInternal(pk, SPHINCS_PUBLICKEY_BYTES, msg, msglen, sig, siglen);
 }
 
 /** Verify with a context string of up to 255 bytes, which is slh_verify of FIPS 205. */
@@ -221,14 +222,7 @@ inline bool CSphincsVerify(const unsigned char* pk,
                            const unsigned char* msg, size_t msglen,
                            const unsigned char* ctx, size_t ctxlen,
                            const unsigned char* sig, size_t siglen) {
-    if (ctxlen > 255) return false;
-    std::vector<unsigned char> m;
-    m.reserve(2 + ctxlen + msglen);
-    m.push_back(0);
-    m.push_back((unsigned char)ctxlen);
-    if (ctxlen > 0) m.insert(m.end(), ctx, ctx + ctxlen);
-    m.insert(m.end(), msg, msg + msglen);
-    return CSphincsVerifyInternal(pk, m.data(), m.size(), sig, siglen);
+    return SLHDSASHA2128sVerify(pk, SPHINCS_PUBLICKEY_BYTES, msg, msglen, ctx, ctxlen, sig, siglen);
 }
 
 /**
