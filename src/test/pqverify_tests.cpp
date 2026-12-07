@@ -2,6 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "crypto/falcon.h"
+#include "crypto/falcon512_verify.h"
 #include "crypto/mldsa.h"
 #include "crypto/mldsa44_verify.h"
 #include "crypto/slhdsa_sha2_128s_verify.h"
@@ -39,6 +41,16 @@ bool NewMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& 
 bool OldMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig)
 {
     return PQCLEAN_MLDSA44_CLEAN_crypto_sign_verify_ctx(sig.data(), sig.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), pk.data()) == 0;
+}
+
+bool NewFalcon(const Bytes& pk, const Bytes& msg, const Bytes& sig)
+{
+    return Falcon512Verify(pk.data(), pk.size(), msg.data(), msg.size(), sig.data(), sig.size());
+}
+
+bool OldFalcon(const Bytes& pk, const Bytes& msg, const Bytes& sig)
+{
+    return PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(sig.data(), sig.size(), msg.data(), msg.size(), pk.data()) == 0;
 }
 
 /** The vendored verifier over M' = 0 || 0 || M. */
@@ -200,6 +212,77 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
     }
     BOOST_CHECK(!SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size() - 1));
     BOOST_CHECK(!SLHDSASHA2128sVerify(pk.data(), pk.size() - 1, msg.data(), msg.size(), NULL, 0, sig.data(), sig.size()));
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_verify_differential)
+{
+    unsigned int nAccepted = 0, nPadded = 0, nKey = 0;
+    for (unsigned int key = 0; key < 3; key++) {
+        CFalcon512KeyPair kp;
+        BOOST_REQUIRE(kp.Generate());
+        const Bytes pk = kp.GetPubKey();
+        Bytes msg(1 + Next() % 100), sig;
+        for (size_t i = 0; i < msg.size(); i++) msg[i] = (unsigned char)Next();
+        BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
+        BOOST_REQUIRE(sig.size() < FALCON512_VERIFY_PADDED_SIG_BYTES);
+        BOOST_CHECK(NewFalcon(pk, msg, sig));
+        BOOST_CHECK(OldFalcon(pk, msg, sig));
+        const size_t len = sig.size();
+
+        for (unsigned int i = 0; i < 1000; i++) {
+            Bytes pk2 = pk, msg2 = msg, sig2 = sig;
+            switch (Next() % 9) {
+            case 0: sig2[Next() % len] ^= 1 << (Next() % 8); break;
+            case 1: pk2[Next() % pk2.size()] ^= 1 << (Next() % 8); break;
+            case 2: msg2[Next() % msg2.size()] ^= 1; break;
+            case 3: sig2.resize(len + 1 + Next() % 3, 0); break;
+            case 4: sig2.resize(Next() % len); break;
+            case 5: sig2[len - 1] |= 1 << (Next() % 8); break;
+            case 6: sig2[0] = (unsigned char)Next(); break;
+            case 7: pk2[0] = (unsigned char)(Next() % 16); break;
+            case 8: pk2[1 + Next() % 895] = 0xff; break;
+            }
+            const bool fOld = OldFalcon(pk2, msg2, sig2);
+            BOOST_CHECK_MESSAGE(NewFalcon(pk2, msg2, sig2) == fOld, "key " << key << " case " << i);
+            nAccepted += fOld;
+        }
+
+        // Zero padding is accepted at 666 bytes only.
+        for (size_t size = FALCON512_VERIFY_PADDED_SIG_BYTES - 1; size <= FALCON512_VERIFY_PADDED_SIG_BYTES + 1; size++) {
+            Bytes padded = sig;
+            padded.resize(size, 0);
+            const bool fExpect = size == FALCON512_VERIFY_PADDED_SIG_BYTES;
+            BOOST_CHECK_EQUAL(NewFalcon(pk, msg, padded), fExpect);
+            BOOST_CHECK_EQUAL(OldFalcon(pk, msg, padded), fExpect);
+            if (!fExpect) continue;
+            padded[len + Next() % (size - len)] = 1;
+            BOOST_CHECK(!NewFalcon(pk, msg, padded));
+            BOOST_CHECK(!OldFalcon(pk, msg, padded));
+            nPadded++;
+        }
+
+        // A key coefficient written as h + q is the same key mod q and is rejected.
+        for (unsigned int coeff = 0; coeff < 512; coeff++) {
+            const unsigned int bit = 8 + coeff * 14;
+            unsigned int v = 0;
+            for (unsigned int b = 0; b < 14; b++)
+                v = (v << 1) | ((pk[(bit + b) / 8] >> (7 - (bit + b) % 8)) & 1);
+            if (v + 12289 >= 16384) continue;
+            v += 12289;
+            Bytes pk2 = pk;
+            for (unsigned int b = 0; b < 14; b++) {
+                const unsigned int at = bit + b, shift = 7 - at % 8;
+                pk2[at / 8] = (unsigned char)((pk2[at / 8] & ~(1 << shift)) | (((v >> (13 - b)) & 1) << shift));
+            }
+            BOOST_CHECK(!NewFalcon(pk2, msg, sig));
+            BOOST_CHECK(!OldFalcon(pk2, msg, sig));
+            nKey++;
+        }
+        BOOST_CHECK(!NewFalcon(Bytes(pk.begin(), pk.end() - 1), msg, sig));
+    }
+    BOOST_CHECK(nAccepted > 0);
+    BOOST_CHECK_EQUAL(nPadded, 3U);
+    BOOST_CHECK(nKey > 0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
