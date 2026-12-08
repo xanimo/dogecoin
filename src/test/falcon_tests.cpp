@@ -684,4 +684,81 @@ BOOST_AUTO_TEST_CASE(falcon512_small_gauss_distribution)
     }
 }
 
+// A secret key holding -32 in six bits is refused, as the reference decoder refuses it, though
+// the key is consistent: F is solved for the f that has it
+BOOST_AUTO_TEST_CASE(falcon512_sign_rejects_minus_32)
+{
+    unsigned char seed[48], pk[897], sk[1281];
+    memset(seed, 0x61, sizeof(seed));
+    Falcon512KeyGen(seed, pk, sk);
+    int8_t f[512], g[512], F[512], G[512];
+    for (int i = 0; i < 1024; i++) {
+        unsigned int v = 0;
+        for (int b = 0; b < 6; b++) {
+            const size_t at = 8 + 6 * i + b;
+            v = (v << 1) | ((sk[at / 8] >> (7 - at % 8)) & 1);
+        }
+        (i < 512 ? f[i] : g[i - 512]) = (int8_t)((int)(v ^ 32) - 32);
+    }
+
+    unsigned int nTried = 0;
+    for (int at = 0; at < 512 && nTried < 3; at++) {
+        // an even coefficient, so that f(1) stays odd
+        if (f[at] & 1) continue;
+        for (int value = -32; value <= -30; value += 2) {
+            const int8_t was = f[at];
+            f[at] = (int8_t)value;
+            const bool fSolved = Falcon512SolveNTRU(F, G, f, g);
+            if (fSolved) {
+                std::vector<unsigned char> key(1, 0x59);
+                uint32_t acc = 0;
+                int bits = 0;
+                for (int i = 0; i < 1024; i++) {
+                    acc = (acc << 6) | ((uint32_t)(i < 512 ? f[i] : g[i - 512]) & 63);
+                    for (bits += 6; bits >= 8; bits -= 8) key.push_back((unsigned char)(acc >> (bits - 8)));
+                }
+                for (int i = 0; i < 512; i++) key.push_back((unsigned char)F[i]);
+                BOOST_REQUIRE_EQUAL(key.size(), 1281U);
+                const unsigned char msg[3] = {1, 2, 3}, nonce[40] = {0}, signSeed[48] = {7};
+                unsigned char sig[752];
+                size_t siglen = 0;
+                // -30 in the same place signs, -32 does not
+                BOOST_CHECK_EQUAL(Falcon512Sign(key.data(), msg, sizeof(msg), nonce, signSeed, sig, &siglen), value != -32);
+                if (value == -32) nTried++;
+            }
+            f[at] = was;
+            if (!fSolved) break;
+        }
+    }
+    BOOST_CHECK_EQUAL(nTried, 3U);
+}
+
+// Three inputs whose first attempt is over the norm bound, found among 2.8 million: the signer
+// draws again and gives the signature the reference code gives, here by its digest
+BOOST_AUTO_TEST_CASE(falcon512_sign_retries_over_bound)
+{
+    static const struct {
+        uint32_t counter;
+        const char* digest;
+    } CASES[3] = {
+        {447396, "98edd6a8d04bd7d1ea937a6af3d4fa4e78712d7d67b924f1c310192cd5cc82b5"},
+        {927544, "454974cccc8df3ae3bbc6bcda285f67c2eb150d57cd376abc1a6950cdf5bd8b6"},
+        {2059016, "4c945acbabb6a1a63d6f7d103b18eb6997eae06418ccf28b24328d88a36e8cb2"},
+    };
+    unsigned char keySeed[48], pk[897], sk[1281];
+    memset(keySeed, 0x42, sizeof(keySeed));
+    Falcon512KeyGen(keySeed, pk, sk);
+    for (int c = 0; c < 3; c++) {
+        unsigned char msg[4], nonce[40], seed[48], sig[752], digest[CSHA256::OUTPUT_SIZE];
+        size_t siglen = 0;
+        for (int i = 0; i < 4; i++) msg[i] = (unsigned char)(CASES[c].counter >> (8 * i));
+        for (int i = 0; i < 40; i++) nonce[i] = msg[i % 4] ^ (unsigned char)i;
+        for (int i = 0; i < 48; i++) seed[i] = msg[i % 4] ^ (unsigned char)(0x80 + i);
+        BOOST_REQUIRE(Falcon512Sign(sk, msg, sizeof(msg), nonce, seed, sig, &siglen));
+        BOOST_CHECK(Falcon512Verify(pk, sizeof(pk), msg, sizeof(msg), sig, siglen));
+        CSHA256().Write(sig, siglen).Finalize(digest);
+        BOOST_CHECK_EQUAL(HexStr(digest, digest + sizeof(digest)), CASES[c].digest);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
