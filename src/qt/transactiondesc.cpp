@@ -34,26 +34,70 @@ EXPERIMENTAL_FEATURE
 #include <string>
 
 #if ENABLE_LIBOQS
+/** ML-DSA-44 reveals are signed with the Phase 1 context string. */
+static bool VerifyRevealSignature(PQCCommitmentType type,
+                                  const std::vector<unsigned char>& pubkey,
+                                  const unsigned char* message, size_t message_len,
+                                  const std::vector<unsigned char>& signature)
+{
+    return type == PQCCommitmentType::DILITHIUM2
+        ? PQCVerifyCommitmentV1(pubkey, message, message_len, signature)
+        : PQCVerify(type, pubkey, message, message_len, signature);
+}
+
+/** Read the PQC public key and signature that TX_R reveals for the commitment in TX_C. */
+static bool ExtractCarrierKeyMaterialV2(const CTransaction& txc, const CTransaction& txr,
+                                        PQCCommitmentType& type_out,
+                                        std::vector<unsigned char>& pubkey_out,
+                                        std::vector<unsigned char>& signature_out)
+{
+    PQCCarrierHeader header;
+    CMutableTransaction txBase;
+    CAmount carrierCost = 0;
+    return PQCVerifyAndReconstructTxBaseV2(txc, txr, type_out, header, pubkey_out,
+                                           signature_out, txBase, carrierCost);
+}
+
+/** Find the TX_C whose carrier outputs TX_R spends: wallet first, then the chain. */
+static bool FindRevealTxC(const CWallet* wallet, const CTransaction& txr, CTransactionRef& txc_out)
+{
+    for (const CTxIn& txin : txr.vin) {
+        PQCCommitmentType type;
+        if (!PQCDetectCarrierScriptSig(txin.scriptSig, type)) continue;
+        auto it = wallet->mapWallet.find(txin.prevout.hash);
+        if (it != wallet->mapWallet.end()) {
+            txc_out = it->second.tx;
+            return true;
+        }
+        uint256 hashBlock;
+        return GetTransaction(txin.prevout.hash, txc_out, Params().GetConsensus(0), hashBlock, true) && txc_out;
+    }
+    return false;
+}
+
 /**
- * Reconstruct TX_BASE from TX_C by stripping OP_RETURN and P2SH carrier
- * outputs, restoring carrier cost to vout[0], then compute
+ * Reconstruct TX_BASE from TX_C and TX_R by stripping the commitment and
+ * version 2 carrier outputs and restoring the carrier cost to the output
+ * named by the carrier header, then compute
  * sighash32 = SignatureHash(scriptPubKey_input0, TX_BASE, 0, SIGHASH_ALL).
  *
  * This matches the libdogecoin SPV verification approach per the BIP spec.
  *
  * @param txc           The commitment transaction (TX_C)
+ * @param txr           The reveal transaction (TX_R)
  * @param wallet        Wallet to look up input scriptPubKey and amount
  * @param sighash_out   Receives the recomputed sighash32
  * @return true on success
  */
 static bool RecomputeSighash32FromTxC(const CTransaction& txc,
+                                       const CTransaction& txr,
                                        const CWallet* wallet,
                                        uint256& sighash_out)
 {
     // Use shared TX_BASE reconstruction from pqc_commitment
     CMutableTransaction txBase;
     CAmount carrierCost = 0;
-    if (!PQCReconstructTxBase(txc, txBase, carrierCost))
+    if (!PQCReconstructTxBaseV2(txc, txr, txBase, carrierCost))
         return false;
 
     if (txBase.vout.empty())
@@ -82,6 +126,9 @@ static bool RecomputeSighash32FromTxC(const CTransaction& txc,
             input0Amount = prevTx->vout[n].nValue;
         }
     }
+
+    if (!PQCCheckInput0(txc, scriptPubKeyInput0))
+        return false;
 
     CTransaction txBaseConst(txBase);
     sighash_out = SignatureHash(scriptPubKeyInput0, txBaseConst, 0,
@@ -336,16 +383,13 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
             strHTML += "<b>" + tr("OP_RETURN scriptPubKey") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(opReturnHex)) + "<br>";
         }
 
-        // Find P2SH carrier output in this TX_C
+        // Version 2 carrier outputs follow the commitment output
         CScript carrierScriptPubKey;
         int carrierOutputIdx = -1;
-        if (PQCBuildCarrierScriptPubKey(carrierScriptPubKey)) {
-            for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
-                if (wtx.tx->vout[i].scriptPubKey == carrierScriptPubKey) {
-                    carrierOutputIdx = static_cast<int>(i);
-                    break;
-                }
-            }
+        if (pqcOutputIndex + 1 < wtx.tx->vout.size() &&
+            wtx.tx->vout[pqcOutputIndex + 1].scriptPubKey.IsPayToScriptHash()) {
+            carrierOutputIdx = static_cast<int>(pqcOutputIndex + 1);
+            carrierScriptPubKey = wtx.tx->vout[carrierOutputIdx].scriptPubKey;
         }
 
         if (carrierOutputIdx >= 0) {
@@ -356,13 +400,6 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
             CTxDestination dest;
             if (ExtractDestination(carrierScriptPubKey, dest)) {
                 strHTML += "<b>" + tr("Carrier P2SH address") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(CBitcoinAddress(dest).ToString())) + "<br>";
-            }
-
-            CScript redeemScript;
-            if (PQCBuildCarrierRedeemScript(redeemScript)) {
-                strHTML += "<b>" + tr("Carrier redeemScript") + ":</b> "
-                          + GUIUtil::HtmlEscape(QString::fromStdString(HexStr(redeemScript.begin(), redeemScript.end())))
-                          + " (OP_DROP×5 OP_TRUE)<br>";
             }
 
             strHTML += "<b>" + tr("Carrier output value") + ":</b> "
@@ -396,7 +433,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                 // Extract carrier payload from TX_R
                 PQCCommitmentType txrCarrierType;
                 std::vector<unsigned char> txrPubkey, txrSig;
-                if (PQCExtractKeyMaterialFromCarrier(*txrRef, txrCarrierType, txrPubkey, txrSig)) {
+                if (ExtractCarrierKeyMaterialV2(*wtx.tx, *txrRef, txrCarrierType, txrPubkey, txrSig)) {
                     strHTML += "<b>" + tr("TX_R PQC public key") + ":</b> "
                               + GUIUtil::HtmlEscape(QString::fromStdString(HexStr(txrPubkey.begin(), txrPubkey.end()))) + "<br>";
                     strHTML += "<b>" + tr("TX_R PQC public key size") + ":</b> " + QString::number(txrPubkey.size()) + " " + tr("bytes") + "<br>";
@@ -424,9 +461,9 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                     bool usedStoredFallback = false;
                     bool sighashMismatch = false;
                     uint256 recomputedSighash;
-                    bool sighashOk = RecomputeSighash32FromTxC(*wtx.tx, wallet, recomputedSighash);
+                    bool sighashOk = RecomputeSighash32FromTxC(*wtx.tx, *txrRef, wallet, recomputedSighash);
                     if (commitmentMatch && sighashOk) {
-                        cryptoVerified = PQCVerify(pqcType, txrPubkey,
+                        cryptoVerified = VerifyRevealSignature(pqcType, txrPubkey,
                                                     recomputedSighash.begin(), 32,
                                                     txrSig);
                         const std::string recomputedSighashHex = HexStr(recomputedSighash.begin(), recomputedSighash.end());
@@ -442,7 +479,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                             if (!cryptoVerified && IsHex(it->second)) {
                                 std::vector<unsigned char> storedMessageBytes = ParseHex(it->second);
                                 if (storedMessageBytes.size() == 32) {
-                                    bool storedVerified = PQCVerify(pqcType, txrPubkey,
+                                    bool storedVerified = VerifyRevealSignature(pqcType, txrPubkey,
                                                                     storedMessageBytes.data(), storedMessageBytes.size(),
                                                                     txrSig);
                                     if (storedVerified) {
@@ -459,7 +496,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                         auto it = wtx.mapValue.find("pqcSigningMessage");
                         if (it != wtx.mapValue.end() && !it->second.empty() && IsHex(it->second)) {
                             std::vector<unsigned char> messageBytes = ParseHex(it->second);
-                            cryptoVerified = PQCVerify(pqcType, txrPubkey,
+                            cryptoVerified = VerifyRevealSignature(pqcType, txrPubkey,
                                                         messageBytes.data(), messageBytes.size(),
                                                         txrSig);
                             usedStoredFallback = cryptoVerified;
@@ -529,11 +566,19 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
         // (carrier P2SH input is not IsMine so the normal debit/credit path
         //  only shows Credit and Net amount, missing From/To/Fee)
         {
-            // From: carrier P2SH address (from the spent input)
-            CScript carrierSpk;
-            if (PQCBuildCarrierScriptPubKey(carrierSpk)) {
+            // From: carrier P2SH address (from the redeem script of the first carrier input)
+            CScript carrierRedeem;
+            for (const auto& vin : wtx.tx->vin) {
+                PQCCommitmentType fromType;
+                PQCCarrierHeader fromHeader;
+                std::vector<unsigned char> fromPayload, fromKey, fromSig;
+                if (PQCParseCarrierPartScriptSigV2(vin.scriptSig, fromType, fromHeader, fromPayload,
+                                                   fromKey, fromSig, carrierRedeem))
+                    break;
+            }
+            if (!carrierRedeem.empty()) {
                 CTxDestination carrierDest;
-                if (ExtractDestination(carrierSpk, carrierDest)) {
+                if (ExtractDestination(GetScriptForDestination(CScriptID(carrierRedeem)), carrierDest)) {
                     strHTML += "<b>" + tr("From") + ":</b> "
                               + GUIUtil::HtmlEscape(QString::fromStdString(CBitcoinAddress(carrierDest).ToString()))
                               + " (" + tr("PQC carrier P2SH") + ")<br>";
@@ -574,7 +619,9 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
         // Extract carrier payload
         PQCCommitmentType txrType;
         std::vector<unsigned char> txrPubkey, txrSig;
-        if (PQCExtractKeyMaterialFromCarrier(*wtx.tx, txrType, txrPubkey, txrSig)) {
+        CTransactionRef revealTxc;
+        if (FindRevealTxC(wallet, *wtx.tx, revealTxc) &&
+            ExtractCarrierKeyMaterialV2(*revealTxc, *wtx.tx, txrType, txrPubkey, txrSig)) {
             QString txrTypeStr = QString::fromLatin1(PQCCommitmentTypeToString(txrType));
             strHTML += "<b>" + tr("PQC algorithm") + ":</b> " + txrTypeStr + "<br>";
             strHTML += "<b>" + tr("PQC public key") + ":</b> "
@@ -647,9 +694,9 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                 }
                 if (txcRef) {
                     uint256 recomputedSighash;
-                    bool sighashOk = RecomputeSighash32FromTxC(*txcRef, wallet, recomputedSighash);
+                    bool sighashOk = RecomputeSighash32FromTxC(*txcRef, *wtx.tx, wallet, recomputedSighash);
                     if (foundCommitment && commitmentMatch && sighashOk) {
-                        cryptoVerified = PQCVerify(txrType, txrPubkey,
+                        cryptoVerified = VerifyRevealSignature(txrType, txrPubkey,
                                                     recomputedSighash.begin(), 32,
                                                     txrSig);
                         const std::string recomputedSighashHex = HexStr(recomputedSighash.begin(), recomputedSighash.end());
@@ -668,7 +715,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                                 if (!cryptoVerified && IsHex(msgIt->second)) {
                                     std::vector<unsigned char> storedMessageBytes = ParseHex(msgIt->second);
                                     if (storedMessageBytes.size() == 32) {
-                                        bool storedVerified = PQCVerify(txrType, txrPubkey,
+                                        bool storedVerified = VerifyRevealSignature(txrType, txrPubkey,
                                                                         storedMessageBytes.data(), storedMessageBytes.size(),
                                                                         txrSig);
                                         if (storedVerified) {
@@ -689,7 +736,7 @@ QString TransactionDesc::toHTML(CWallet *wallet, CWalletTx &wtx, TransactionReco
                             auto msgIt = storedIt->second.mapValue.find("pqcSigningMessage");
                             if (msgIt != storedIt->second.mapValue.end() && !msgIt->second.empty() && IsHex(msgIt->second)) {
                                 std::vector<unsigned char> messageBytes = ParseHex(msgIt->second);
-                                cryptoVerified = PQCVerify(txrType, txrPubkey,
+                                cryptoVerified = VerifyRevealSignature(txrType, txrPubkey,
                                                             messageBytes.data(), messageBytes.size(),
                                                             txrSig);
                                 usedStoredFallback = cryptoVerified;

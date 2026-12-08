@@ -1190,7 +1190,7 @@ void SendCoinsDialog::onDecodePqcCommitmentClicked()
         uint256 extracted;
         if (PQCExtractCommitment(script, pqcType, extracted)) {
             algorithmTag = QString::fromLatin1(PQCCommitmentTypeToString(pqcType));
-            extractedCommitment = QString::fromStdString(extracted.GetHex());
+            extractedCommitment = QString::fromStdString(HexStr(extracted.begin(), extracted.end()));
             detectedType = pqcType;
             commitmentExtracted = true;
         }
@@ -1233,26 +1233,6 @@ void SendCoinsDialog::onDecodePqcCommitmentClicked()
         html += "<b>" + tr("TX_C (Commitment Transaction)") + ":</b><br>";
         html += "<b>" + tr("TX_C OP_RETURN output") + ":</b> " + GUIUtil::HtmlEscape(scriptPubKey) + "<br>";
 
-        // Compute carrier P2SH scriptPubKey
-        CScript carrierScriptPubKey;
-        if (PQCBuildCarrierScriptPubKey(carrierScriptPubKey)) {
-            const std::string carrierSpkHex = HexStr(carrierScriptPubKey.begin(), carrierScriptPubKey.end());
-            html += "<b>" + tr("TX_C carrier P2SH scriptPubKey") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(carrierSpkHex)) + "<br>";
-
-            // Extract the P2SH address from the scriptPubKey
-            CTxDestination dest;
-            if (ExtractDestination(carrierScriptPubKey, dest)) {
-                html += "<b>" + tr("TX_C carrier P2SH address") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(CBitcoinAddress(dest).ToString())) + "<br>";
-            }
-        }
-
-        // Show carrier redeemScript
-        CScript redeemScript;
-        if (PQCBuildCarrierRedeemScript(redeemScript)) {
-            const std::string redeemHex = HexStr(redeemScript.begin(), redeemScript.end());
-            html += "<b>" + tr("TX_C carrier redeemScript") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(redeemHex)) + " (OP_DROP×5 OP_TRUE)<br>";
-        }
-
         // Compute carrier parts needed based on selected public key size
         size_t pkLen = 0;
         if (!pqcSelectedPublicKeyHex.isEmpty() && IsHex(pqcSelectedPublicKeyHex.toStdString())) {
@@ -1286,17 +1266,6 @@ void SendCoinsDialog::onDecodePqcCommitmentClicked()
             && !pqcSignatureHex.isEmpty() && IsHex(pqcSignatureHex.toStdString())) {
             const std::vector<unsigned char> pubkeyBytes = ParseHex(pqcSelectedPublicKeyHex.toStdString());
             const std::vector<unsigned char> sigBytes = ParseHex(pqcSignatureHex.toStdString());
-
-            for (uint8_t p = 0; p < partsNeeded; ++p) {
-                CScript partScriptSig;
-                if (PQCBuildCarrierPartScriptSig(detectedType, pubkeyBytes, sigBytes, p, partScriptSig)) {
-                    const std::string ssHex = HexStr(partScriptSig.begin(), partScriptSig.end());
-                    html += "<b>" + tr("TX_R scriptSig part %1/%2").arg(p + 1).arg(partsNeeded) + ":</b> "
-                          + GUIUtil::HtmlEscape(QString::fromStdString(ssHex)) + "<br>";
-                    html += "<b>" + tr("TX_R part %1 size").arg(p + 1) + ":</b> "
-                          + QString::number(partScriptSig.size()) + " " + tr("bytes") + "<br>";
-                }
-            }
 
             // Show PQC public key and signature separately (for visual comparison with header)
             const std::string pubkeyHexStr = HexStr(pubkeyBytes.begin(), pubkeyBytes.end());
@@ -1335,9 +1304,9 @@ void SendCoinsDialog::onDecodePqcCommitmentClicked()
             hasher.Finalize(hash);
             uint256 recomputedCommitment;
             memcpy(recomputedCommitment.begin(), hash, 32);
-            html += "<b>" + tr("TX_R SHA256(pk||sig)") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(recomputedCommitment.GetHex()))
+            html += "<b>" + tr("TX_R SHA256(pk||sig)") + ":</b> " + GUIUtil::HtmlEscape(QString::fromStdString(HexStr(recomputedCommitment.begin(), recomputedCommitment.end())))
                   + " " + tr("(included in both TX_C OP_RETURN and TX_R carrier)") + "<br>";
-            const bool commitmentMatch = (recomputedCommitment.GetHex() == commitment.toStdString());
+            const bool commitmentMatch = (HexStr(recomputedCommitment.begin(), recomputedCommitment.end()) == commitment.toStdString());
             html += "<b>" + tr("Commitment matches") + ":</b> " + (commitmentMatch ? tr("yes") : tr("NO — MISMATCH")) + "<br>";
 
             // Overall signature validation summary

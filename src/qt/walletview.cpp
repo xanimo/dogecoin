@@ -36,11 +36,12 @@
 #include "support/experimental.h"
 #include "init.h"
 
+#include "pqc/pqc_commitment.h"
+#include "pqc_key_validation.h"
+
 #if ENABLE_LIBOQS
 EXPERIMENTAL_FEATURE
 #include <oqs/oqs.h>
-#include "pqc/pqc_commitment.h"
-#include "pqc_key_validation.h"
 #endif
 
 #include <QAction>
