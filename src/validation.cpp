@@ -474,10 +474,12 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 
-/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 only where the chain accepts it */
+/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 and SHRINCS only where the chain accepts them */
 static unsigned int CheckSigPQFlags(const CChainParams& chainparams)
 {
-    return SCRIPT_VERIFY_CHECKSIGPQ | (chainparams.GetConsensus(0).fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0);
+    const Consensus::Params& consensus = chainparams.GetConsensus(0);
+    return SCRIPT_VERIFY_CHECKSIGPQ | (consensus.fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0)
+                                    | (consensus.fCheckSigPQShrincs ? SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS : 0);
 }
 
 unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ)
@@ -3599,8 +3601,8 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         std::vector<std::vector<unsigned char> > vSolutions;
         if (!Solver(prevout.scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
             continue; // not a hashed output
-        // Falcon-512 where the chain does not accept it passes unsigned, so it is not exempt.
-        if (fPQActive && type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig, chainparams.GetConsensus(0).fCheckSigPQFalcon))
+        // Falcon-512 or SHRINCS where the chain does not accept it passes unsigned, so it is not exempt.
+        if (fPQActive && type == TX_SCRIPTHASH && IsPQSpend(txin.scriptSig, chainparams.GetConsensus(0).fCheckSigPQFalcon, chainparams.GetConsensus(0).fCheckSigPQShrincs))
             continue; // already post-quantum
 
         // x is the last push of the scriptSig, and must be what the output hashed

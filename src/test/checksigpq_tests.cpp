@@ -7,7 +7,9 @@
 #include "consensus/validation.h"
 #include "crypto/mldsa.h"
 #include "crypto/sha256.h"
+#include "crypto/shrincs.h"
 #include "crypto/sphincs.h"
+#include "data/shrincs_spend.json.h"
 #include "consensus/consensus.h"
 #include "key.h"
 #include "policy/policy.h"
@@ -20,7 +22,10 @@
 #include "test/test_bitcoin.h"
 #include "txmempool.h"
 #include "util.h"
+#include "utilstrencodings.h"
 #include "validation.h"
+
+#include <univalue.h>
 
 #include <limits>
 #include <vector>
@@ -28,6 +33,8 @@
 #include <boost/test/unit_test.hpp>
 
 typedef std::vector<unsigned char> valtype;
+
+extern UniValue read_json(const std::string& jsondata);
 
 namespace {
 
@@ -238,7 +245,7 @@ BOOST_AUTO_TEST_CASE(commitment)
     valtype pubkey = s.key.GetPubKey();
 
     // unknown algorithm bytes pass and are refused by policy
-    for (unsigned char alg : {0x00, 0x04, 0xff}) {
+    for (unsigned char alg : {0x00, 0x05, 0xff}) {
         CScript redeem = PQSpend::Redeem(alg, pubkey);
         s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
         BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_OK);
@@ -308,7 +315,7 @@ BOOST_AUTO_TEST_CASE(sigops)
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_MLDSA44_SIGOPS);
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, false), 0U);
     valtype unknown(commit);
-    unknown[0] = 0x04;
+    unknown[0] = 0x05;
     BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
 }
 
@@ -586,6 +593,174 @@ BOOST_AUTO_TEST_CASE(standardness)
     BOOST_CHECK(!IsStandardTx(other, reason, false, true));
     BOOST_CHECK_EQUAL(reason, "scriptsig-size");
 }
+
+namespace {
+
+const unsigned int SHRINCS_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS;
+const size_t SHRINCS_SIG_ITEMS = 12;
+
+/** A spend of the PQSpend transaction signed by the reference code of the draft, which the tree has no signer for. */
+struct ShrincsSpend : PQSpend {
+    std::string label;
+    valtype pubkey;
+    valtype shrincsSig; // with the hash type
+
+    explicit ShrincsSpend(const UniValue& row)
+    {
+        label = row[0].get_str();
+        pubkey = ParseHex(row[2].get_str());
+        shrincsSig = ParseHex(row[3].get_str());
+        shrincsSig.push_back((unsigned char)row[1].get_int());
+        valtype commit(33);
+        commit[0] = PQ_ALG_SHRINCS;
+        CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
+        redeemScript = GetScriptForPQ(commit);
+        scriptPubKey = GetScriptForDestination(CScriptID(redeemScript));
+        amount = 5 * COIN;
+    }
+
+    /** The signature in full pushes and a remainder, then empty pushes up to twelve. */
+    static std::vector<valtype> Items(const valtype& s)
+    {
+        std::vector<valtype> items;
+        for (size_t pos = 0; pos < s.size(); pos += MAX_SCRIPT_ELEMENT_SIZE)
+            items.push_back(valtype(s.begin() + pos, s.begin() + std::min(s.size(), pos + MAX_SCRIPT_ELEMENT_SIZE)));
+        items.resize(std::max(items.size(), SHRINCS_SIG_ITEMS));
+        return items;
+    }
+
+    CScript ScriptSig(const std::vector<valtype>& items, const valtype& key) const
+    {
+        CScript scriptSig;
+        for (size_t i = 0; i < items.size(); i++)
+            scriptSig << items[i];
+        return scriptSig << key << valtype(redeemScript.begin(), redeemScript.end());
+    }
+
+    CScript ScriptSig(const valtype& s) const { return ScriptSig(Items(s), pubkey); }
+};
+
+std::vector<UniValue> ShrincsRows()
+{
+    UniValue rows = read_json(std::string(json_tests::shrincs_spend, json_tests::shrincs_spend + sizeof(json_tests::shrincs_spend)));
+    std::vector<UniValue> out;
+    for (unsigned int i = 0; i < rows.size(); i++)
+        if (rows[i].size() == 4) out.push_back(rows[i]);
+    return out;
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(shrincs)
+{
+    const std::vector<UniValue> rows = ShrincsRows();
+    BOOST_REQUIRE_EQUAL(rows.size(), 4U);
+    std::set<size_t> sizes;
+    for (size_t r = 0; r < rows.size(); r++) {
+        const ShrincsSpend s(rows[r]);
+        sizes.insert(s.shrincsSig.size());
+        const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
+        // twelve signature pushes, the key and the commitment to clear
+        BOOST_CHECK(s.redeemScript == (CScript() << commit << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_2DROP << OP_2DROP
+                                                 << OP_2DROP << OP_2DROP << OP_2DROP << OP_1));
+
+        const CScript scriptSig = s.ScriptSig(s.shrincsSig);
+        BOOST_CHECK_MESSAGE(s.Run(scriptSig, SHRINCS_FLAGS) == SCRIPT_ERR_OK, s.label);
+        BOOST_CHECK_EQUAL(s.Run(scriptSig, SHRINCS_FLAGS | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_CLEANSTACK | SCRIPT_VERIFY_SIGPUSHONLY | SCRIPT_VERIFY_MINIMALDATA | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_OK);
+        BOOST_CHECK(IsPQSpend(scriptSig));
+        BOOST_CHECK(IsPQSpend(scriptSig, false));
+        BOOST_CHECK(!IsPQSpend(scriptSig, true, false));
+        BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
+        BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_SHRINCS_SIGOPS);
+        BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, false), 0U);
+        BOOST_CHECK(PQ_SHRINCS_SIGOPS != PQ_SPHINCS128S_SIGOPS);
+        // the signature is over the digest under the context, and the hash type is not part of it
+        const uint256 hash = SignatureHash(s.redeemScript, s.tx, 0, s.shrincsSig.back(), s.amount, SIGVERSION_WITNESS_V0);
+        BOOST_CHECK(ShrincsVerify(s.pubkey.data(), s.pubkey.size(), hash.begin(), 32, (const unsigned char*)PQ_SIG_CONTEXT.data(), PQ_SIG_CONTEXT.size(),
+                                  s.shrincsSig.data(), s.shrincsSig.size() - 1));
+        BOOST_CHECK(!ShrincsVerify(s.pubkey.data(), s.pubkey.size(), hash.begin(), 32, NULL, 0, s.shrincsSig.data(), s.shrincsSig.size() - 1));
+
+        // what was signed: the amount, the hash type and the transaction
+        ShrincsSpend other(rows[r]);
+        other.amount += 1;
+        BOOST_CHECK_EQUAL(other.Run(scriptSig, SHRINCS_FLAGS), SCRIPT_ERR_PQ_SIG);
+        other.amount -= 1;
+        other.tx.nLockTime = 1;
+        BOOST_CHECK_EQUAL(other.Run(scriptSig, SHRINCS_FLAGS), SCRIPT_ERR_PQ_SIG);
+        valtype bad = s.shrincsSig;
+        bad.back() ^= SIGHASH_ALL ^ SIGHASH_NONE;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), SHRINCS_FLAGS), SCRIPT_ERR_PQ_SIG);
+        bad.back() = 0;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), SHRINCS_FLAGS), SCRIPT_ERR_PQ_SIG);
+
+        // a changed bit anywhere past the first byte is a bad signature
+        for (size_t at = 1; at + 1 < s.shrincsSig.size(); at += s.shrincsSig.size() / 37) {
+            bad = s.shrincsSig;
+            bad[at] ^= 0x20;
+            BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), SHRINCS_FLAGS), SCRIPT_ERR_PQ_SIG);
+        }
+        // and in the first byte a different length, which the pushes do not have
+        for (int indicator = 0; indicator < 256; indicator++) {
+            if (indicator == s.shrincsSig[0]) continue;
+            bad = s.shrincsSig;
+            bad[0] = (unsigned char)indicator;
+            BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), SHRINCS_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+        }
+
+        // the pushes are fixed: no byte moves between them, and the spare ones stay empty
+        const std::vector<valtype> items = ShrincsSpend::Items(s.shrincsSig);
+        BOOST_REQUIRE_EQUAL(items.size(), SHRINCS_SIG_ITEMS);
+        std::vector<valtype> moved = items;
+        const size_t used = (s.shrincsSig.size() + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
+        moved[used - 1].push_back(moved[0].back());
+        moved[0].pop_back();
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(moved, s.pubkey), SHRINCS_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+        for (size_t i = used; i < SHRINCS_SIG_ITEMS; i++) {
+            std::vector<valtype> padded = items;
+            padded[i] = valtype(1, 0);
+            BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(padded, s.pubkey), SHRINCS_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+        }
+        if (used < SHRINCS_SIG_ITEMS) {
+            // an empty push in front in place of one behind
+            std::vector<valtype> shifted(items.begin(), items.end() - 1);
+            shifted.insert(shifted.begin(), valtype());
+            BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(shifted, s.pubkey), SHRINCS_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+        }
+        std::vector<valtype> fewer(items.begin() + 1, items.end());
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(fewer, s.pubkey), SHRINCS_FLAGS), SCRIPT_ERR_INVALID_STACK_OPERATION);
+        std::vector<valtype> trimmed(items.begin(), items.end() - 1);
+        BOOST_CHECK(s.Run(s.ScriptSig(trimmed, s.pubkey), SHRINCS_FLAGS) != SCRIPT_ERR_OK);
+
+        // another key than the committed one
+        valtype key = s.pubkey;
+        key[20] ^= 1;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(items, key), SHRINCS_FLAGS), SCRIPT_ERR_PQ_PUBKEY);
+        key = s.pubkey;
+        key.push_back(0);
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(items, key), SHRINCS_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+
+        // where it is not accepted the commitment is an unknown one: it passes unsigned and policy refuses it
+        const unsigned int NO_SHRINCS = SHRINCS_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS;
+        bad = s.shrincsSig;
+        bad[40] ^= 1;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), NO_SHRINCS), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), NO_SHRINCS | SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(s.Run(scriptSig, NO_SHRINCS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
+        // a NOP9 where the opcode is not enabled
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+    }
+    // both ends of the stateful range's pushes, and the stateless one
+    BOOST_CHECK(sizes.count(549) && sizes.count(5778) && sizes.size() == 4);
+    BOOST_CHECK_EQUAL((PQ_SHRINCS_SIG_SIZE_MAX + 1 + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE, SHRINCS_SIG_ITEMS);
+    BOOST_CHECK_EQUAL(PQ_SHRINCS_SIG_SIZE_MAX, SHRINCS_STATELESS_SIG_BYTES);
+    BOOST_CHECK_EQUAL(PQ_SHRINCS_PUBKEY_SIZE, SHRINCS_PUBLICKEY_BYTES);
+
+    // regtest accepts it, and no other chain does
+    BOOST_CHECK(Params(CBaseChainParams::REGTEST).GetConsensus(0).fCheckSigPQShrincs);
+    BOOST_CHECK(!Params(CBaseChainParams::MAIN).GetConsensus(0).fCheckSigPQShrincs);
+    BOOST_CHECK(!Params(CBaseChainParams::TESTNET).GetConsensus(0).fCheckSigPQShrincs);
+}
+
 
 BOOST_AUTO_TEST_SUITE_END()
 
@@ -1376,5 +1551,4 @@ BOOST_FIXTURE_TEST_CASE(mempool_applies_the_rule, RescueSetup)
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "");
     BOOST_CHECK_EQUAL(mempool.size(), 1U);
 }
-
 BOOST_AUTO_TEST_SUITE_END()

@@ -31,6 +31,11 @@ static const unsigned int PQ_SPHINCS128S_SIG_SIZE = 7856;
 static const unsigned char PQ_ALG_MLDSA44 = 0x03;
 static const unsigned int PQ_MLDSA44_PUBKEY_SIZE = 1312;
 static const unsigned int PQ_MLDSA44_SIG_SIZE = 2420;
+// SHRINCS, after a draft: its signatures are 548 to 5777 bytes, and their first byte says which.
+// They take the pushes the longest needs, and the pushes a shorter one leaves over are empty.
+static const unsigned char PQ_ALG_SHRINCS = 0x04;
+static const unsigned int PQ_SHRINCS_PUBKEY_SIZE = 48;
+static const unsigned int PQ_SHRINCS_SIG_SIZE_MAX = 5777;
 // The context string of FIPS 204 and 205 that the signatures are made under. Falcon-512 has none
 // and signs 0x00, the length, the string and the digest, which is the framing those two use.
 static const std::string PQ_SIG_CONTEXT = "dogecoin-checksigpq-v1";
@@ -39,6 +44,8 @@ static const std::string PQ_SIG_CONTEXT = "dogecoin-checksigpq-v1";
 // ML-DSA-44 commitment, which costs about three.
 static const unsigned int PQ_SPHINCS128S_SIGOPS = 20;
 static const unsigned int PQ_MLDSA44_SIGOPS = 3;
+// A SHRINCS key can always sign with SLH-DSA over 5 layers, which costs about 14.
+static const unsigned int PQ_SHRINCS_SIGOPS = 14;
 
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;

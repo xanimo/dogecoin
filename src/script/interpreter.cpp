@@ -12,6 +12,7 @@
 #include "crypto/sphincs.h"
 #include "crypto/sha1.h"
 #include "crypto/sha256.h"
+#include "crypto/shrincs.h"
 #include "pubkey.h"
 #include "script/script.h"
 #include "uint256.h"
@@ -454,6 +455,7 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     // commitment is the algorithm byte then SHA256 of the key
                     const valtype& vchCommit = stacktop(-1);
                     size_t nPubKeySize, nSigSize;
+                    bool fShrincs = false;
                     if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_FALCON512 && (flags & SCRIPT_VERIFY_CHECKSIGPQ_FALCON)) {
                         nPubKeySize = PQ_FALCON512_PUBKEY_SIZE;
                         nSigSize = PQ_FALCON512_SIG_SIZE + 1;
@@ -463,6 +465,10 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_MLDSA44) {
                         nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
                         nSigSize = PQ_MLDSA44_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SHRINCS && (flags & SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS)) {
+                        nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
+                        nSigSize = PQ_SHRINCS_SIG_SIZE_MAX + 1;
+                        fShrincs = true;
                     } else {
                         if (vchCommit.empty())
                             return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
@@ -478,6 +484,13 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     const size_t nSigItems = (nSigSize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
                     if (stack.size() < 1 + nPubKeyItems + nSigItems)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+                    if (fShrincs) {
+                        // The first byte fixes the length. Past it the pushes must be empty.
+                        const valtype& vchFirst = stacktop(-(int)(1 + nPubKeyItems + nSigItems));
+                        if (vchFirst.empty())
+                            return set_error(serror, SCRIPT_ERR_PQ_ENCODING);
+                        nSigSize = ShrincsSignatureSize(vchFirst[0]) + 1;
+                    }
 
                     valtype vchPubKey, vchSig;
                     for (size_t i = 0; i < nPubKeyItems; i++) {
@@ -1364,6 +1377,11 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     } else if (alg == PQ_ALG_MLDSA44) {
         nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
         nSigSize = PQ_MLDSA44_SIG_SIZE;
+    } else if (alg == PQ_ALG_SHRINCS) {
+        if (vchSigIn.empty())
+            return false;
+        nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
+        nSigSize = ShrincsSignatureSize(vchSigIn[0]);
     } else {
         return false;
     }
@@ -1383,6 +1401,8 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
         const std::vector<unsigned char> msg = PQFalconMessage(sighash);
         return CFalcon512Verify(vchPubKey.data(), msg.data(), msg.size(), vchSigIn.data(), nSigSize);
     }
+    if (alg == PQ_ALG_SHRINCS)
+        return ShrincsVerify(vchPubKey.data(), nPubKeySize, sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSigIn.data(), nSigSize);
     if (alg == PQ_ALG_MLDSA44)
         return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSigIn.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
     return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSigIn.data(), nSigSize);
