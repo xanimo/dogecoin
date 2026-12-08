@@ -548,9 +548,53 @@ struct SignState {
     Fpr g00[N], g01[N], g11[N];
     Fpr t0[N], t1[N];
     Fpr tmp[6 * N];
+    uint32_t c[N];
     int16_t s2[N];
     ~SignState() { wipe(this, 0, sizeof(*this)); }
 };
+
+/**
+ * HashToPoint for a message that may be secret: N + 205 samples are drawn
+ * whatever their values, and the ones below 5q are moved to the front by
+ * conditional swaps over distances 1, 2, 4, ... Fewer than N of them being
+ * valid has probability below 2^-256.
+ */
+void HashToPointCT(uint32_t c[N], const unsigned char* nonce, const unsigned char* msg, size_t msglen)
+{
+    const unsigned int OVER = 205, M = N + OVER;
+    unsigned char raw[2 * (N + 205)];
+    uint16_t t[N + 205];
+    CShake shake(CShake::SHAKE256_RATE);
+    shake.Absorb(nonce, NONCE);
+    if (msglen) shake.Absorb(msg, msglen);
+    shake.Squeeze(raw, sizeof(raw));
+    for (unsigned int u = 0; u < M; u++) {
+        const uint32_t w = ((uint32_t)raw[2 * u] << 8) | raw[2 * u + 1];
+        uint32_t r = w - ((2 * Q) & (((w - 2 * Q) >> 31) - 1));
+        r -= (2 * Q) & (((r - 2 * Q) >> 31) - 1);
+        r -= Q & (((r - Q) >> 31) - 1);
+        // Bit 15 marks a sample to drop.
+        t[u] = (uint16_t)(r | (((w - 5 * Q) >> 31) - 1));
+    }
+    for (unsigned int p = 1; p <= OVER; p <<= 1) {
+        // A valid sample that has j dropped ones before it moves down p if j has that bit.
+        unsigned int valid = 0;
+        for (unsigned int u = 0; u < M; u++) {
+            const uint32_t sv = t[u];
+            const unsigned int j = u - valid;
+            uint32_t mk = (sv >> 15) - 1;
+            valid -= mk;
+            if (u < p) continue;
+            const uint32_t dv = t[u - p];
+            mk &= 0 - (((j & p) + 0x1ff) >> 9);
+            t[u] = (uint16_t)(sv ^ (mk & (sv ^ dv)));
+            t[u - p] = (uint16_t)(dv ^ (mk & (sv ^ dv)));
+        }
+    }
+    for (unsigned int i = 0; i < N; i++) c[i] = t[i];
+    wipe(raw, 0, sizeof(raw));
+    wipe(t, 0, sizeof(t));
+}
 } // namespace
 
 bool Falcon512Sign(const unsigned char* sk,
@@ -568,8 +612,7 @@ bool Falcon512Sign(const unsigned char* sk,
     if (bad) return false;
     if (!SolveG(s.G, s.f, s.g, s.F)) return false;
 
-    uint32_t c[N];
-    HashToPoint(c, nonce, msg, msglen);
+    HashToPointCT(s.c, nonce, msg, msglen);
 
     for (unsigned int i = 0; i < N; i++) {
         s.b00[i] = FprOf(s.g[i]);
@@ -608,7 +651,7 @@ bool Falcon512Sign(const unsigned char* sk,
         FalconPolyAdd(s.g11, s.t0, LOGN);
 
         // Target (c, 0) B^-1 = (-c F, c f) / q.
-        for (unsigned int i = 0; i < N; i++) s.t0[i] = FprOf(c[i]);
+        for (unsigned int i = 0; i < N; i++) s.t0[i] = FprOf(s.c[i]);
         FalconFFT(s.t0, LOGN);
         memcpy(s.t1, s.t0, bytes);
         FalconPolyMul(s.t1, s.b01, LOGN);
@@ -635,7 +678,7 @@ bool Falcon512Sign(const unsigned char* sk,
         // s1 = c - v0 and s2 = -v1. A sum that reaches 2^31 on the way is over the bound.
         uint32_t norm = 0, high = 0;
         for (unsigned int i = 0; i < N; i++) {
-            const int32_t z = (int32_t)c[i] - (int32_t)FprRint(v0[i]);
+            const int32_t z = (int32_t)s.c[i] - (int32_t)FprRint(v0[i]);
             norm += (uint32_t)z * (uint32_t)z;
             high |= norm;
         }
