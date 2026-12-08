@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "crypto/falcon.h"
-#include "crypto/falcon512_verify.h"
+#include "crypto/falcon512.h"
 #include "crypto/mldsa.h"
 #include "crypto/mldsa44.h"
 #include "crypto/slhdsa_sha2_128s.h"
@@ -16,6 +16,7 @@
 #include <univalue.h>
 
 extern "C" {
+int PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(const uint8_t* sig, size_t siglen, const uint8_t* m, size_t mlen, const uint8_t* pk);
 #include "crypto/mldsa/api.h"
 #include "crypto/sphincs/api.h"
 }

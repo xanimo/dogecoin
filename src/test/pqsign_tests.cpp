@@ -2,12 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "crypto/falcon.h"
 #include "crypto/mldsa44.h"
 #include "crypto/slhdsa_sha2_128s.h"
 #include "data/slhdsa_sha2_128s_siggen.json.h"
 #include "test/test_bitcoin.h"
+#include "random.h"
 #include "utilstrencodings.h"
 
+#include <algorithm>
 #include <stdint.h>
 #include <vector>
 
@@ -18,6 +21,8 @@
 extern UniValue read_json(const std::string& jsondata);
 
 extern "C" {
+int PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(const uint8_t* sig, size_t siglen, const uint8_t* m, size_t mlen, const uint8_t* pk);
+int PQCLEAN_FALCON512_CLEAN_crypto_sign_open(uint8_t* m, size_t* mlen, const uint8_t* sm, size_t smlen, const uint8_t* pk);
 #include "crypto/mldsa/api.h"
 #include "crypto/sphincs/api.h"
 }
@@ -121,6 +126,80 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_keygen_sign_differential)
     const Bytes sk(SLHDSA_SHA2_128S_SECRETKEY_BYTES), ctx(256);
     Bytes sig(SLHDSA_SHA2_128S_SIG_BYTES);
     BOOST_CHECK(!SLHDSASHA2128sSign(sk.data(), NULL, 0, ctx.data(), ctx.size(), NULL, sig.data()));
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_sign_inputs)
+{
+    CFalcon512KeyPair kp;
+    BOOST_REQUIRE(kp.Generate());
+    const std::vector<unsigned char> pk = kp.GetPubKey(), sk = kp.GetSecKey();
+    const unsigned char msg[] = "falcon512_sign_inputs";
+    unsigned char nonce[FALCON512_SIGN_NONCE_BYTES], seed[FALCON512_SIGN_SEED_BYTES];
+    for (size_t i = 0; i < sizeof(nonce); i++) nonce[i] = (unsigned char)i;
+    for (size_t i = 0; i < sizeof(seed); i++) seed[i] = (unsigned char)(0x80 + i);
+
+    // Deterministic in (key, message, nonce, seed), and the vendored verifier accepts it.
+    std::vector<unsigned char> sig(FALCON512_SIGN_MAX_SIG_BYTES), again(FALCON512_SIGN_MAX_SIG_BYTES);
+    size_t siglen = 0, againlen = 0;
+    BOOST_REQUIRE(Falcon512Sign(sk.data(), msg, sizeof(msg), nonce, seed, sig.data(), &siglen));
+    BOOST_REQUIRE(Falcon512Sign(sk.data(), msg, sizeof(msg), nonce, seed, again.data(), &againlen));
+    sig.resize(siglen);
+    again.resize(againlen);
+    BOOST_CHECK(sig == again);
+    BOOST_CHECK(Falcon512Verify(pk.data(), pk.size(), msg, sizeof(msg), sig.data(), sig.size()));
+    BOOST_CHECK_EQUAL(PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(sig.data(), sig.size(), msg, sizeof(msg), pk.data()), 0);
+
+    // Another seed gives another signature under the same nonce.
+    seed[0] ^= 1;
+    again.resize(FALCON512_SIGN_MAX_SIG_BYTES);
+    BOOST_REQUIRE(Falcon512Sign(sk.data(), msg, sizeof(msg), nonce, seed, again.data(), &againlen));
+    again.resize(againlen);
+    BOOST_CHECK(sig != again);
+    BOOST_CHECK(Falcon512Verify(pk.data(), pk.size(), msg, sizeof(msg), again.data(), again.size()));
+
+    // The empty message.
+    BOOST_REQUIRE(Falcon512Sign(sk.data(), NULL, 0, nonce, seed, again.data(), &againlen));
+    BOOST_CHECK(Falcon512Verify(pk.data(), pk.size(), NULL, 0, again.data(), againlen));
+
+    // Malformed keys: the header, a coefficient of -32 in f, f = 0, and F changed so G leaves its range.
+    std::vector<unsigned char> bad = sk;
+    bad[0] = 0x5a;
+    BOOST_CHECK(!Falcon512Sign(bad.data(), msg, sizeof(msg), nonce, seed, again.data(), &againlen));
+    bad = sk;
+    bad[1] = (bad[1] & 0x03) | 0x80;
+    BOOST_CHECK(!Falcon512Sign(bad.data(), msg, sizeof(msg), nonce, seed, again.data(), &againlen));
+    bad = sk;
+    std::fill(bad.begin() + 1, bad.begin() + 1 + 384, 0);
+    BOOST_CHECK(!Falcon512Sign(bad.data(), msg, sizeof(msg), nonce, seed, again.data(), &againlen));
+    bad = sk;
+    bad[1 + 768] ^= 0x40;
+    BOOST_CHECK(!Falcon512Sign(bad.data(), msg, sizeof(msg), nonce, seed, again.data(), &againlen));
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_sign_roundtrip)
+{
+    for (int k = 0; k < 3; k++) {
+        CFalcon512KeyPair kp;
+        BOOST_REQUIRE(kp.Generate());
+        for (int i = 0; i < 10; i++) {
+            std::vector<unsigned char> msg(i * 37), sig, sm, opened;
+            GetRandBytes(msg.data(), msg.size());
+            BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
+            BOOST_CHECK(CFalcon512Verify(kp.GetPubKey(), msg.data(), msg.size(), sig));
+            BOOST_CHECK_EQUAL(PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(sig.data(), sig.size(), msg.data(), msg.size(), kp.GetPubKeyData()), 0);
+
+            // The signed-message form, opened by both.
+            BOOST_REQUIRE(kp.SignMessage(msg.data(), msg.size(), sm));
+            BOOST_CHECK(CFalcon512Open(kp.GetPubKeyData(), sm.data(), sm.size(), opened));
+            BOOST_CHECK(opened == msg);
+            std::vector<unsigned char> out(sm.size());
+            size_t outlen = 0;
+            BOOST_CHECK_EQUAL(PQCLEAN_FALCON512_CLEAN_crypto_sign_open(out.data(), &outlen, sm.data(), sm.size(), kp.GetPubKeyData()), 0);
+            BOOST_CHECK_EQUAL(outlen, msg.size());
+            sm[sm.size() / 2] ^= 1;
+            BOOST_CHECK(!CFalcon512Open(kp.GetPubKeyData(), sm.data(), sm.size(), opened));
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
