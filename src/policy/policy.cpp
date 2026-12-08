@@ -32,7 +32,7 @@
      *   DUP CHECKSIG DROP ... repeated 100 times... OP_1
      */
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled)
+bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
     if (!Solver(scriptPubKey, whichType, vSolutions))
@@ -52,6 +52,10 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
           return false;
 
     else if (!witnessEnabled && (whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH))
+        return false;
+
+    // Before the opcode is enforced, and for Falcon-512 where it is not accepted, anyone can spend the output.
+    else if (whichType == TX_PQ && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512)))
         return false;
 
     return whichType != TX_NONSTANDARD;
@@ -75,7 +79,7 @@ bool IsPQSpend(const CScript& scriptSig)
     return !redeem.empty() && CScript(data.begin(), data.end()) == redeem;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled)
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
@@ -101,8 +105,9 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
         // future-proofing. That's also enough to spend a 20-of-20
         // CHECKMULTISIG scriptPubKey, though such a scriptPubKey is not
         // considered standard.
-        // A post-quantum spend carries its key and signature in the scriptSig.
-        const unsigned int nMaxScriptSigSize = (pqEnabled && IsPQSpend(txin.scriptSig)) ? MAX_STANDARD_PQ_SCRIPTSIG_SIZE : 1650;
+        // A post-quantum spend carries its key and signature in the scriptSig. Whether a longer one
+        // spends a post-quantum output is for AreInputsStandard, which has the output.
+        const unsigned int nMaxScriptSigSize = pqEnabled ? MAX_STANDARD_PQ_SCRIPTSIG_SIZE : 1650;
         if (txin.scriptSig.size() > nMaxScriptSigSize) {
             reason = "scriptsig-size";
             return false;
@@ -116,7 +121,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     unsigned int nDataOut = 0;
     txnouttype whichType;
     BOOST_FOREACH(const CTxOut& txout, tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled)) {
+        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled, pqEnabled, pqFalcon)) {
             reason = "scriptpubkey";
             return false;
         }
@@ -155,6 +160,10 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         // get the scriptPubKey corresponding to this input:
         const CScript& prevScript = prev.scriptPubKey;
         if (!Solver(prevScript, whichType, vSolutions))
+            return false;
+
+        // Only a post-quantum spend has a scriptSig over the usual limit: of a bare output, or of the redeem script.
+        if (tx.vin[i].scriptSig.size() > 1650 && whichType != TX_PQ && !(whichType == TX_SCRIPTHASH && IsPQSpend(tx.vin[i].scriptSig)))
             return false;
 
         if (whichType == TX_SCRIPTHASH)

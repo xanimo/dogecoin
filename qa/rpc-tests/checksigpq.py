@@ -5,7 +5,7 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
-from test_framework.mininode import CTransaction, FromHex, ToHex
+from test_framework.mininode import CTransaction, CTxOut, COIN, FromHex, ToHex
 from test_framework.script import CScript, OP_NOP9
 from test_framework.blocktools import create_block, create_coinbase
 
@@ -92,12 +92,51 @@ class CheckSigPQTest(BitcoinTestFramework):
         assert_equal(node.getbestblockhash(), block.hash)
         self.sync_all()
 
+    def spend_bare(self, alg):
+        # the script pqkeygen gives, in the output itself and not behind its 160-bit hash
+        node = self.nodes[0]
+        key = node.pqkeygen(alg)
+        assert_equal(key['scriptPubKey'], key['redeemScript'])
+        tx = CTransaction()
+        tx.vout.append(CTxOut(100 * COIN, hex_str_to_bytes(key['scriptPubKey'])))
+        funded = node.fundrawtransaction(ToHex(tx))['hex']
+        txid = node.sendrawtransaction(node.signrawtransaction(funded)['hex'])
+        self.sync_all()
+        assert txid in self.nodes[1].getrawmempool()
+        node.generate(1)
+        vouts = [o['n'] for o in node.getrawtransaction(txid, 1)['vout'] if o['scriptPubKey']['hex'] == key['scriptPubKey']]
+        assert_equal(len(vouts), 1)
+        assert_equal(node.getrawtransaction(txid, 1)['vout'][vouts[0]]['scriptPubKey']['type'], 'pq')
+
+        raw = node.createrawtransaction([{'txid': txid, 'vout': vouts[0]}], {node.getnewaddress(): 99})
+        signed = node.pqsignrawtransaction(raw, 0, alg, key['pubkey'], key['seckey'])
+        tx = FromHex(CTransaction(), signed)
+        pushes = list(CScript(tx.vin[0].scriptSig))
+        npub = (len(key['pubkey']) // 2 + 519) // 520
+        assert_equal(b''.join(pushes[-npub:]), hex_str_to_bytes(key['pubkey']))
+
+        # no signature, and the script pushed as a P2SH spend would
+        tx.vin[0].scriptSig = bytes(CScript([bytes(len(p)) for p in pushes[:-npub]] + pushes[-npub:]))
+        assert_raises_jsonrpc(-26, "Post-quantum signature check failed", node.sendrawtransaction, ToHex(tx))
+        tx.vin[0].scriptSig = bytes(CScript(pushes + [hex_str_to_bytes(key['scriptPubKey'])]))
+        assert_raises_jsonrpc(-26, "", node.sendrawtransaction, ToHex(tx))
+
+        spend = node.sendrawtransaction(signed)
+        self.sync_all()
+        assert spend in self.nodes[1].getrawmempool()
+        self.nodes[1].generate(1)
+        self.sync_all()
+        assert_equal(node.getrawtransaction(spend, 1)['confirmations'], 1)
+        return len(signed) // 2
+
     def run_test(self):
         self.nodes[0].generate(70)
         self.sync_all()
         for alg in ['falcon512', 'slhdsa128s', 'mldsa44']:
             size = self.spend(alg)
             print("%s spend: %d bytes" % (alg, size))
+            size = self.spend_bare(alg)
+            print("%s bare spend: %d bytes" % (alg, size))
         self.unknown_algorithm()
 
 

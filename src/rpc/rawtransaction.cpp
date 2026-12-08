@@ -977,7 +977,8 @@ UniValue pqkeygen(const JSONRPCRequest& request)
             "{\n"
             "  \"pubkey\": \"hex\",\n"
             "  \"seckey\": \"hex\",\n"
-            "  \"redeemScript\": \"hex\",\n"
+            "  \"scriptPubKey\": \"hex\",   (string) the output script that pays to the key directly\n"
+            "  \"redeemScript\": \"hex\",   (string) the same script, for the P2SH output at address\n"
             "  \"address\": \"address\"\n"
             "}\n");
     if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
@@ -1004,6 +1005,8 @@ UniValue pqkeygen(const JSONRPCRequest& request)
     UniValue result(UniValue::VOBJ);
     result.pushKV("pubkey", HexStr(pubkey));
     result.pushKV("seckey", HexStr(seckey));
+    // the same script pays to the key with no hash around it
+    result.pushKV("scriptPubKey", HexStr(redeemScript.begin(), redeemScript.end()));
     result.pushKV("redeemScript", HexStr(redeemScript.begin(), redeemScript.end()));
     result.pushKV("address", CBitcoinAddress(CScriptID(redeemScript)).ToString());
     return result;
@@ -1014,7 +1017,7 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 5)
         throw runtime_error(
             "pqsignrawtransaction \"hexstring\" n \"algorithm\" \"pubkey\" \"seckey\"\n"
-            "\nSign input n of a transaction that spends an output from pqkeygen, with SIGHASH_ALL. Every output the\n"
+            "\nSign input n of a transaction that spends an output from pqkeygen, bare or P2SH, with SIGHASH_ALL. Every output the\n"
             "transaction spends has to be unspent in the chain or the mempool, since the signature commits to all\n"
             "their amounts and scripts. Regtest only.\n"
             "\nResult:\n"
@@ -1046,6 +1049,7 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     }
 
     CScript redeemScript = PQRedeemScript(alg, pubkey);
+    const bool fBare = spent[nIn].scriptPubKey == redeemScript;
     const CTransaction tx(mtx);
     PrecomputedTransactionData txdata(tx);
     txdata.InitPQ(tx, std::move(spent));
@@ -1086,7 +1090,9 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     CScript scriptSig;
     PushSplit(scriptSig, sig);
     PushSplit(scriptSig, pubkey);
-    scriptSig << std::vector<unsigned char>(redeemScript.begin(), redeemScript.end());
+    // a bare output holds the script itself
+    if (!fBare)
+        scriptSig << std::vector<unsigned char>(redeemScript.begin(), redeemScript.end());
     mtx.vin[nIn].scriptSig = scriptSig;
     return EncodeHexTx(mtx);
 }

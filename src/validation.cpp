@@ -486,7 +486,8 @@ unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ)
     }
     for (const auto& txout : tx.vout)
     {
-        nSigOps += txout.scriptPubKey.GetSigOpCount(false, fCountPQ);
+        // An output's post-quantum checks run when it is spent, and are counted then.
+        nSigOps += txout.scriptPubKey.GetSigOpCount(false, false);
     }
     return nSigOps;
 }
@@ -523,8 +524,8 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
         const CTxOut &prevout = inputs.GetOutputFor(tx.vin[i]);
         nSigOps += CountWitnessSigOps(tx.vin[i].scriptSig, prevout.scriptPubKey, &tx.vin[i].scriptWitness, flags);
 
-        // A bare output's post-quantum checks run when it is spent. One created while the
-        // opcode was a NOP9 was counted as nothing then, so they are counted here.
+        // A bare output's post-quantum checks run when it is spent, so they are counted here
+        // and not where the output is created.
         int nVersion;
         std::vector<unsigned char> program;
         const CScript& script = prevout.scriptPubKey;
@@ -645,7 +646,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
     const bool pqEnabled = IsCheckSigPQEnabled(chainActive.Tip(), Params());
-    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled))
+    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled, Params().GetConsensus(0).fCheckSigPQFalcon))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
     // Only accept nLockTime-using transactions that can be mined in the next

@@ -33,6 +33,7 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_NULL_DATA: return "nulldata";
     case TX_WITNESS_V0_KEYHASH: return "witness_v0_keyhash";
     case TX_WITNESS_V0_SCRIPTHASH: return "witness_v0_scripthash";
+    case TX_PQ: return "pq";
     }
     return NULL;
 }
@@ -66,6 +67,17 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, vector<vector<unsi
         vector<unsigned char> hashBytes(scriptPubKey.begin()+2, scriptPubKey.begin()+22);
         vSolutionsRet.push_back(hashBytes);
         return true;
+    }
+
+    // A post-quantum output with no hash around it: the commitment binds the key by SHA256.
+    if (scriptPubKey.size() > 34 && scriptPubKey[0] == 33) {
+        const std::vector<unsigned char> vchCommit(scriptPubKey.begin() + 1, scriptPubKey.begin() + 34);
+        const CScript script = GetScriptForPQ(vchCommit);
+        if (!script.empty() && script == scriptPubKey) {
+            typeRet = TX_PQ;
+            vSolutionsRet.push_back(vchCommit);
+            return true;
+        }
     }
 
     int witnessversion;

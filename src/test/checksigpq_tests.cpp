@@ -704,12 +704,28 @@ BOOST_AUTO_TEST_CASE(standardness)
     BOOST_CHECK(IsStandardTx(s.tx, reason, false, false));
     BOOST_CHECK(IsStandardTx(s.tx, reason, false, true));
 
-    // the allowance is for this redeem script only
+    // the allowance is for a post-quantum spend only, which the check of the inputs decides
     CMutableTransaction other(s.tx);
     other.vin[0].scriptSig = CScript() << valtype(520, 0) << valtype(520, 0) << valtype(520, 0) << valtype(520, 0);
     BOOST_CHECK(!IsPQSpend(other.vin[0].scriptSig));
-    BOOST_CHECK(!IsStandardTx(other, reason, false, true));
+    BOOST_CHECK(!IsStandardTx(other, reason, false, false));
     BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+    BOOST_CHECK(IsStandardTx(other, reason, false, true));
+    {
+        CMutableTransaction create;
+        create.nVersion = 1;
+        create.vin.resize(1);
+        create.vout.assign(1, CTxOut(1, GetScriptForDestination(CScriptID(CScript() << OP_2DROP << OP_2DROP << OP_1))));
+        other.vin[0].prevout = COutPoint(create.GetHash(), 0);
+        CCoinsView dummy;
+        CCoinsViewCache coins(&dummy);
+        coins.ModifyCoins(create.GetHash())->FromTx(create, 0);
+        BOOST_CHECK(!AreInputsStandard(CTransaction(other), coins));
+        other.vin[0].scriptSig = CScript() << valtype(520, 0) << valtype(520, 0) << valtype(520, 0);
+        BOOST_CHECK(other.vin[0].scriptSig.size() <= 1650);
+        BOOST_CHECK(AreInputsStandard(CTransaction(other), coins));
+        other.vin[0].prevout = s.tx.vin[0].prevout;
+    }
 
     // the redeem script matches the template whole, not by its opening bytes
     BOOST_CHECK(s.redeemScript == GetScriptForPQ(valtype(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34)));
@@ -741,6 +757,105 @@ BOOST_AUTO_TEST_CASE(standardness)
     other.vin[0].scriptSig = longer;
     BOOST_CHECK(!IsStandardTx(other, reason, false, true));
     BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+}
+
+// The script that pays to a key, in the output itself: no 160-bit hash stands between the output and the key
+BOOST_AUTO_TEST_CASE(bare_output)
+{
+    PQSpend s;
+    const valtype pubkey = s.key.GetPubKey();
+    const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
+
+    // the template is the whole script GetScriptForPQ makes, for the three algorithms
+    for (unsigned char alg : {PQ_ALG_FALCON512, PQ_ALG_SPHINCS128S, PQ_ALG_MLDSA44}) {
+        valtype c(commit);
+        c[0] = alg;
+        const CScript script = GetScriptForPQ(c);
+        txnouttype type;
+        std::vector<valtype> solutions;
+        BOOST_CHECK(Solver(script, type, solutions));
+        BOOST_CHECK_EQUAL(type, TX_PQ);
+        BOOST_REQUIRE_EQUAL(solutions.size(), 1U);
+        BOOST_CHECK(solutions[0] == c);
+        BOOST_CHECK_EQUAL(std::string(GetTxnOutputType(type)), "pq");
+        CTxDestination dest;
+        BOOST_CHECK(!ExtractDestination(script, dest));
+
+        // standard once the opcode is enforced, and Falcon-512 only where it is accepted
+        BOOST_CHECK(!IsStandard(script, type));
+        BOOST_CHECK(!IsStandard(script, type, false, false, true));
+        BOOST_CHECK_EQUAL(IsStandard(script, type, false, true, false), alg != PQ_ALG_FALCON512);
+        BOOST_CHECK(IsStandard(script, type, false, true, true));
+
+        BOOST_CHECK(!Solver(CScript(script) << OP_NOP, type, solutions) || type == TX_NONSTANDARD);
+        BOOST_CHECK(!Solver(CScript(script.begin(), script.end() - 1), type, solutions) || type == TX_NONSTANDARD);
+        BOOST_CHECK(Solver(GetScriptForDestination(CScriptID(script)), type, solutions));
+        BOOST_CHECK_EQUAL(type, TX_SCRIPTHASH);
+    }
+    valtype unknown(commit);
+    unknown[0] = 0x04;
+    txnouttype type;
+    std::vector<valtype> solutions;
+    BOOST_CHECK(!Solver(CScript() << unknown << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_DROP << OP_1, type, solutions) || type == TX_NONSTANDARD);
+
+    // spent with the signature and the key, and no script after them
+    s.scriptPubKey = s.redeemScript;
+    s.sig = s.Sign();
+    const CScript withScript = PQSpend::ScriptSig(s.sig, pubkey, s.redeemScript);
+    CScript scriptSig = CScript() << valtype(s.sig.begin(), s.sig.begin() + MAX_SCRIPT_ELEMENT_SIZE)
+                                  << valtype(s.sig.begin() + MAX_SCRIPT_ELEMENT_SIZE, s.sig.end())
+                                  << valtype(pubkey.begin(), pubkey.begin() + MAX_SCRIPT_ELEMENT_SIZE)
+                                  << valtype(pubkey.begin() + MAX_SCRIPT_ELEMENT_SIZE, pubkey.end());
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_CLEANSTACK | SCRIPT_VERIFY_SIGPUSHONLY | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(withScript, PQ_FLAGS | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_CLEANSTACK), SCRIPT_ERR_PQ_ENCODING);
+
+    // the digest commits to the script of the output, so a signature for the P2SH form does not spend this one
+    PQSpend wrapped(s);
+    wrapped.scriptPubKey = GetScriptForDestination(CScriptID(s.redeemScript));
+    BOOST_CHECK(wrapped.Sign() != s.sig);
+    BOOST_CHECK_EQUAL(wrapped.Run(withScript), SCRIPT_ERR_PQ_SIG);
+
+    valtype bad = s.sig;
+    bad[100] ^= 1;
+    CScript scriptSigBad = CScript() << valtype(bad.begin(), bad.begin() + MAX_SCRIPT_ELEMENT_SIZE)
+                                     << valtype(bad.begin() + MAX_SCRIPT_ELEMENT_SIZE, bad.end())
+                                     << valtype(pubkey.begin(), pubkey.begin() + MAX_SCRIPT_ELEMENT_SIZE)
+                                     << valtype(pubkey.begin() + MAX_SCRIPT_ELEMENT_SIZE, pubkey.end());
+    BOOST_CHECK_EQUAL(s.Run(scriptSigBad), SCRIPT_ERR_PQ_SIG);
+    // before the opcode is enforced anyone can spend it, which is why it is not standard then
+    BOOST_CHECK_EQUAL(s.Run(scriptSigBad, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+
+    // sigops: nothing for the transaction that creates it, the check's weight for the one that spends it
+    CMutableTransaction create;
+    create.nVersion = 1;
+    create.vin.resize(1);
+    valtype slh(commit);
+    slh[0] = PQ_ALG_SPHINCS128S;
+    const CScript slhScript = GetScriptForPQ(slh);
+    create.vout.assign(1, CTxOut(1, slhScript));
+    create.vout.push_back(CTxOut(1, GetScriptForDestination(CKeyID(uint160()))));
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(create), true), 1U);
+    CMutableTransaction spend;
+    spend.nVersion = 1;
+    spend.vin.assign(1, CTxIn(COutPoint(create.GetHash(), 0)));
+    spend.vout.assign(1, CTxOut(COIN, GetScriptForDestination(CKeyID(uint160()))));
+    CCoinsView dummy;
+    CCoinsViewCache coins(&dummy);
+    coins.ModifyCoins(create.GetHash())->FromTx(create, 0);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, SCRIPT_VERIFY_P2SH), 1 * WITNESS_SCALE_FACTOR);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, PQ_FLAGS), (1 + PQ_SPHINCS128S_SIGOPS) * WITNESS_SCALE_FACTOR);
+
+    // a scriptSig over the usual limit is standard for this output, and for no other kind
+    for (int i = 0; i < 15; i++) spend.vin[0].scriptSig << valtype(520, 0);
+    spend.vin[0].scriptSig << valtype(57, 0) << valtype(32, 0);
+    std::string reason;
+    BOOST_CHECK(spend.vin[0].scriptSig.size() > 1650 && spend.vin[0].scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
+    BOOST_CHECK(!IsStandardTx(spend, reason, false, false));
+    BOOST_CHECK(IsStandardTx(spend, reason, false, true));
+    BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins));
+    spend.vin[0].prevout.n = 1;
+    BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
@@ -820,28 +935,43 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
     CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
     const unsigned int nLimit = MAX_BLOCK_SIGOPS_COST / WITNESS_SCALE_FACTOR;
 
-    // one output of n sigops, the opcode at the SLH-DSA weight and OP_CHECKSIG for the rest, in a
-    // block whose coinbase has one sigop: nLimit is one over, and nLimit - 1 is at the limit
+    // The opcode is counted where it runs. Outputs holding nPQ of them at the SLH-DSA weight are
+    // created in one block, which counts them as nothing, and spent in the next by a transaction
+    // whose output holds OP_CHECKSIG for the rest of n. With the coinbase's one sigop, nLimit is
+    // one over and nLimit - 1 is at the limit.
     const unsigned int nPQ = (nLimit - 1) / PQ_SPHINCS128S_SIGOPS;
+    const unsigned int nPerOutput = 200; // under the 201 opcodes a script may run
     for (int i = 0; i < 2; i++) {
         const unsigned int n = nLimit - i;
-        CMutableTransaction tx;
-        tx.nVersion = 1;
-        tx.vin.resize(1);
-        tx.vin[0].prevout = COutPoint(coinbaseTxns[i].GetHash(), 0);
-        tx.vout.resize(1);
-        tx.vout[0].nValue = coinbaseTxns[i].vout[0].nValue - COIN;
-        valtype ops(nPQ, (unsigned char)OP_CHECKSIGPQVERIFY);
-        ops.insert(ops.end(), n - nPQ * PQ_SPHINCS128S_SIGOPS, (unsigned char)OP_CHECKSIG);
-        tx.vout[0].scriptPubKey = CScript(ops.begin(), ops.end());
-        BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false), n - nPQ * PQ_SPHINCS128S_SIGOPS);
-        BOOST_CHECK_EQUAL(tx.vout[0].scriptPubKey.GetSigOpCount(false, true), n);
+        CMutableTransaction create;
+        create.nVersion = 1;
+        create.vin.resize(1);
+        create.vin[0].prevout = COutPoint(coinbaseTxns[i].GetHash(), 0);
+        for (unsigned int left = nPQ; left > 0;) {
+            const unsigned int here = std::min(left, nPerOutput);
+            left -= here;
+            // a one-byte commitment is an unknown one, which every check passes
+            CScript script = CScript() << OP_1;
+            for (unsigned int k = 0; k < here; k++) script << OP_CHECKSIGPQVERIFY;
+            create.vout.push_back(CTxOut(COIN, script));
+        }
+        BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(create), true), 0U);
 
         valtype vchSig;
-        uint256 hash = SignatureHash(scriptCoinbase, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        uint256 hash = SignatureHash(scriptCoinbase, create, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
         BOOST_REQUIRE(coinbaseKey.Sign(hash, vchSig));
         vchSig.push_back((unsigned char)SIGHASH_ALL);
-        tx.vin[0].scriptSig << vchSig;
+        create.vin[0].scriptSig << vchSig;
+        CBlock created = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, create), scriptCoinbase);
+        BOOST_REQUIRE(chainActive.Tip()->GetBlockHash() == created.GetHash());
+
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        for (unsigned int k = 0; k < create.vout.size(); k++) tx.vin.push_back(CTxIn(COutPoint(create.GetHash(), k)));
+        tx.vout.resize(1);
+        tx.vout[0].nValue = COIN;
+        valtype ops(n - nPQ * PQ_SPHINCS128S_SIGOPS, (unsigned char)OP_CHECKSIG);
+        tx.vout[0].scriptPubKey = CScript(ops.begin(), ops.end());
 
         CBlock block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, tx), scriptCoinbase);
         BOOST_CHECK_EQUAL(chainActive.Tip()->GetBlockHash() == block.GetHash(), i == 1);
@@ -870,6 +1000,9 @@ BOOST_AUTO_TEST_CASE(bare_output_counted_when_spent)
     BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, SCRIPT_VERIFY_P2SH), 0);
     BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), coins, PQ_FLAGS),
                       3 * PQ_SPHINCS128S_SIGOPS * WITNESS_SCALE_FACTOR);
+    // and not where it is created, which checks nothing
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(create), true), 0U);
+    BOOST_CHECK_EQUAL(GetLegacySigOpCount(CTransaction(create), false), 0U);
 
     // a pay-to-script-hash output is counted from its redeem script, not twice
     PQSpend s;
