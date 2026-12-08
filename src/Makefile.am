@@ -297,6 +297,8 @@ crypto_libdogecoin_crypto_a_SOURCES = \
   crypto/slhdsa_sha2_128s.h \
   crypto/shake.cpp \
   crypto/shake.h \
+  crypto/shrincs.cpp \
+  crypto/shrincs.h \
   crypto/mldsa/api.h \
   crypto/mldsa/fips202.h \
   crypto/mldsa/ntt.c \

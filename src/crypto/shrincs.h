@@ -1,0 +1,36 @@
+// Copyright (c) 2026 The Dogecoin Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef DOGECOIN_CRYPTO_SHRINCS_H
+#define DOGECOIN_CRYPTO_SHRINCS_H
+
+#include <stddef.h>
+
+/**
+ * SHRINCS verification, after the draft BIP at github.com/SHRINCS/shrincs-bip
+ * as of commit f6ec72bce4835a4b881a759c464c34c1aeb6d7a8. The draft is not
+ * final: a later revision may accept different signatures.
+ *
+ * A key is pk_seed, sl_root and sf_root, 16 bytes each. The first signature
+ * byte says which root the signature leads to: 255 for the stateless one, by
+ * SLH-DSA with n = 16, d = 5, h' = 9, a = 13, k = 10, and anything lower for
+ * the stateful one, by a WOTS+C signature at that height of a Merkle tree.
+ */
+static const size_t SHRINCS_PUBLICKEY_BYTES = 48;
+/** Stateful signatures: 18 + 514 + 16 per level for the shallowest leaf, 25 + 514 + 16 * 255 for the deepest. */
+static const size_t SHRINCS_STATEFUL_SIG_BYTES_MIN = 548;
+static const size_t SHRINCS_STATEFUL_SIG_BYTES_MAX = 4619;
+static const size_t SHRINCS_STATELESS_SIG_BYTES = 5777;
+static const size_t SHRINCS_CONTEXT_BYTES_MAX = 255;
+
+/** The length a signature must have for its first byte. */
+size_t ShrincsSignatureSize(unsigned char indicator);
+
+/** True if sig is a signature of msg under pk and the context string ctx. */
+bool ShrincsVerify(const unsigned char* pk, size_t pklen,
+                   const unsigned char* msg, size_t msglen,
+                   const unsigned char* ctx, size_t ctxlen,
+                   const unsigned char* sig, size_t siglen);
+
+#endif // DOGECOIN_CRYPTO_SHRINCS_H

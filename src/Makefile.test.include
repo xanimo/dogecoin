@@ -71,6 +71,7 @@ JSON_TEST_FILES = \
   test/data/tx_valid.json \
   test/data/sighash.json \
   test/data/falcon512_kat.json \
+  test/data/shrincs.json \
   test/data/slhdsa_sha2_128s.json \
   test/data/mldsa44.json \
   test/data/slhdsa_sha2_128s_siggen.json
@@ -137,6 +138,7 @@ BITCOIN_TESTS =\
   test/scriptnum_tests.cpp \
   test/scrypt_tests.cpp \
   test/serialize_tests.cpp \
+  test/shrincs_tests.cpp \
   test/sighash_tests.cpp \
   test/sigopcount_tests.cpp \
   test/skiplist_tests.cpp \
