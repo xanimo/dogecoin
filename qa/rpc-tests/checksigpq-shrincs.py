@@ -13,10 +13,7 @@ from test_framework.blocktools import create_block, create_coinbase
 
 
 class CheckSigPQShrincsTest(BitcoinTestFramework):
-    """A SHRINCS output on a chain that accepts SHRINCS and on one that does not.
-
-    There is no signer, so the spend is unsigned: where SHRINCS is accepted it must
-    fail, and where it is not the commitment is an unknown one and passes."""
+    """A SHRINCS output on a chain that accepts SHRINCS and on one that does not."""
 
     def __init__(self):
         super().__init__()
@@ -35,10 +32,17 @@ class CheckSigPQShrincsTest(BitcoinTestFramework):
         off.generate(70)
         self.sync_all()
 
-        pubkey = bytes(range(48))
+        assert_raises_jsonrpc(-1, "SHRINCS is not accepted on this chain", off.pqkeygen, 'shrincs')
+        key = on.pqkeygen('shrincs')
+        pubkey = hex_str_to_bytes(key['pubkey'])
+        assert_equal(len(pubkey), 48)
+        assert_equal(len(key['seckey']), 2 * 82)
         redeem = CScript([bytes([0x04]) + hashlib.sha256(pubkey).digest(), OP_NOP9] + [OP_2DROP] * 7 + [OP_1])
+        assert_equal(key['redeemScript'], bytes_to_hex_str(redeem))
         address = off.decodescript(bytes_to_hex_str(redeem))['p2sh']
+        assert_equal(key['address'], address)
         txid = off.sendtoaddress(address, 100)
+        spare = off.sendtoaddress(address, 50)
         off.generate(1)
         self.sync_all()
         vouts = [o['n'] for o in off.getrawtransaction(txid, 1)['vout']
@@ -66,6 +70,30 @@ class CheckSigPQShrincsTest(BitcoinTestFramework):
         assert_equal(off.submitblock(ToHex(block)), None)
         assert_equal(off.getbestblockhash(), block.hash)
         assert_equal(off.getrawtransaction(tx.hash, 1)['confirmations'], 1)
+
+        # the other output, signed: the stateless signature and its hash type in twelve pushes
+        off.invalidateblock(block.hash)
+        vouts = [o['n'] for o in on.getrawtransaction(spare, 1)['vout']
+                 if o['scriptPubKey'].get('addresses') == [address]]
+        raw = on.createrawtransaction([{'txid': spare, 'vout': vouts[0]}], {on.getnewaddress(): 49})
+        signed = on.pqsignrawtransaction(raw, 0, 'shrincs', key['pubkey'], key['seckey'])
+        pushes = list(CScript(FromHex(CTransaction(), signed).vin[0].scriptSig))
+        assert_equal([len(p) for p in pushes], [520] * 11 + [58, 48, len(redeem)])
+        assert_equal(pushes[0][0], 255)
+        assert_raises_jsonrpc(-26, "Key commitment reserved for soft-fork upgrades", off.sendrawtransaction, signed)
+
+        # a second signature of the same spend differs, and one changed bit fails
+        assert on.pqsignrawtransaction(raw, 0, 'shrincs', key['pubkey'], key['seckey']) != signed
+        tx = FromHex(CTransaction(), signed)
+        pushes[3] = pushes[3][:100] + bytes([pushes[3][100] ^ 1]) + pushes[3][101:]
+        tx.vin[0].scriptSig = bytes(CScript(pushes))
+        assert_raises_jsonrpc(-26, "Post-quantum signature check failed", on.sendrawtransaction, ToHex(tx))
+
+        spent = on.sendrawtransaction(signed)
+        on.generate(1)
+        self.sync_all()
+        assert_equal(on.getrawtransaction(spent, 1)['confirmations'], 1)
+        assert_equal(off.getbestblockhash(), on.getbestblockhash())
 
 
 if __name__ == '__main__':

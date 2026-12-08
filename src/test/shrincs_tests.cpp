@@ -2,8 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "crypto/sha256.h"
 #include "crypto/shrincs.h"
 #include "data/shrincs.json.h"
+#include "data/shrincs_sign.json.h"
 #include "test/test_bitcoin.h"
 #include "utilstrencodings.h"
 
@@ -67,10 +69,10 @@ BOOST_AUTO_TEST_CASE(shrincs_reference_vectors)
         // a leaf more than 64 levels down, where the index no longer covers the path
         nDeep += c.sig[0] < 255 - 64;
     }
-    BOOST_CHECK_EQUAL(nValid, 21U);
-    BOOST_CHECK_EQUAL(cases.size() - nValid, 74U);
+    BOOST_CHECK_EQUAL(nValid, 23U);
+    BOOST_CHECK_EQUAL(cases.size() - nValid, 83U);
     BOOST_CHECK_EQUAL(nStateless, 2U);
-    BOOST_CHECK(nDeep >= 3);
+    BOOST_CHECK_EQUAL(nDeep, 5U);
 }
 
 // No bit of a signature, key, message or context is free, and no other length passes
@@ -142,6 +144,59 @@ BOOST_AUTO_TEST_CASE(shrincs_signature_sizes)
     const unsigned char pk[48] = {0}, one = 0;
     BOOST_CHECK(!ShrincsVerify(pk, 48, NULL, 0, NULL, 0, NULL, 0));
     BOOST_CHECK(!ShrincsVerify(pk, 48, NULL, 0, NULL, 0, &one, 1));
+}
+
+// Keys and stateless signatures equal to those of the reference implementation
+BOOST_AUTO_TEST_CASE(shrincs_sign_reference)
+{
+    UniValue tests = read_json(std::string(json_tests::shrincs_sign, json_tests::shrincs_sign + sizeof(json_tests::shrincs_sign)));
+    unsigned int nKeys = 0, nSigs = 0;
+    for (unsigned int idx = 0; idx < tests.size(); idx++) {
+        const UniValue& test = tests[idx];
+        if (test.size() != 7) continue; // comment
+        const Bytes seed = ParseHex(test[0].get_str()), sk = ParseHex(test[1].get_str()), pk = ParseHex(test[2].get_str());
+        const Bytes msg = ParseHex(test[3].get_str()), ctx = ParseHex(test[4].get_str()), opt = ParseHex(test[5].get_str());
+        BOOST_REQUIRE(seed.size() == SHRINCS_SEED_BYTES && sk.size() == SHRINCS_SECRETKEY_BYTES && pk.size() == SHRINCS_PUBLICKEY_BYTES);
+
+        // a key of the one shape this code makes
+        if (sk[64] == 0 && sk[65] == 0) {
+            Bytes pk2(SHRINCS_PUBLICKEY_BYTES), sk2(SHRINCS_SECRETKEY_BYTES);
+            ShrincsKeyGen(seed.data(), pk2.data(), sk2.data());
+            BOOST_CHECK(pk2 == pk);
+            BOOST_CHECK(sk2 == sk);
+            nKeys++;
+        }
+
+        Bytes sig(SHRINCS_STATELESS_SIG_BYTES);
+        BOOST_REQUIRE(ShrincsSignStateless(sk.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), opt.empty() ? NULL : opt.data(), sig.data()));
+        unsigned char hash[CSHA256::OUTPUT_SIZE];
+        CSHA256().Write(sig.data(), sig.size()).Finalize(hash);
+        BOOST_CHECK_EQUAL(HexStr(hash, hash + sizeof(hash)), test[6].get_str());
+        BOOST_CHECK(Verify(pk, msg, ctx, sig));
+        nSigs++;
+
+        if (idx > 2) continue;
+        // other randomness is another signature of the same message
+        Bytes other(SHRINCS_STATELESS_SIG_BYTES), rnd(16, 0x5a);
+        BOOST_REQUIRE(ShrincsSignStateless(sk.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), rnd.data(), other.data()));
+        BOOST_CHECK(other != sig);
+        BOOST_CHECK(Verify(pk, msg, ctx, other));
+        // no signature for a context that is too long or a key of no known shape
+        BOOST_CHECK(!ShrincsSignStateless(sk.data(), msg.data(), msg.size(), Bytes(256, 0).data(), 256, NULL, other.data()));
+        Bytes bad = sk;
+        bad[64] = 2;
+        BOOST_CHECK(!ShrincsSignStateless(bad.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), NULL, other.data()));
+        bad[64] = 1;
+        bad[65] = 65;
+        BOOST_CHECK(!ShrincsSignStateless(bad.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), NULL, other.data()));
+        // and none that verifies from a key whose seed does not lead to its root
+        bad = sk;
+        bad[3] ^= 1;
+        BOOST_CHECK(!ShrincsSignStateless(bad.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), NULL, other.data()));
+        BOOST_CHECK(!Verify(pk, msg, ctx, other));
+    }
+    BOOST_CHECK_EQUAL(nSigs, 8U);
+    BOOST_CHECK(nKeys >= 4 && nKeys < nSigs);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

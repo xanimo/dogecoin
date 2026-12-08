@@ -13,6 +13,7 @@
 #include "crypto/falcon.h"
 #include "crypto/sha256.h"
 #include "crypto/mldsa.h"
+#include "crypto/shrincs.h"
 #include "crypto/sphincs.h"
 #include "init.h"
 #include "keystore.h"
@@ -21,11 +22,13 @@
 #include "net.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
+#include "random.h"
 #include "rpc/server.h"
 #include "script/script.h"
 #include "script/script_error.h"
 #include "script/sign.h"
 #include "script/standard.h"
+#include "support/cleanse.h"
 #include "txmempool.h"
 #include "uint256.h"
 #include "utilstrencodings.h"
@@ -954,7 +957,13 @@ static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
     }
     if (name == "slhdsa128s") { nSigSize = PQ_SPHINCS128S_SIG_SIZE; return PQ_ALG_SPHINCS128S; }
     if (name == "mldsa44") { nSigSize = PQ_MLDSA44_SIG_SIZE; return PQ_ALG_MLDSA44; }
-    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s or mldsa44");
+    if (name == "shrincs") {
+        if (!Params().GetConsensus(0).fCheckSigPQShrincs)
+            throw JSONRPCError(RPC_MISC_ERROR, "SHRINCS is not accepted on this chain");
+        nSigSize = PQ_SHRINCS_SIG_SIZE_MAX;
+        return PQ_ALG_SHRINCS;
+    }
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44 or shrincs");
 }
 
 static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
@@ -972,7 +981,8 @@ UniValue pqkeygen(const JSONRPCRequest& request)
             "pqkeygen \"algorithm\"\n"
             "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
             "\nArguments:\n"
-            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s or mldsa44\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44 or shrincs. A shrincs key has\n"
+            "                                    no stateful leaves, and signs with the stateless path only.\n"
             "\nResult:\n"
             "{\n"
             "  \"pubkey\": \"hex\",\n"
@@ -995,6 +1005,15 @@ UniValue pqkeygen(const JSONRPCRequest& request)
         CMLDSA44KeyPair key;
         if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
         pubkey = key.GetPubKey(); seckey = key.GetSecKey();
+    } else if (alg == PQ_ALG_SHRINCS) {
+        unsigned char seed[SHRINCS_SEED_BYTES];
+        // 32 bytes a call at most
+        GetStrongRandBytes(seed, 32);
+        GetStrongRandBytes(seed + 32, sizeof(seed) - 32);
+        pubkey.resize(SHRINCS_PUBLICKEY_BYTES);
+        seckey.resize(SHRINCS_SECRETKEY_BYTES);
+        ShrincsKeyGen(seed, pubkey.data(), seckey.data());
+        memory_cleanse(seed, sizeof(seed));
     } else {
         CSphincsKeyPair key;
         if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
@@ -1077,6 +1096,14 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
         key.SetKeys(pubkey.data(), seckey.data());
         if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+    } else if (alg == PQ_ALG_SHRINCS) {
+        if (pubkey.size() != SHRINCS_PUBLICKEY_BYTES || seckey.size() != SHRINCS_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        unsigned char rnd[16];
+        GetStrongRandBytes(rnd, sizeof(rnd));
+        sig.resize(nSigSize);
+        if (!ShrincsSignStateless(seckey.data(), hash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), rnd, sig.data()))
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
     } else {
         if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
@@ -1089,6 +1116,11 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
 
     CScript scriptSig;
     PushSplit(scriptSig, sig);
+    if (alg == PQ_ALG_SHRINCS) {
+        // a shorter signature than the longest leaves empty pushes
+        for (size_t n = (sig.size() + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE; n * MAX_SCRIPT_ELEMENT_SIZE < PQ_SHRINCS_SIG_SIZE_MAX + 1; n++)
+            scriptSig << std::vector<unsigned char>();
+    }
     PushSplit(scriptSig, pubkey);
     // a bare output holds the script itself
     if (!fBare)

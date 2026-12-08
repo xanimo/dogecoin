@@ -4,10 +4,13 @@
 
 #include "crypto/shrincs.h"
 
+#include "crypto/hmac_sha256.h"
 #include "crypto/sha256.h"
+#include "support/cleanse.h"
 
 #include <stdint.h>
 #include <string.h>
+#include <vector>
 
 namespace
 {
@@ -38,9 +41,12 @@ enum AddressType {
     SL_XMSS_TREE = 2,
     SL_FORS_TREE = 3,
     SL_FORS_ROOTS = 4,
+    SL_WOTS_PRF = 5,
+    SL_FORS_PRF = 6,
     SF_WOTS_HASH = 16,
     SF_WOTS_PK = 17,
     SF_TREE = 18,
+    SF_WOTS_PRF = 21,
     SF_WOTS_GRIND = 22,
 };
 
@@ -101,16 +107,22 @@ void Nibbles(unsigned int* out, const unsigned char* in, unsigned int count)
     for (unsigned int i = 0; i < count; i++) out[i] = (in[i / 2] >> (i % 2 ? 0 : 4)) & 15;
 }
 
-/** The WOTS-TW public key a signature of a 16-byte message leads to. */
-void WotsTwPublicKey(const Hasher& hash, unsigned char out[N], const unsigned char* sig, const unsigned char message[N], unsigned int layer, uint64_t tree, uint32_t keypair)
+/** Where each WOTS-TW chain is opened for a 16-byte message: its 32 digits and the 3 of their checksum. */
+void WotsTwSteps(unsigned int steps[TW_CHAINS], const unsigned char message[N])
 {
-    unsigned int steps[TW_CHAINS];
     Nibbles(steps, message, 32);
     unsigned int checksum = 32 * CHAIN_END;
     for (unsigned int i = 0; i < 32; i++) checksum -= steps[i];
     steps[32] = (checksum >> 8) & 15;
     steps[33] = (checksum >> 4) & 15;
     steps[34] = checksum & 15;
+}
+
+/** The WOTS-TW public key a signature of a 16-byte message leads to. */
+void WotsTwPublicKey(const Hasher& hash, unsigned char out[N], const unsigned char* sig, const unsigned char message[N], unsigned int layer, uint64_t tree, uint32_t keypair)
+{
+    unsigned int steps[TW_CHAINS];
+    WotsTwSteps(steps, message);
 
     unsigned char ends[N * TW_CHAINS];
     for (unsigned int i = 0; i < TW_CHAINS; i++) {
@@ -155,6 +167,98 @@ void MessageDigest(unsigned char out[32], const unsigned char* R, const unsigned
     CSHA256().Write(R, N).Write(pkSeed, N).Write(inner, sizeof(inner)).Write(tail, taillen).Finalize(out);
 }
 
+/** The WOTS-TW chains of a key pair, each run to stops[i], or to its end for the public values. */
+void WotsTwChains(const Hasher& hash, unsigned char out[N * TW_CHAINS], const unsigned char* skSeed, const unsigned int* stops, unsigned int layer, uint64_t tree, uint32_t keypair)
+{
+    for (unsigned int i = 0; i < TW_CHAINS; i++) {
+        unsigned char* node = out + N * i;
+        hash(node, Address(layer, tree, SL_WOTS_PRF, keypair, i), skSeed, N);
+        const unsigned int stop = stops ? stops[i] : CHAIN_END;
+        for (unsigned int j = 0; j < stop; j++) hash(node, Address(layer, tree, SL_WOTS_HASH, keypair, i, j), node, N);
+    }
+}
+
+/**
+ * The root of a Merkle tree over count leaves, a power of two, which are overwritten.
+ * If path is given it gets the sibling of leaf at each level. The parent of the
+ * nodes 2i and 2i + 1 at a level is hashed under parent(level + 1, i).
+ */
+template <typename Parent>
+void MerkleRoot(const Hasher& hash, unsigned char root[N], unsigned char* nodes, uint32_t count, uint32_t leaf, unsigned char* path, const Parent& parent)
+{
+    for (unsigned int level = 0; count > 1; level++, count >>= 1, leaf >>= 1) {
+        if (path) memcpy(path + N * level, nodes + N * (leaf ^ 1), N);
+        for (uint32_t i = 0; i < count / 2; i++) hash(nodes + N * i, parent(level + 1, i), nodes + 2 * N * i, 2 * N);
+    }
+    memcpy(root, nodes, N);
+}
+
+struct XmssParent {
+    unsigned int layer;
+    uint64_t tree;
+    Address operator()(unsigned int height, uint32_t index) const { return Address(layer, tree, SL_XMSS_TREE, 0, height, index); }
+};
+
+struct ForsParent {
+    uint64_t tree;
+    uint32_t keypair;
+    uint32_t first; // index of the tree's first leaf
+    Address operator()(unsigned int height, uint32_t index) const { return Address(0, tree, SL_FORS_TREE, keypair, height, (first >> height) + index); }
+};
+
+/** The root of one XMSS tree, and if sig is given the signature of message by its leaf. */
+void XmssSign(const Hasher& hash, unsigned char root[N], unsigned char* sig, const unsigned char* message, const unsigned char* skSeed, unsigned int layer, uint64_t tree, uint32_t leaf)
+{
+    const uint32_t count = 1u << XMSS_HEIGHT;
+    unsigned char leaves[N << XMSS_HEIGHT], ends[N * TW_CHAINS];
+    for (uint32_t i = 0; i < count; i++) {
+        WotsTwChains(hash, ends, skSeed, NULL, layer, tree, i);
+        hash(leaves + N * i, Address(layer, tree, SL_WOTS_PK, i), ends, sizeof(ends));
+    }
+    if (sig) {
+        unsigned int steps[TW_CHAINS];
+        WotsTwSteps(steps, message);
+        WotsTwChains(hash, sig, skSeed, steps, layer, tree, leaf);
+    }
+    const XmssParent parent = {layer, tree};
+    MerkleRoot(hash, root, leaves, count, leaf, sig ? sig + N * TW_CHAINS : NULL, parent);
+}
+
+/** The FORS signature of the 17-byte digest and the public key it leads to. */
+void ForsSign(const Hasher& hash, unsigned char pk[N], unsigned char* sig, const unsigned char* digest, const unsigned char* skSeed, uint64_t tree, uint32_t keypair)
+{
+    const uint32_t count = 1u << FORS_HEIGHT;
+    std::vector<unsigned char> leaves(N * count);
+    unsigned char roots[N * FORS_TREES], secret[N];
+    for (unsigned int i = 0; i < FORS_TREES; i++) {
+        uint32_t leaf = 0;
+        for (unsigned int bit = i * FORS_HEIGHT; bit < (i + 1) * FORS_HEIGHT; bit++) {
+            leaf = (leaf << 1) | ((digest[bit / 8] >> (7 - bit % 8)) & 1);
+        }
+        const uint32_t first = i << FORS_HEIGHT;
+        unsigned char* part = sig + i * N * (FORS_HEIGHT + 1);
+        for (uint32_t j = 0; j < count; j++) {
+            hash(secret, Address(0, tree, SL_FORS_PRF, keypair, 0, first + j), skSeed, N);
+            if (j == leaf) memcpy(part, secret, N);
+            hash(leaves.data() + N * j, Address(0, tree, SL_FORS_TREE, keypair, 0, first + j), secret, N);
+        }
+        const ForsParent parent = {tree, keypair, first};
+        MerkleRoot(hash, roots + N * i, leaves.data(), count, leaf, part + N, parent);
+    }
+    memory_cleanse(secret, sizeof(secret));
+    hash(pk, Address(0, tree, SL_FORS_ROOTS, keypair), roots, sizeof(roots));
+}
+
+/** What the stateless path reads from a message digest. */
+void SplitDigest(const unsigned char digest[32], uint64_t& tree, uint32_t& leaf)
+{
+    // 17 bytes for FORS, then 36 bits of tree index and 9 of leaf index.
+    tree = 0;
+    for (unsigned int i = 0; i < 5; i++) tree = (tree << 8) | digest[FORS_DIGEST + i];
+    tree &= ((uint64_t)1 << (XMSS_HEIGHT * (LAYERS - 1))) - 1;
+    leaf = (((uint32_t)digest[FORS_DIGEST + 5] << 8) | digest[FORS_DIGEST + 6]) & ((1u << XMSS_HEIGHT) - 1);
+}
+
 bool VerifyStateless(const unsigned char* pkSeed, const unsigned char* slRoot, const unsigned char* sfRoot,
                      const unsigned char* msg, size_t msglen, const unsigned char* ctx, size_t ctxlen, const unsigned char* sig)
 {
@@ -168,11 +272,9 @@ bool VerifyStateless(const unsigned char* pkSeed, const unsigned char* slRoot, c
     unsigned char digest[32];
     MessageDigest(digest, sig, pkSeed, slRoot, bound, 2 + ctxlen + N, msg, msglen, PAD, sizeof(PAD));
 
-    // 17 bytes for FORS, then 36 bits of tree index and 9 of leaf index.
-    uint64_t tree = 0;
-    for (unsigned int i = 0; i < 5; i++) tree = (tree << 8) | digest[FORS_DIGEST + i];
-    tree &= ((uint64_t)1 << (XMSS_HEIGHT * (LAYERS - 1))) - 1;
-    uint32_t leaf = (((uint32_t)digest[FORS_DIGEST + 5] << 8) | digest[FORS_DIGEST + 6]) & ((1u << XMSS_HEIGHT) - 1);
+    uint64_t tree;
+    uint32_t leaf;
+    SplitDigest(digest, tree, leaf);
 
     const Hasher hash(pkSeed);
     unsigned char node[N];
@@ -263,4 +365,75 @@ bool ShrincsVerify(const unsigned char* pk, size_t pklen,
     const unsigned char *pkSeed = pk, *slRoot = pk + N, *sfRoot = pk + 2 * N;
     if (sig[0] == TREE_HEIGHT) return VerifyStateless(pkSeed, slRoot, sfRoot, msg, msglen, ctx, ctxlen, sig + 1);
     return VerifyStateful(pkSeed, slRoot, sfRoot, msg, msglen, ctx, ctxlen, sig);
+}
+
+void ShrincsKeyGen(const unsigned char seed[SHRINCS_SEED_BYTES], unsigned char pk[SHRINCS_PUBLICKEY_BYTES], unsigned char sk[SHRINCS_SECRETKEY_BYTES])
+{
+    const unsigned char *skSeed = seed, *pkSeed = seed + 2 * N;
+    const Hasher hash(pkSeed);
+    unsigned char slRoot[N], sfRoot[N], ends[N * C_CHAINS];
+    XmssSign(hash, slRoot, NULL, NULL, skSeed, LAYERS - 1, 0, 0);
+
+    // The stateful tree is one WOTS+C key at the root, which is never used.
+    for (unsigned int i = 0; i < C_CHAINS; i++) {
+        unsigned char* node = ends + N * i;
+        hash(node, Address(TREE_HEIGHT, 0, SF_WOTS_PRF, 0, i), skSeed, N);
+        for (unsigned int j = 0; j < CHAIN_END; j++) hash(node, Address(TREE_HEIGHT, 0, SF_WOTS_HASH, 0, i, j), node, N);
+    }
+    hash(sfRoot, Address(TREE_HEIGHT, 0, SF_WOTS_PK), ends, sizeof(ends));
+
+    memcpy(pk, pkSeed, N);
+    memcpy(pk + N, slRoot, N);
+    memcpy(pk + 2 * N, sfRoot, N);
+    memcpy(sk, seed, 3 * N);
+    memcpy(sk + 3 * N, slRoot, N);
+    sk[4 * N] = 0;
+    sk[4 * N + 1] = 0;
+    memcpy(sk + 4 * N + 2, sfRoot, N);
+}
+
+bool ShrincsSignStateless(const unsigned char sk[SHRINCS_SECRETKEY_BYTES],
+                          const unsigned char* msg, size_t msglen,
+                          const unsigned char* ctx, size_t ctxlen,
+                          const unsigned char* optrand,
+                          unsigned char sig[SHRINCS_STATELESS_SIG_BYTES])
+{
+    const unsigned char *skSeed = sk, *skPrf = sk + N, *pkSeed = sk + 2 * N, *slRoot = sk + 3 * N, *sfRoot = sk + 4 * N + 2;
+    // shape 0 or 1, and a balanced tree no deeper than 64
+    if (ctxlen > SHRINCS_CONTEXT_BYTES_MAX || sk[4 * N] > 1 || (sk[4 * N] == 1 && sk[4 * N + 1] > 64)) return false;
+
+    unsigned char bound[2 + SHRINCS_CONTEXT_BYTES_MAX + N];
+    bound[0] = 0;
+    bound[1] = (unsigned char)ctxlen;
+    if (ctxlen) memcpy(bound + 2, ctx, ctxlen);
+    memcpy(bound + 2 + ctxlen, sfRoot, N);
+
+    // R = HMAC(sk_prf, optrand || 0 || len(ctx) || ctx || sf_root || msg), with pk_seed for no optrand
+    unsigned char mac[CHMAC_SHA256::OUTPUT_SIZE];
+    CHMAC_SHA256 prf(skPrf, N);
+    prf.Write(optrand ? optrand : pkSeed, N).Write(bound, 2 + ctxlen + N);
+    if (msglen) prf.Write(msg, msglen);
+    prf.Finalize(mac);
+    sig[0] = TREE_HEIGHT;
+    unsigned char* R = sig + 1;
+    memcpy(R, mac, N);
+    memory_cleanse(mac, sizeof(mac));
+
+    static const unsigned char PAD[4] = {0};
+    unsigned char digest[32];
+    MessageDigest(digest, R, pkSeed, slRoot, bound, 2 + ctxlen + N, msg, msglen, PAD, sizeof(PAD));
+    uint64_t tree;
+    uint32_t leaf;
+    SplitDigest(digest, tree, leaf);
+
+    const Hasher hash(pkSeed);
+    unsigned char node[N];
+    ForsSign(hash, node, R + N, digest, skSeed, tree, leaf);
+    unsigned char* layerSig = R + N + FORS_SIG;
+    for (unsigned int layer = 0; layer < LAYERS; layer++, layerSig += XMSS_SIG) {
+        XmssSign(hash, node, layerSig, node, skSeed, layer, tree, leaf);
+        leaf = (uint32_t)tree & ((1u << XMSS_HEIGHT) - 1);
+        tree >>= XMSS_HEIGHT;
+    }
+    return memcmp(node, slRoot, N) == 0;
 }
