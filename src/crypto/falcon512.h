@@ -41,11 +41,10 @@ bool Falcon512Sign(const unsigned char* sk,
                    unsigned char* sig, size_t* siglen);
 
 /**
- * The first half of key generation (specification algorithm 5, lines 1 to 9),
- * until the NTRU solver is in place: the first count pairs (f, g) a 48-byte
- * seed gives that pass every check before the solve, each with h = g / f.
- * f, g and h take 512 values per pair.
+ * Generate a key pair from a 48-byte seed (specification algorithm 4): 897
+ * bytes at pk and 1281 at sk. The keys are those the Falcon reference code
+ * gives for the seed.
  */
-void Falcon512KeyGenCandidates(const unsigned char* seed, unsigned int count, int8_t* f, int8_t* g, uint16_t* h);
+void Falcon512KeyGen(const unsigned char* seed, unsigned char* pk, unsigned char* sk);
 
 #endif // DOGECOIN_CRYPTO_FALCON512_H_STANDALONE
