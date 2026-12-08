@@ -11,6 +11,7 @@ $(package)_cmake_system_darwin=Darwin
 $(package)_cmake_processor_arm=armv7
 
 define $(package)_build_cmds
+	export PATH="$(build_prefix)/bin:$$$$PATH" && \
 	mkdir -p build && cd build && \
 	command -v $($(package)_ar) >/dev/null && command -v $($(package)_ranlib) >/dev/null && \
 	CC="$($(package)_cc)" CXX="$($(package)_cxx)" \
