@@ -101,4 +101,6 @@ if (!CFalcon512Verify(pk, msg, sizeof(msg) - 1, sig)) {
 
 The Falcon-512 implementation is distributed under the MIT License, see `COPYING`.
 
-Falcon was designed by the Falcon Project. The reference implementation is by Thomas Pornin.
+Falcon was designed by the Falcon Project. The reference implementation is by Thomas Pornin
+and is under the same licence, Copyright (c) 2017-2019 Falcon Project. `src/crypto/falcon512*.cpp`
+follow its arithmetic and carry that notice.
