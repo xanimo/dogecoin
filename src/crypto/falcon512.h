@@ -6,6 +6,7 @@
 #define DOGECOIN_CRYPTO_FALCON512_H_STANDALONE
 
 #include <stddef.h>
+#include <stdint.h>
 
 static const size_t FALCON512_VERIFY_PUBLICKEY_BYTES = 897;
 static const size_t FALCON512_VERIFY_PADDED_SIG_BYTES = 666;
@@ -38,5 +39,13 @@ bool Falcon512Sign(const unsigned char* sk,
                    const unsigned char* msg, size_t msglen,
                    const unsigned char* nonce, const unsigned char* seed,
                    unsigned char* sig, size_t* siglen);
+
+/**
+ * The first half of key generation (specification algorithm 5, lines 1 to 9),
+ * until the NTRU solver is in place: the first count pairs (f, g) a 48-byte
+ * seed gives that pass every check before the solve, each with h = g / f.
+ * f, g and h take 512 values per pair.
+ */
+void Falcon512KeyGenCandidates(const unsigned char* seed, unsigned int count, int8_t* f, int8_t* g, uint16_t* h);
 
 #endif // DOGECOIN_CRYPTO_FALCON512_H_STANDALONE

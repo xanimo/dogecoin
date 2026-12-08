@@ -22,6 +22,7 @@
 
 #include "crypto/aes.h"
 #include "crypto/falcon.h"
+#include "crypto/falcon512.h"
 #include "data/falcon512_kat.json.h"
 #include "random.h"
 #include "test/test_bitcoin.h"
@@ -430,6 +431,38 @@ BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
         sig.insert(sig.end(), sm.begin() + 2, sm.begin() + 2 + FALCON512_NONCE_BYTES);
         sig.insert(sig.end(), sm.end() - (nSigLen - 1), sm.end());
         BOOST_CHECK_MESSAGE(CFalcon512Verify(pk, msg.data(), msg.size(), sig), "verify, entry " << idx);
+
+        // the standalone sampler finds the published f, g and h among the first pairs the seed gives:
+        // the first, unless the NTRU solve rejected it
+        {
+            unsigned char kgseed[48];
+            katDrbg.Init(seed.data());
+            katDrbg.Generate(kgseed, sizeof(kgseed));
+            const unsigned int nPairs = 4;
+            std::vector<int8_t> f(nPairs * 512), g(nPairs * 512);
+            std::vector<uint16_t> h(nPairs * 512);
+            Falcon512KeyGenCandidates(kgseed, nPairs, f.data(), g.data(), h.data());
+            bool fFound = false;
+            for (unsigned int c = 0; c < nPairs && !fFound; c++) {
+                // sk is a header byte, then f and g in 6 bits each; pk is a header byte, then h in 14 bits
+                std::vector<unsigned char> fg(1, 0x59), hh(1, 0x09);
+                uint32_t acc = 0;
+                int bits = 0;
+                for (unsigned int i = 0; i < 1024; i++) {
+                    const int8_t v = i < 512 ? f[c * 512 + i] : g[c * 512 + i - 512];
+                    acc = (acc << 6) | ((uint32_t)v & 63);
+                    for (bits += 6; bits >= 8; bits -= 8) fg.push_back((unsigned char)(acc >> (bits - 8)));
+                }
+                acc = 0;
+                bits = 0;
+                for (unsigned int i = 0; i < 512; i++) {
+                    acc = (acc << 14) | h[c * 512 + i];
+                    for (bits += 14; bits >= 8; bits -= 8) hh.push_back((unsigned char)(acc >> (bits - 8)));
+                }
+                fFound = std::equal(fg.begin(), fg.end(), sk.begin()) && hh == pk;
+            }
+            BOOST_CHECK_MESSAGE(fFound, "f, g and h, entry " << idx);
+        }
 
         // key generation and signing from the seed give the same key pair and the same signature
         katDrbg.Init(seed.data());

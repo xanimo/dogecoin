@@ -655,3 +655,142 @@ bool Falcon512Sign(const unsigned char* sk,
     *siglen = 1 + NONCE + len;
     return true;
 }
+
+namespace
+{
+const Fpr FPR_Q = 0x40c8008000000000ULL;     // 12289
+const Fpr BNORM_MAX = 0x40d06d9a5fd8adacULL; // 16822.4121 = (1.17 sqrt(q))^2
+
+uint64_t Next63(CShake& rng, uint32_t* top)
+{
+    unsigned char b[8];
+    rng.Squeeze(b, 8);
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | b[i];
+    if (top) *top = (uint32_t)(v >> 63);
+    return v & ~((uint64_t)1 << 63);
+}
+
+/**
+ * A coefficient of f or g: the sum of two samples of deviation
+ * 1.17 sqrt(q / 2048), each read off a cumulative table with 126 bits. The
+ * first 63 bits decide whether the sample is zero and the second 63 which
+ * nonzero magnitude it has.
+ */
+int SmallGauss(CShake& rng)
+{
+    static const uint64_t TABLE[27] = {
+        1283868770400643928ULL, 6416574995475331444ULL, 4078260278032692663ULL,
+        2353523259288686585ULL, 1227179971273316331ULL, 575931623374121527ULL,
+        242543240509105209ULL, 91437049221049666ULL, 30799446349977173ULL,
+        9255276791179340ULL, 2478152334826140ULL, 590642893610164ULL,
+        125206034929641ULL, 23590435911403ULL, 3948334035941ULL,
+        586753615614ULL, 77391054539ULL, 9056793210ULL,
+        940121950ULL, 86539696ULL, 7062824ULL,
+        510971ULL, 32764ULL, 1862ULL,
+        94ULL, 4ULL, 0ULL,
+    };
+    int sum = 0;
+    for (int draw = 0; draw < 2; draw++) {
+        uint32_t neg;
+        uint64_t r = Next63(rng, &neg);
+        uint32_t found = (uint32_t)((r - TABLE[0]) >> 63);
+        r = Next63(rng, NULL);
+        uint32_t v = 0;
+        for (uint32_t k = 1; k < 27; k++) {
+            const uint32_t reached = (uint32_t)((r - TABLE[k]) >> 63) ^ 1;
+            v |= k & (0 - (reached & (found ^ 1)));
+            found |= reached;
+        }
+        sum += (int32_t)((v ^ (0 - neg)) + neg);
+    }
+    return sum;
+}
+
+/** N coefficients whose sum is odd: the last is drawn again until it is. */
+void SmallPoly(CShake& rng, int8_t p[N])
+{
+    unsigned int parity = 0;
+    for (unsigned int i = 0; i < N; i++) {
+        int v;
+        do {
+            v = SmallGauss(rng);
+        } while (v < -127 || v > 127 || (i == N - 1 && ((parity ^ (unsigned int)v) & 1) == 0));
+        parity ^= (unsigned int)v & 1;
+        p[i] = (int8_t)v;
+    }
+}
+
+/**
+ * Draw f and g until they fit in six bits, are short, have a short
+ * Gram-Schmidt dual (q adj(g), -q adj(f)) / (f adj(f) + g adj(g)), and f is
+ * invertible modulo q. h = g / f.
+ */
+void DrawFG(CShake& rng, int8_t f[N], int8_t g[N], uint32_t h[N])
+{
+    struct Scratch {
+        Fpr a[N], b[N], inv[N];
+        uint32_t d[N];
+        ~Scratch() { wipe(this, 0, sizeof(*this)); }
+    } t;
+    for (;;) {
+        SmallPoly(rng, f);
+        SmallPoly(rng, g);
+
+        uint32_t wide = 0, norm = 0;
+        for (unsigned int i = 0; i < N; i++) {
+            wide |= ((uint32_t)(f[i] + 31) | (uint32_t)(31 - f[i]) | (uint32_t)(g[i] + 31) | (uint32_t)(31 - g[i])) >> 31;
+            norm += (uint32_t)(f[i] * f[i]) + (uint32_t)(g[i] * g[i]);
+        }
+        if (wide | (norm >= 16823)) continue;
+
+        for (unsigned int i = 0; i < N; i++) {
+            t.a[i] = FprOf(f[i]);
+            t.b[i] = FprOf(g[i]);
+        }
+        FalconFFT(t.a, LOGN);
+        FalconFFT(t.b, LOGN);
+        FalconPolyInvNorm2(t.inv, t.a, t.b, LOGN);
+        FalconPolyAdj(t.a, LOGN);
+        FalconPolyAdj(t.b, LOGN);
+        FalconPolyMulConst(t.a, FPR_Q, LOGN);
+        FalconPolyMulConst(t.b, FPR_Q, LOGN);
+        FalconPolyMulReal(t.a, t.inv, LOGN);
+        FalconPolyMulReal(t.b, t.inv, LOGN);
+        FalconInvFFT(t.a, LOGN);
+        FalconInvFFT(t.b, LOGN);
+        Fpr bnorm = 0;
+        for (unsigned int i = 0; i < N; i++) {
+            bnorm = FprAdd(bnorm, FprSqr(t.a[i]));
+            bnorm = FprAdd(bnorm, FprSqr(t.b[i]));
+        }
+        if (!FprLt(bnorm, BNORM_MAX)) continue;
+
+        uint32_t zero = 0;
+        for (unsigned int i = 0; i < N; i++) {
+            t.d[i] = FromSmall(f[i]);
+            h[i] = FromSmall(g[i]);
+        }
+        NTT(t.d);
+        NTT(h);
+        for (unsigned int i = 0; i < N; i++) {
+            zero |= (t.d[i] - 1) >> 31;
+            h[i] = MulQ(h[i], PowQ(t.d[i], Q - 2));
+        }
+        if (zero) continue;
+        InvNTT(h);
+        return;
+    }
+}
+} // namespace
+
+void Falcon512KeyGenCandidates(const unsigned char* seed, unsigned int count, int8_t* f, int8_t* g, uint16_t* h)
+{
+    CShake rng(CShake::SHAKE256_RATE);
+    rng.Absorb(seed, 48);
+    for (unsigned int c = 0; c < count; c++) {
+        uint32_t hh[N];
+        DrawFG(rng, f + c * N, g + c * N, hh);
+        for (unsigned int i = 0; i < N; i++) h[c * N + i] = (uint16_t)hh[i];
+    }
+}
