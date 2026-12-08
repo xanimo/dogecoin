@@ -5,8 +5,8 @@
 #include "crypto/falcon.h"
 #include "crypto/falcon512_verify.h"
 #include "crypto/mldsa.h"
-#include "crypto/mldsa44_verify.h"
-#include "crypto/slhdsa_sha2_128s_verify.h"
+#include "crypto/mldsa44.h"
+#include "crypto/slhdsa_sha2_128s.h"
 #include "crypto/sphincs.h"
 #include "data/mldsa44.json.h"
 #include "data/slhdsa_sha2_128s.json.h"
@@ -14,6 +14,11 @@
 #include "utilstrencodings.h"
 
 #include <univalue.h>
+
+extern "C" {
+#include "crypto/mldsa/api.h"
+#include "crypto/sphincs/api.h"
+}
 
 #include <boost/test/unit_test.hpp>
 
@@ -95,7 +100,7 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_differential)
         for (size_t i = 0; i < msg.size(); i++) msg[i] = (unsigned char)Next();
         for (size_t i = 0; i < ctx.size(); i++) ctx[i] = (unsigned char)Next();
         BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig, ctx.data(), ctx.size(), zero));
-        BOOST_REQUIRE_EQUAL(sig.size(), MLDSA44_VERIFY_SIG_BYTES);
+        BOOST_REQUIRE_EQUAL(sig.size(), MLDSA44_SIG_BYTES);
         BOOST_CHECK(NewMLDSA(pk, msg, ctx, sig));
 
         for (unsigned int i = 0; i < 500; i++) {
@@ -194,7 +199,7 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
     const Bytes pk = kp.GetPubKey();
     Bytes sig;
     BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
-    BOOST_REQUIRE_EQUAL(sig.size(), SLHDSA_SHA2_128S_VERIFY_SIG_BYTES);
+    BOOST_REQUIRE_EQUAL(sig.size(), SLHDSA_SHA2_128S_SIG_BYTES);
     BOOST_CHECK(SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size()));
     BOOST_CHECK(OldSLHDSA(pk, msg, sig));
 

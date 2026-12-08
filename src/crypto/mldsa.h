@@ -3,9 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 /**
- * ML-DSA-44 (FIPS 204) signatures: PQClean's clean implementation for key
- * generation and signing, mldsa44_verify for verification, checked against
- * the NIST ACVP vectors in mldsa_tests. Sign and Verify are the pure
+ * ML-DSA-44 (FIPS 204) signatures, implemented in mldsa44.cpp and checked
+ * against the NIST ACVP vectors in mldsa_tests. Sign and Verify are the pure
  * interface with an empty context string. Signing is hedged unless given rnd.
  *
  * Public key 1,312 bytes, secret key 2,560, signature 2,420, seed 32.
@@ -19,18 +18,12 @@
 #include <string.h>
 #include <vector>
 
-#include "crypto/mldsa44_verify.h"
+#include "crypto/mldsa44.h"
 #include "support/cleanse.h"
 
 extern "C" {
-#include "crypto/mldsa/api.h"
+#include "crypto/falcon/randombytes.h"
 }
-
-static const size_t MLDSA44_PUBLICKEY_BYTES = PQCLEAN_MLDSA44_CLEAN_CRYPTO_PUBLICKEYBYTES;
-static const size_t MLDSA44_SECRETKEY_BYTES = PQCLEAN_MLDSA44_CLEAN_CRYPTO_SECRETKEYBYTES;
-static const size_t MLDSA44_SIG_BYTES = PQCLEAN_MLDSA44_CLEAN_CRYPTO_BYTES;
-static const size_t MLDSA44_SEED_BYTES = 32;
-static const size_t MLDSA44_RND_BYTES = 32;
 
 class CMLDSA44KeyPair
 {
@@ -42,11 +35,19 @@ public:
     CMLDSA44KeyPair() : fValid(false) {}
     ~CMLDSA44KeyPair() { memory_cleanse(sk, sizeof(sk)); }
 
-    bool Generate() { return fValid = PQCLEAN_MLDSA44_CLEAN_crypto_sign_keypair(pk, sk) == 0; }
+    bool Generate()
+    {
+        unsigned char seed[MLDSA44_SEED_BYTES];
+        PQCLEAN_randombytes(seed, sizeof(seed));
+        MLDSA44KeyGen(seed, pk, sk);
+        memory_cleanse(seed, sizeof(seed));
+        return fValid = true;
+    }
 
     bool GenerateFromSeed(const unsigned char* seed)
     {
-        return fValid = PQCLEAN_MLDSA44_CLEAN_crypto_sign_seed_keypair(pk, sk, seed) == 0;
+        MLDSA44KeyGen(seed, pk, sk);
+        return fValid = true;
     }
 
     void SetKeys(const unsigned char* pubkey, const unsigned char* seckey)
@@ -61,15 +62,13 @@ public:
               const unsigned char* ctx = NULL, size_t ctxlen = 0, const unsigned char* rnd = NULL) const
     {
         if (!fValid) return false;
+        unsigned char fresh[MLDSA44_RND_BYTES];
+        if (!rnd) PQCLEAN_randombytes(fresh, sizeof(fresh));
         sig.resize(MLDSA44_SIG_BYTES);
-        size_t siglen = 0;
-        int ret = rnd ? PQCLEAN_MLDSA44_CLEAN_crypto_sign_signature_ctx_rnd(sig.data(), &siglen, msg, msglen, ctx, ctxlen, rnd, sk)
-                      : PQCLEAN_MLDSA44_CLEAN_crypto_sign_signature_ctx(sig.data(), &siglen, msg, msglen, ctx, ctxlen, sk);
-        if (ret != 0 || siglen != MLDSA44_SIG_BYTES) {
-            sig.clear();
-            return false;
-        }
-        return true;
+        const bool ok = MLDSA44Sign(sk, msg, msglen, ctx, ctxlen, rnd ? rnd : fresh, sig.data());
+        memory_cleanse(fresh, sizeof(fresh));
+        if (!ok) sig.clear();
+        return ok;
     }
 
     std::vector<unsigned char> GetPubKey() const { return std::vector<unsigned char>(pk, pk + sizeof(pk)); }

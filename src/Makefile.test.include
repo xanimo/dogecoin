@@ -72,7 +72,8 @@ JSON_TEST_FILES = \
   test/data/sighash.json \
   test/data/falcon512_kat.json \
   test/data/slhdsa_sha2_128s.json \
-  test/data/mldsa44.json
+  test/data/mldsa44.json \
+  test/data/slhdsa_sha2_128s_siggen.json
 
 RAW_TEST_FILES =
 
@@ -106,6 +107,7 @@ BITCOIN_TESTS =\
   test/sphincs_tests.cpp \
   test/mldsa_tests.cpp \
   test/pqverify_tests.cpp \
+  test/pqsign_tests.cpp \
   test/getarg_tests.cpp \
   test/hash_tests.cpp \
   test/key_tests.cpp \

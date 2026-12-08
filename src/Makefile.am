@@ -283,10 +283,10 @@ crypto_libdogecoin_crypto_a_SOURCES = \
   crypto/falcon.h \
   crypto/falcon512_verify.cpp \
   crypto/falcon512_verify.h \
-  crypto/mldsa44_verify.cpp \
-  crypto/mldsa44_verify.h \
-  crypto/slhdsa_sha2_128s_verify.cpp \
-  crypto/slhdsa_sha2_128s_verify.h \
+  crypto/mldsa44.cpp \
+  crypto/mldsa44.h \
+  crypto/slhdsa_sha2_128s.cpp \
+  crypto/slhdsa_sha2_128s.h \
   crypto/shake.cpp \
   crypto/shake.h \
   crypto/mldsa/api.h \
