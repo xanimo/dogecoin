@@ -7,7 +7,7 @@ import hashlib
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
-from test_framework.mininode import CTransaction, FromHex, ToHex
+from test_framework.mininode import CTransaction, CTxOut, COIN, FromHex, ToHex
 from test_framework.script import CScript, OP_NOP9, OP_2DROP, OP_1
 from test_framework.blocktools import create_block, create_coinbase
 
@@ -18,11 +18,11 @@ class CheckSigPQShrincsTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
         self.setup_clean_chain = True
-        self.num_nodes = 2
+        self.num_nodes = 4
 
     def setup_network(self, split=False):
         # node 0 does not accept SHRINCS and node 1 does
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, [['-checksigpqshrincs=0'], []])
+        self.nodes = start_nodes(2, self.options.tmpdir, [['-checksigpqshrincs=0'], []])
         connect_nodes_bi(self.nodes, 0, 1)
         self.is_network_split = False
         self.sync_all()
@@ -94,6 +94,19 @@ class CheckSigPQShrincsTest(BitcoinTestFramework):
         self.sync_all()
         assert_equal(on.getrawtransaction(spent, 1)['confirmations'], 1)
         assert_equal(off.getbestblockhash(), on.getbestblockhash())
+
+        # a bare SHRINCS output is standard only where SHRINCS is accepted
+        tx = CTransaction()
+        tx.vout.append(CTxOut(10 * COIN, redeem))
+        bare = on.signrawtransaction(on.fundrawtransaction(ToHex(tx))['hex'])['hex']
+        self.nodes.append(start_node(2, self.options.tmpdir, ['-checksigpqshrincs=0', '-acceptnonstdtxn=0']))
+        self.nodes.append(start_node(3, self.options.tmpdir, ['-acceptnonstdtxn=0']))
+        for strict in self.nodes[2:]:
+            connect_nodes_bi(self.nodes, 1, self.nodes.index(strict))
+        sync_blocks(self.nodes)
+        assert_raises_jsonrpc(-26, "scriptpubkey", self.nodes[2].sendrawtransaction, bare)
+        txid = self.nodes[3].sendrawtransaction(bare)
+        assert txid in self.nodes[3].getrawmempool()
 
 
 if __name__ == '__main__':

@@ -942,6 +942,12 @@ BOOST_AUTO_TEST_CASE(shrincs)
         BOOST_CHECK(IsPQSpend(scriptSig));
         BOOST_CHECK(IsPQSpend(scriptSig, false));
         BOOST_CHECK(!IsPQSpend(scriptSig, true, false));
+        // the bare output is standard only where SHRINCS is accepted
+        txnouttype type;
+        BOOST_CHECK(!IsStandard(s.redeemScript, type, false, true, true, false));
+        BOOST_CHECK_EQUAL(type, TX_PQ);
+        BOOST_CHECK(IsStandard(s.redeemScript, type, false, true, false, true));
+        BOOST_CHECK(!IsStandard(s.redeemScript, type, false, false, true, true));
         BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
         BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_SHRINCS_SIGOPS);
         BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, false), 0U);

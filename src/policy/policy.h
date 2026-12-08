@@ -111,12 +111,12 @@ static const unsigned int STANDARD_NOT_MANDATORY_VERIFY_FLAGS = STANDARD_SCRIPT_
 static const unsigned int STANDARD_LOCKTIME_VERIFY_FLAGS = LOCKTIME_VERIFY_SEQUENCE |
                                                            LOCKTIME_MEDIAN_TIME_PAST;
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false);
+bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false, const bool pqShrincs = false);
     /**
      * Check for standard transaction types
      * @return True if all outputs (scriptPubKeys) use only standard transaction forms
      */
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false);
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false, const bool pqShrincs = false);
     /**
      * Check for a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script, a Falcon-512 one only if fFalcon
      * and a SHRINCS one only if fShrincs

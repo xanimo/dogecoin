@@ -32,7 +32,7 @@
      *   DUP CHECKSIG DROP ... repeated 100 times... OP_1
      */
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon)
+bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
     if (!Solver(scriptPubKey, whichType, vSolutions))
@@ -54,8 +54,8 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     else if (!witnessEnabled && (whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH))
         return false;
 
-    // Before the opcode is enforced, and for Falcon-512 where it is not accepted, anyone can spend the output.
-    else if (whichType == TX_PQ && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512)))
+    // Before the opcode is enforced, and for Falcon-512 or SHRINCS where it is not accepted, anyone can spend the output.
+    else if (whichType == TX_PQ && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512) || (!pqShrincs && vSolutions[0][0] == PQ_ALG_SHRINCS)))
         return false;
 
     return whichType != TX_NONSTANDARD;
@@ -83,7 +83,7 @@ bool IsPQSpend(const CScript& scriptSig, bool fFalcon, bool fShrincs)
     return !redeem.empty() && CScript(data.begin(), data.end()) == redeem;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon)
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
@@ -125,7 +125,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     unsigned int nDataOut = 0;
     txnouttype whichType;
     BOOST_FOREACH(const CTxOut& txout, tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled, pqEnabled, pqFalcon)) {
+        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled, pqEnabled, pqFalcon, pqShrincs)) {
             reason = "scriptpubkey";
             return false;
         }
