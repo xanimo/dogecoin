@@ -471,10 +471,12 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 
-/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 only where the chain accepts it */
+/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 and SHRINCS only where the chain accepts them */
 static unsigned int CheckSigPQFlags(const CChainParams& chainparams)
 {
-    return SCRIPT_VERIFY_CHECKSIGPQ | (chainparams.GetConsensus(0).fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0);
+    const Consensus::Params& consensus = chainparams.GetConsensus(0);
+    return SCRIPT_VERIFY_CHECKSIGPQ | (consensus.fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0)
+                                    | (consensus.fCheckSigPQShrincs ? SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS : 0);
 }
 
 unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ)

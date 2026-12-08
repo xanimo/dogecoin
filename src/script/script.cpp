@@ -173,6 +173,8 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
                 n += 1;
             else if (fCommit && lastData[0] == PQ_ALG_MLDSA44)
                 n += PQ_MLDSA44_SIGOPS;
+            else if (fCommit && lastData[0] == PQ_ALG_SHRINCS)
+                n += PQ_SHRINCS_SIGOPS;
             else
                 n += PQ_SPHINCS128S_SIGOPS;
         }

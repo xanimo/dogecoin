@@ -118,9 +118,10 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
      */
 bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false);
     /**
-     * Check for a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script
+     * Check for a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script, a Falcon-512 one only if fFalcon
+     * and a SHRINCS one only if fShrincs
      */
-bool IsPQSpend(const CScript& scriptSig);
+bool IsPQSpend(const CScript& scriptSig, bool fFalcon = true, bool fShrincs = true);
     /**
      * Check for standard transaction types
      * @param[in] mapInputs    Map of previous transactions that have outputs we're spending

@@ -86,6 +86,8 @@ struct Params {
      * standard, FIPS 206, is a draft, so this is set on regtest only.
      */
     bool fCheckSigPQFalcon = false;
+    /** OP_CHECKSIGPQVERIFY takes SHRINCS. Its BIP is a draft, so this is set on regtest only. */
+    bool fCheckSigPQShrincs = false;
     /**
      * OP_CHECKSIGPQVERIFY also activates once blocks with this flag set in
      * the base version reach nMajorityEnforceBlockUpgrade of nMajorityWindow,

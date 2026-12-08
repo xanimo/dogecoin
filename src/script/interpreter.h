@@ -118,6 +118,10 @@ enum
     // Fail OP_CHECKSIGPQVERIFY on a commitment whose algorithm is not known or not accepted
     //
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ = (1U << 18),
+
+    // Accept a SHRINCS commitment in OP_CHECKSIGPQVERIFY
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS = (1U << 19),
 };
 
 /** What a Falcon-512 key signs for OP_CHECKSIGPQVERIFY: the digest framed with PQ_SIG_CONTEXT */

@@ -385,6 +385,11 @@ public:
         consensus.fCheckSigPQFalcon = fFalcon;
     }
 
+    void UpdateCheckSigPQShrincs(bool fShrincs)
+    {
+        consensus.fCheckSigPQShrincs = fShrincs;
+    }
+
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
     // parameter change, or from genesis again when the height is 0.
     void UpdateCheckSigPQHeight(uint32_t nHeight)
@@ -444,6 +449,7 @@ public:
         consensus.fAllowLegacyBlocks = true;
         consensus.fCheckSigPQ = true;
         consensus.fCheckSigPQFalcon = true;
+        consensus.fCheckSigPQShrincs = true;
         // and by blocks of version 4 with flag 0x40 from height 100, for chains started with -checksigpqheight
         consensus.nCheckSigPQStartHeight = 100;
         consensus.nCheckSigPQSignalFlag = 0x40;
@@ -566,4 +572,9 @@ void UpdateRegtestCheckSigPQHeight(uint32_t nHeight)
 void UpdateRegtestCheckSigPQFalcon(bool fFalcon)
 {
     regTestParams.UpdateCheckSigPQFalcon(fFalcon);
+}
+
+void UpdateRegtestCheckSigPQShrincs(bool fShrincs)
+{
+    regTestParams.UpdateCheckSigPQShrincs(fShrincs);
 }

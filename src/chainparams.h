@@ -135,4 +135,9 @@ void UpdateRegtestCheckSigPQHeight(uint32_t nHeight);
  */
 void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
 
+/**
+ * Sets whether regtest accepts SHRINCS in OP_CHECKSIGPQVERIFY.
+ */
+void UpdateRegtestCheckSigPQShrincs(bool fShrincs);
+
 #endif // BITCOIN_CHAINPARAMS_H
