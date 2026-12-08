@@ -6,7 +6,6 @@
 
 #include "crypto/hmac_sha256.h"
 #include "crypto/sha256.h"
-#include "support/cleanse.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -15,6 +14,9 @@
 namespace
 {
 const size_t N = 16;
+
+/** memset through a volatile pointer, which the compiler cannot drop. This file is in the consensus library, which has no memory_cleanse. */
+void* (*const volatile wipe)(void*, int, size_t) = memset;
 
 // Stateless part: SLH-DSA.
 const unsigned int LAYERS = 5;       // d
@@ -245,7 +247,7 @@ void ForsSign(const Hasher& hash, unsigned char pk[N], unsigned char* sig, const
         const ForsParent parent = {tree, keypair, first};
         MerkleRoot(hash, roots + N * i, leaves.data(), count, leaf, part + N, parent);
     }
-    memory_cleanse(secret, sizeof(secret));
+    wipe(secret, 0, sizeof(secret));
     hash(pk, Address(0, tree, SL_FORS_ROOTS, keypair), roots, sizeof(roots));
 }
 
@@ -417,7 +419,7 @@ bool ShrincsSignStateless(const unsigned char sk[SHRINCS_SECRETKEY_BYTES],
     sig[0] = TREE_HEIGHT;
     unsigned char* R = sig + 1;
     memcpy(R, mac, N);
-    memory_cleanse(mac, sizeof(mac));
+    wipe(mac, 0, sizeof(mac));
 
     static const unsigned char PAD[4] = {0};
     unsigned char digest[32];
