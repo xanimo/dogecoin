@@ -5,6 +5,7 @@
 #ifndef DOGECOIN_CRYPTO_FALCON512_NTRU_H
 #define DOGECOIN_CRYPTO_FALCON512_NTRU_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /**
@@ -18,5 +19,13 @@
  * g only through the verdict.
  */
 bool Falcon512SolveNTRU(int8_t F[512], int8_t G[512], const int8_t f[512], const int8_t g[512]);
+
+/**
+ * For tests: called once for every pass of the reduction at depths 8 to 2,
+ * before k (f, g) 2^scale is subtracted from (F, G). len is the limbs of F
+ * and G in use and k has n values.
+ */
+typedef void (*Falcon512NtruTrace)(void* ctx, unsigned int depth, int scale, size_t len, const int32_t* k, size_t n);
+bool Falcon512SolveNTRUTraced(int8_t F[512], int8_t G[512], const int8_t f[512], const int8_t g[512], Falcon512NtruTrace trace, void* ctx);
 
 #endif // DOGECOIN_CRYPTO_FALCON512_NTRU_H

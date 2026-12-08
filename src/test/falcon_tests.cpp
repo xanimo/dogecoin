@@ -24,6 +24,7 @@
 #include "crypto/falcon.h"
 #include "crypto/falcon512.h"
 #include "crypto/falcon512_ntru.h"
+#include "crypto/sha256.h"
 #include "data/falcon512_kat.json.h"
 #include "random.h"
 #include "test/test_bitcoin.h"
@@ -34,6 +35,8 @@
 extern UniValue read_json(const std::string& jsondata);
 
 #include <algorithm>
+#include <cmath>
+#include <map>
 #include <cstring>
 #include <vector>
 
@@ -80,6 +83,50 @@ struct KatDrbg {
 
 KatDrbg katDrbg;
 bool fKatDrbg = false;
+
+void HashTrace(void* ctx, unsigned int depth, int scale, size_t len, const int32_t* k, size_t n)
+{
+    std::vector<unsigned char> buf;
+    const uint32_t head[3] = {depth, (uint32_t)scale, (uint32_t)len};
+    for (size_t i = 0; i < 3 + n; i++) {
+        const uint32_t w = i < 3 ? head[i] : (uint32_t)k[i - 3];
+        for (int b = 0; b < 4; b++) buf.push_back((unsigned char)(w >> (8 * b)));
+    }
+    ((CSHA256*)ctx)->Write(buf.data(), buf.size());
+}
+
+// Pearson's statistic of draws against weights, which need not sum to one. Values of small
+// expectation, and draws with no weight at all, share one cell. True if it is within four
+// deviations of its mean.
+bool FitsDistribution(const std::vector<int>& draws, const std::map<int, double>& weights)
+{
+    double total = 0;
+    for (std::map<int, double>::const_iterator it = weights.begin(); it != weights.end(); ++it) total += it->second;
+    std::map<int, size_t> seen;
+    for (size_t i = 0; i < draws.size(); i++) seen[draws[i]]++;
+    double stat = 0, restExpected = 0;
+    size_t cells = 0, counted = 0;
+    for (std::map<int, double>::const_iterator it = weights.begin(); it != weights.end(); ++it) {
+        const double expected = it->second / total * (double)draws.size();
+        if (expected < 10) {
+            restExpected += expected;
+            continue;
+        }
+        const double d = (double)seen[it->first] - expected;
+        stat += d * d / expected;
+        counted += seen[it->first];
+        cells++;
+    }
+    if (restExpected >= 10) {
+        const double d = (double)(draws.size() - counted) - restExpected;
+        stat += d * d / restExpected;
+        cells++;
+    } else if (draws.size() - counted > 30) {
+        return false;
+    }
+    const double df = (double)cells - 1;
+    return cells > 8 && stat < df + 4 * std::sqrt(2 * df);
+}
 
 // f G - g F modulo x^512 + 1 is the constant 12289
 bool IsNtruSolution(const int8_t* f, const int8_t* g, const int8_t* F, const int8_t* G)
@@ -543,6 +590,97 @@ BOOST_AUTO_TEST_CASE(falcon512_solve_ntru)
             g[i] = (int8_t)(round & 2 ? 126 - (i % 5) : -128 + (i % 7));
         }
         if (Falcon512SolveNTRU(F, G, f, g)) BOOST_CHECK(IsNtruSolution(f, g, F, G));
+    }
+}
+
+// Every pass of the reduction, as the reference code makes it: the scale, the limbs in use and
+// each k. The digest is of 7 solves that a patched copy of the reference agreed with.
+BOOST_AUTO_TEST_CASE(falcon512_ntru_reduction_trace)
+{
+    CSHA256 hasher;
+    for (unsigned char k = 0; k < 4; k++) {
+        unsigned char seed[48], pk[897], sk[1281];
+        memset(seed, 0x30 + k, sizeof(seed));
+        Falcon512KeyGen(seed, pk, sk);
+        int8_t f[512], g[512], F[512], G[512];
+        for (int i = 0; i < 1024; i++) {
+            unsigned int v = 0;
+            for (int b = 0; b < 6; b++) {
+                const size_t at = 8 + 6 * i + b;
+                v = (v << 1) | ((sk[at / 8] >> (7 - at % 8)) & 1);
+            }
+            (i < 512 ? f[i] : g[i - 512]) = (int8_t)((int)(v ^ 32) - 32);
+        }
+        BOOST_REQUIRE(Falcon512SolveNTRUTraced(F, G, f, g, HashTrace, &hasher));
+        BOOST_CHECK(memcmp(F, sk + 769, 512) == 0);
+    }
+
+    // Ternary f and g have shorter norms than the tables allow for, so the top words read at
+    // each pass are partly sign bits. These three fail, part of the way up.
+    static const uint64_t TERNARY[3] = {2, 15, 29};
+    for (int k = 0; k < 3; k++) {
+        uint64_t st = 0x9e3779b97f4a7c15ULL * TERNARY[k];
+        int8_t f[512], g[512], F[512], G[512];
+        for (int i = 0; i < 512; i++) {
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            f[i] = (int8_t)((int)((st >> 20) % 3) - 1);
+            g[i] = (int8_t)((int)((st >> 40) % 3) - 1);
+        }
+        BOOST_CHECK(!Falcon512SolveNTRUTraced(F, G, f, g, HashTrace, &hasher));
+    }
+    unsigned char digest[CSHA256::OUTPUT_SIZE];
+    hasher.Finalize(digest);
+    BOOST_CHECK_EQUAL(HexStr(digest, digest + sizeof(digest)), "dc19a57955e52e018cd92e6ac5de875d98b1d7b49e483b751b47051f5e4582aa");
+}
+
+// The signing sampler against the discrete Gaussian it stands for, over the range of deviations
+// signing uses and centres on both sides of zero
+BOOST_AUTO_TEST_CASE(falcon512_sampler_z_distribution)
+{
+    static const double CASES[6][2] = {{0, 1.28}, {0.5, 1.5}, {-3.3, 1.8205}, {91.25, 1.7}, {-0.999, 1.3}, {-7, 1.45}};
+    for (int c = 0; c < 6; c++) {
+        const double mu = CASES[c][0], sigma = CASES[c][1], isigma = 1 / sigma;
+        uint64_t muBits, isigmaBits;
+        memcpy(&muBits, &mu, 8);
+        memcpy(&isigmaBits, &isigma, 8);
+        const unsigned char seed[2] = {0x5a, (unsigned char)c};
+        std::vector<int> draws(100000);
+        Falcon512SamplerZDraws(seed, sizeof(seed), muBits, isigmaBits, draws.data(), draws.size());
+
+        std::map<int, double> weights;
+        for (int z = (int)std::floor(mu) - 30; z <= (int)std::floor(mu) + 30; z++) {
+            weights[z] = std::exp(-(z - mu) * (z - mu) / (2 * sigma * sigma));
+        }
+        BOOST_CHECK_MESSAGE(FitsDistribution(draws, weights), "centre " << mu << ", deviation " << sigma);
+
+        // and not a neighbouring one
+        std::map<int, double> wider, shifted;
+        for (std::map<int, double>::const_iterator it = weights.begin(); it != weights.end(); ++it) {
+            const int z = it->first;
+            wider[z] = std::exp(-(z - mu) * (z - mu) / (2 * 1.03 * sigma * 1.03 * sigma));
+            shifted[z] = std::exp(-(z - mu - 0.06) * (z - mu - 0.06) / (2 * sigma * sigma));
+        }
+        BOOST_CHECK(!FitsDistribution(draws, wider));
+        BOOST_CHECK(!FitsDistribution(draws, shifted));
+    }
+}
+
+// The sampler for f and g: the sum of two draws of deviation 1.17 sqrt(q / 2048)
+BOOST_AUTO_TEST_CASE(falcon512_small_gauss_distribution)
+{
+    const unsigned char seed[1] = {0x77};
+    std::vector<int> draws(1500000);
+    Falcon512SmallGaussDraws(seed, sizeof(seed), draws.data(), draws.size());
+
+    for (int pass = 0; pass < 2; pass++) {
+        const double sigma = 1.17 * std::sqrt(12289.0 / 2048) * (pass ? 1.02 : 1);
+        std::map<int, double> weights;
+        for (int a = -40; a <= 40; a++) {
+            for (int b = -40; b <= 40; b++) weights[a + b] += std::exp(-(a * a + b * b) / (2 * sigma * sigma));
+        }
+        BOOST_CHECK_EQUAL(FitsDistribution(draws, weights), pass == 0);
     }
 }
 
