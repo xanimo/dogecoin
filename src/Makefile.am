@@ -285,6 +285,8 @@ crypto_libdogecoin_crypto_a_SOURCES = \
   crypto/falcon512_fft.h \
   crypto/falcon512_fpr.cpp \
   crypto/falcon512_fpr.h \
+  crypto/falcon512_ntru.cpp \
+  crypto/falcon512_ntru.h \
   crypto/falcon512.cpp \
   crypto/falcon512.h \
   crypto/mldsa44.cpp \

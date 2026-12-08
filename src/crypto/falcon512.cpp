@@ -5,6 +5,7 @@
 #include "crypto/falcon512.h"
 
 #include "crypto/falcon512_fft.h"
+#include "crypto/falcon512_ntru.h"
 #include "crypto/shake.h"
 
 #include <stdint.h>
@@ -784,13 +785,36 @@ void DrawFG(CShake& rng, int8_t f[N], int8_t g[N], uint32_t h[N])
 }
 } // namespace
 
-void Falcon512KeyGenCandidates(const unsigned char* seed, unsigned int count, int8_t* f, int8_t* g, uint16_t* h)
+void Falcon512KeyGen(const unsigned char* seed, unsigned char* pk, unsigned char* sk)
 {
+    struct Scratch {
+        int8_t f[N], g[N], F[N], G[N];
+        uint32_t h[N];
+        ~Scratch() { wipe(this, 0, sizeof(*this)); }
+    } t;
     CShake rng(CShake::SHAKE256_RATE);
-    rng.Absorb(seed, 48);
-    for (unsigned int c = 0; c < count; c++) {
-        uint32_t hh[N];
-        DrawFG(rng, f + c * N, g + c * N, hh);
-        for (unsigned int i = 0; i < N; i++) h[c * N + i] = (uint16_t)hh[i];
+    rng.Absorb(seed, FALCON512_SIGN_SEED_BYTES);
+    do {
+        DrawFG(rng, t.f, t.g, t.h);
+    } while (!Falcon512SolveNTRU(t.F, t.G, t.f, t.g));
+
+    // sk: f and g in six bits each, F in eight. pk: h in fourteen.
+    unsigned char* out = sk;
+    *out++ = 0x59;
+    uint32_t acc = 0;
+    int bits = 0;
+    for (unsigned int i = 0; i < 2 * N; i++) {
+        acc = (acc << 6) | ((uint32_t)(i < N ? t.f[i] : t.g[i - N]) & 63);
+        for (bits += 6; bits >= 8; bits -= 8) *out++ = (unsigned char)(acc >> (bits - 8));
     }
+    for (unsigned int i = 0; i < N; i++) *out++ = (unsigned char)t.F[i];
+    out = pk;
+    *out++ = 0x09;
+    acc = 0;
+    bits = 0;
+    for (unsigned int i = 0; i < N; i++) {
+        acc = (acc << 14) | t.h[i];
+        for (bits += 14; bits >= 8; bits -= 8) *out++ = (unsigned char)(acc >> (bits - 8));
+    }
+    wipe(&acc, 0, sizeof(acc));
 }

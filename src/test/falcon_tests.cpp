@@ -23,6 +23,7 @@
 #include "crypto/aes.h"
 #include "crypto/falcon.h"
 #include "crypto/falcon512.h"
+#include "crypto/falcon512_ntru.h"
 #include "data/falcon512_kat.json.h"
 #include "random.h"
 #include "test/test_bitcoin.h"
@@ -80,11 +81,28 @@ struct KatDrbg {
 KatDrbg katDrbg;
 bool fKatDrbg = false;
 
+// f G - g F modulo x^512 + 1 is the constant 12289
+bool IsNtruSolution(const int8_t* f, const int8_t* g, const int8_t* F, const int8_t* G)
+{
+    std::vector<int64_t> r(512, 0);
+    for (int i = 0; i < 512; i++) {
+        for (int j = 0; j < 512; j++) {
+            const int64_t t = (int64_t)f[i] * G[j] - (int64_t)g[i] * F[j];
+            if (i + j < 512) r[i + j] += t; else r[i + j - 512] -= t;
+        }
+    }
+    if (r[0] != 12289) return false;
+    for (int i = 1; i < 512; i++) if (r[i] != 0) return false;
+    return true;
+}
+
 } // namespace
 
 // Defined here, the linker takes this for the test binary and leaves crypto/falcon/randombytes.c
 // in its archive. Falcon and SLH-DSA draw from the node's generator, or from the DRBG while a
 // known answer is being reproduced.
+extern "C" int PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(uint8_t* pk, uint8_t* sk);
+
 extern "C" int PQCLEAN_randombytes(uint8_t* output, size_t n)
 {
     if (fKatDrbg) {
@@ -432,38 +450,6 @@ BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
         sig.insert(sig.end(), sm.end() - (nSigLen - 1), sm.end());
         BOOST_CHECK_MESSAGE(CFalcon512Verify(pk, msg.data(), msg.size(), sig), "verify, entry " << idx);
 
-        // the standalone sampler finds the published f, g and h among the first pairs the seed gives:
-        // the first, unless the NTRU solve rejected it
-        {
-            unsigned char kgseed[48];
-            katDrbg.Init(seed.data());
-            katDrbg.Generate(kgseed, sizeof(kgseed));
-            const unsigned int nPairs = 4;
-            std::vector<int8_t> f(nPairs * 512), g(nPairs * 512);
-            std::vector<uint16_t> h(nPairs * 512);
-            Falcon512KeyGenCandidates(kgseed, nPairs, f.data(), g.data(), h.data());
-            bool fFound = false;
-            for (unsigned int c = 0; c < nPairs && !fFound; c++) {
-                // sk is a header byte, then f and g in 6 bits each; pk is a header byte, then h in 14 bits
-                std::vector<unsigned char> fg(1, 0x59), hh(1, 0x09);
-                uint32_t acc = 0;
-                int bits = 0;
-                for (unsigned int i = 0; i < 1024; i++) {
-                    const int8_t v = i < 512 ? f[c * 512 + i] : g[c * 512 + i - 512];
-                    acc = (acc << 6) | ((uint32_t)v & 63);
-                    for (bits += 6; bits >= 8; bits -= 8) fg.push_back((unsigned char)(acc >> (bits - 8)));
-                }
-                acc = 0;
-                bits = 0;
-                for (unsigned int i = 0; i < 512; i++) {
-                    acc = (acc << 14) | h[c * 512 + i];
-                    for (bits += 14; bits >= 8; bits -= 8) hh.push_back((unsigned char)(acc >> (bits - 8)));
-                }
-                fFound = std::equal(fg.begin(), fg.end(), sk.begin()) && hh == pk;
-            }
-            BOOST_CHECK_MESSAGE(fFound, "f, g and h, entry " << idx);
-        }
-
         // key generation and signing from the seed give the same key pair and the same signature
         katDrbg.Init(seed.data());
         fKatDrbg = true;
@@ -488,6 +474,76 @@ BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
         n++;
     }
     BOOST_CHECK_EQUAL(n, 20U);
+}
+
+// Key pairs are those of the reference code, seed for seed
+BOOST_AUTO_TEST_CASE(falcon512_keygen_reference)
+{
+    for (unsigned char k = 0; k < 40; k++) {
+        unsigned char drbgSeed[48], seed[48];
+        memset(drbgSeed, k, sizeof(drbgSeed));
+        std::vector<unsigned char> pkRef(FALCON512_PUBLICKEY_BYTES), skRef(FALCON512_SECRETKEY_BYTES), pk(pkRef.size()), sk(skRef.size());
+        katDrbg.Init(drbgSeed);
+        fKatDrbg = true;
+        const int ret = PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(pkRef.data(), skRef.data());
+        katDrbg.Init(drbgSeed);
+        katDrbg.Generate(seed, sizeof(seed));
+        fKatDrbg = false;
+        BOOST_REQUIRE_EQUAL(ret, 0);
+        Falcon512KeyGen(seed, pk.data(), sk.data());
+        BOOST_CHECK_MESSAGE(pk == pkRef, "public key, seed " << (int)k);
+        BOOST_CHECK_MESSAGE(sk == skRef, "secret key, seed " << (int)k);
+
+        // The solver alone on f and g of the key: the same F, and a G that fits.
+        int8_t f[512], g[512], F[512], G[512];
+        for (int i = 0; i < 512; i++) {
+            unsigned int vf = 0, vg = 0;
+            for (int b = 0; b < 6; b++) {
+                const size_t at = 8 + 6 * i + b;
+                vf = (vf << 1) | ((sk[at / 8] >> (7 - at % 8)) & 1);
+                vg = (vg << 1) | ((sk[(at + 3072) / 8] >> (7 - (at + 3072) % 8)) & 1);
+            }
+            f[i] = (int8_t)((int)(vf ^ 32) - 32);
+            g[i] = (int8_t)((int)(vg ^ 32) - 32);
+        }
+        BOOST_REQUIRE(Falcon512SolveNTRU(F, G, f, g));
+        BOOST_CHECK(memcmp(F, sk.data() + 769, 512) == 0);
+        BOOST_CHECK(IsNtruSolution(f, g, F, G));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(falcon512_solve_ntru)
+{
+    int8_t f[512] = {0}, g[512] = {0}, F[512], G[512];
+
+    // f = g = 1: G - F = q has no answer within [-127, 127]
+    f[0] = g[0] = 1;
+    BOOST_CHECK(!Falcon512SolveNTRU(F, G, f, g));
+
+    // f = 1 + x has resultant 2 with x^512 + 1, and the solver wants both odd
+    f[1] = 1;
+    BOOST_CHECK(!Falcon512SolveNTRU(F, G, f, g));
+    BOOST_CHECK(!Falcon512SolveNTRU(F, G, g, f));
+
+    // resultants 3^512 on both sides share a factor
+    f[1] = 0;
+    f[0] = g[0] = 3;
+    BOOST_CHECK(!Falcon512SolveNTRU(F, G, f, g));
+
+    // sparse f and g with odd coprime resultants
+    f[0] = 97;
+    g[0] = 1;
+    g[1] = 2;
+    if (Falcon512SolveNTRU(F, G, f, g)) BOOST_CHECK(IsNtruSolution(f, g, F, G));
+
+    // coefficients far past what key generation passes on must fail or solve, not overrun
+    for (int round = 0; round < 4; round++) {
+        for (int i = 0; i < 512; i++) {
+            f[i] = (int8_t)(round & 1 ? -127 + (i % 3) : 127 - (i % 2));
+            g[i] = (int8_t)(round & 2 ? 126 - (i % 5) : -128 + (i % 7));
+        }
+        if (Falcon512SolveNTRU(F, G, f, g)) BOOST_CHECK(IsNtruSolution(f, g, F, G));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

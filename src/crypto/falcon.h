@@ -60,10 +60,6 @@ static const char* const FALCON512_ALGNAME = "Falcon-512";
 #include "crypto/falcon/randombytes.h"
 #include "support/cleanse.h"
 
-extern "C" {
-    int PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(uint8_t *pk, uint8_t *sk);
-}
-
 /**
  * Falcon-512 key pair container and signing interface.
  *
@@ -91,8 +87,11 @@ public:
      * @return true on success, false on error
      */
     bool Generate() {
-        int ret = PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(pk, sk);
-        fValid = (ret == 0);
+        unsigned char seed[FALCON512_SIGN_SEED_BYTES];
+        PQCLEAN_randombytes(seed, sizeof(seed));
+        Falcon512KeyGen(seed, pk, sk);
+        memory_cleanse(seed, sizeof(seed));
+        fValid = true;
         return fValid;
     }
 
