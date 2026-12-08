@@ -818,3 +818,18 @@ void Falcon512KeyGen(const unsigned char* seed, unsigned char* pk, unsigned char
     }
     wipe(&acc, 0, sizeof(acc));
 }
+
+void Falcon512SamplerZDraws(const unsigned char* seed, size_t seedlen, uint64_t mu, uint64_t isigma, int* out, size_t count)
+{
+    CShake rng(CShake::SHAKE256_RATE);
+    rng.Absorb(seed, seedlen);
+    Prng p(rng);
+    for (size_t i = 0; i < count; i++) out[i] = SamplerZ(p, mu, isigma);
+}
+
+void Falcon512SmallGaussDraws(const unsigned char* seed, size_t seedlen, int* out, size_t count)
+{
+    CShake rng(CShake::SHAKE256_RATE);
+    rng.Absorb(seed, seedlen);
+    for (size_t i = 0; i < count; i++) out[i] = SmallGauss(rng);
+}

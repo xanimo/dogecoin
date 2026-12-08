@@ -47,4 +47,12 @@ bool Falcon512Sign(const unsigned char* sk,
  */
 void Falcon512KeyGen(const unsigned char* seed, unsigned char* pk, unsigned char* sk);
 
+/**
+ * For tests: count draws of the signing sampler (specification algorithm 15)
+ * for a centre mu and inverse deviation isigma given as binary64 bit patterns,
+ * and of the key generation sampler for f and g, each from a SHAKE256 seed.
+ */
+void Falcon512SamplerZDraws(const unsigned char* seed, size_t seedlen, uint64_t mu, uint64_t isigma, int* out, size_t count);
+void Falcon512SmallGaussDraws(const unsigned char* seed, size_t seedlen, int* out, size_t count);
+
 #endif // DOGECOIN_CRYPTO_FALCON512_H_STANDALONE

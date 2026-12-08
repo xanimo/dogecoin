@@ -484,7 +484,7 @@ void SubScaled(Limb* F, size_t Flen, size_t Fstride, const Limb* f, size_t flen,
  * One level between the deepest and the top two: lift (Fd, Gd) from depth
  * d + 1 and reduce it against (ft, gt) = (f_d, g_d), leaving SMALL[d] limbs.
  */
-bool Intermediate(Limbs& Fout, Limbs& Gout, const Limbs& Fd, const Limbs& Gd, const Limbs& ft, const Limbs& gt, unsigned int depth)
+bool Intermediate(Limbs& Fout, Limbs& Gout, const Limbs& Fd, const Limbs& Gd, const Limbs& ft, const Limbs& gt, unsigned int depth, Falcon512NtruTrace trace, void* ctx)
 {
     const unsigned int logn = LOGN - depth;
     const size_t n = (size_t)1 << logn;
@@ -557,6 +557,7 @@ bool Intermediate(Limbs& Fout, Limbs& Gout, const Limbs& Fd, const Limbs& Gd, co
             k[i] = (int32_t)FprRint(xv);
         }
         if (bad) return false;
+        if (trace) trace(ctx, depth, scaleK, FGlen, k.data(), n);
 
         const uint32_t sch = (uint32_t)(scaleK / 31), scl = (uint32_t)(scaleK % 31);
         SubScaled(Ft.data(), FGlen, llen, ft.data(), slen, k.data(), sch, scl, n);
@@ -813,6 +814,11 @@ bool DepthZero(int8_t F[N], int8_t G[N], const Secret<uint32_t>& Fd, const Secre
 
 bool Falcon512SolveNTRU(int8_t F[N], int8_t G[N], const int8_t f[N], const int8_t g[N])
 {
+    return Falcon512SolveNTRUTraced(F, G, f, g, NULL, NULL);
+}
+
+bool Falcon512SolveNTRUTraced(int8_t F[N], int8_t G[N], const int8_t f[N], const int8_t g[N], Falcon512NtruTrace trace, void* ctx)
+{
     // The norms f_d and g_d for d from 0 to 9.
     Limbs fd[LOGN + 1], gd[LOGN + 1];
     fd[0].assign(N, 0);
@@ -842,7 +848,7 @@ bool Falcon512SolveNTRU(int8_t F[N], int8_t G[N], const int8_t f[N], const int8_
 
     for (unsigned int depth = LOGN - 1; depth >= 2; depth--) {
         Limbs Fn, Gn;
-        if (!Intermediate(Fn, Gn, Fd, Gd, fd[depth], gd[depth], depth)) return false;
+        if (!Intermediate(Fn, Gn, Fd, Gd, fd[depth], gd[depth], depth, trace, ctx)) return false;
         Fd.swap(Fn);
         Gd.swap(Gn);
     }
