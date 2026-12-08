@@ -106,6 +106,7 @@ BITCOIN_TESTS =\
   test/falcon_tests.cpp \
   test/falcon512_fft_tests.cpp \
   test/falcon512_fpr_tests.cpp \
+  test/falcon512_ntru_tests.cpp \
   test/sphincs_tests.cpp \
   test/mldsa_tests.cpp \
   test/pqverify_tests.cpp \
