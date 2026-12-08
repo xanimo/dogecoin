@@ -39,7 +39,7 @@
 #include <cstring>
 #include <vector>
 
-#include "crypto/falcon512_verify.h"
+#include "crypto/falcon512.h"
 
 /** Falcon-512 public key size in bytes */
 static const size_t FALCON512_PUBLICKEY_BYTES = 897;
@@ -57,20 +57,11 @@ static const size_t FALCON512_NONCE_BYTES = 40;
 static const char* const FALCON512_ALGNAME = "Falcon-512";
 
 // Forward declarations for the C API
+#include "crypto/falcon/randombytes.h"
+#include "support/cleanse.h"
+
 extern "C" {
     int PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(uint8_t *pk, uint8_t *sk);
-    int PQCLEAN_FALCON512_CLEAN_crypto_sign_signature(
-        uint8_t *sig, size_t *siglen,
-        const uint8_t *m, size_t mlen, const uint8_t *sk);
-    int PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(
-        const uint8_t *sig, size_t siglen,
-        const uint8_t *m, size_t mlen, const uint8_t *pk);
-    int PQCLEAN_FALCON512_CLEAN_crypto_sign(
-        uint8_t *sm, size_t *smlen,
-        const uint8_t *m, size_t mlen, const uint8_t *sk);
-    int PQCLEAN_FALCON512_CLEAN_crypto_sign_open(
-        uint8_t *m, size_t *mlen,
-        const uint8_t *sm, size_t smlen, const uint8_t *pk);
 }
 
 /**
@@ -158,16 +149,16 @@ public:
               std::vector<unsigned char>& sig) const
     {
         if (!fValid) return false;
+        // The nonce first, then the sampler seed.
+        unsigned char nonce[FALCON512_SIGN_NONCE_BYTES], seed[FALCON512_SIGN_SEED_BYTES];
+        PQCLEAN_randombytes(nonce, sizeof(nonce));
+        PQCLEAN_randombytes(seed, sizeof(seed));
         sig.resize(FALCON512_SIG_BYTES);
         size_t siglen = 0;
-        int ret = PQCLEAN_FALCON512_CLEAN_crypto_sign_signature(
-            sig.data(), &siglen, msg, msglen, sk);
-        if (ret != 0) {
-            sig.clear();
-            return false;
-        }
-        sig.resize(siglen);
-        return true;
+        const bool fOk = Falcon512Sign(sk, msg, msglen, nonce, seed, sig.data(), &siglen);
+        memory_cleanse(seed, sizeof(seed));
+        sig.resize(fOk ? siglen : 0);
+        return fOk;
     }
 
     /**
@@ -180,16 +171,17 @@ public:
     bool SignMessage(const unsigned char* msg, size_t msglen,
                      std::vector<unsigned char>& sm) const
     {
-        if (!fValid) return false;
-        sm.resize(FALCON512_SIG_BYTES + msglen);
-        size_t smlen = 0;
-        int ret = PQCLEAN_FALCON512_CLEAN_crypto_sign(
-            sm.data(), &smlen, msg, msglen, sk);
-        if (ret != 0) {
-            sm.clear();
-            return false;
-        }
-        sm.resize(smlen);
+        // The signature length, the nonce, the message, 0x29 and the compressed s2.
+        std::vector<unsigned char> sig;
+        sm.clear();
+        if (!Sign(msg, msglen, sig)) return false;
+        const size_t nBody = sig.size() - FALCON512_NONCE_BYTES;
+        sm.push_back((unsigned char)(nBody >> 8));
+        sm.push_back((unsigned char)nBody);
+        sm.insert(sm.end(), sig.begin() + 1, sig.begin() + 1 + FALCON512_NONCE_BYTES);
+        if (msglen) sm.insert(sm.end(), msg, msg + msglen);
+        sm.push_back(0x29);
+        sm.insert(sm.end(), sig.begin() + 1 + FALCON512_NONCE_BYTES, sig.end());
         return true;
     }
 };
@@ -233,15 +225,20 @@ inline bool CFalcon512Open(const unsigned char* pubkey,
                            const unsigned char* sm, size_t smlen,
                            std::vector<unsigned char>& msg)
 {
-    msg.resize(smlen);
-    size_t mlen = 0;
-    int ret = PQCLEAN_FALCON512_CLEAN_crypto_sign_open(
-        msg.data(), &mlen, sm, smlen, pubkey);
-    if (ret != 0) {
-        msg.clear();
-        return false;
-    }
-    msg.resize(mlen);
+    msg.clear();
+    const size_t nHead = 2 + FALCON512_NONCE_BYTES;
+    if (smlen < nHead + 1) return false;
+    const size_t nBody = ((size_t)sm[0] << 8) | sm[1];
+    if (nBody < 1 || nBody > smlen - nHead) return false;
+    const size_t msglen = smlen - nHead - nBody;
+    const unsigned char* body = sm + nHead + msglen;
+    if (body[0] != 0x29) return false;
+
+    std::vector<unsigned char> sig(1, 0x39);
+    sig.insert(sig.end(), sm + 2, sm + nHead);
+    sig.insert(sig.end(), body + 1, body + nBody);
+    if (!Falcon512Verify(pubkey, FALCON512_PUBLICKEY_BYTES, sm + nHead, msglen, sig.data(), sig.size())) return false;
+    msg.assign(sm + nHead, sm + nHead + msglen);
     return true;
 }
 
