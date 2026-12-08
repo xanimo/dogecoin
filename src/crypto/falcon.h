@@ -21,8 +21,8 @@
  *   - Signature size:        max 752 bytes (variable, compressed)
  *   - Security level:        NIST Level 1 (~128-bit classical)
  *
- * This implementation is based on the PQClean reference implementation
- * (Thomas Pornin, Falcon Project, MIT License).
+ * Implemented in falcon512*.cpp. Keys and signatures are those of the reference
+ * implementation (Thomas Pornin, Falcon Project) for the same seed.
  *
  * Usage:
  *   CFalcon512KeyPair kp;
@@ -56,8 +56,7 @@ static const size_t FALCON512_NONCE_BYTES = 40;
 /** Falcon-512 algorithm name */
 static const char* const FALCON512_ALGNAME = "Falcon-512";
 
-// Forward declarations for the C API
-#include "crypto/falcon/randombytes.h"
+#include "crypto/pqrandom.h"
 #include "support/cleanse.h"
 
 /**
@@ -88,7 +87,7 @@ public:
      */
     bool Generate() {
         unsigned char seed[FALCON512_SIGN_SEED_BYTES];
-        PQCLEAN_randombytes(seed, sizeof(seed));
+        PQRandomBytes(seed, sizeof(seed));
         Falcon512KeyGen(seed, pk, sk);
         memory_cleanse(seed, sizeof(seed));
         fValid = true;
@@ -150,8 +149,8 @@ public:
         if (!fValid) return false;
         // The nonce first, then the sampler seed.
         unsigned char nonce[FALCON512_SIGN_NONCE_BYTES], seed[FALCON512_SIGN_SEED_BYTES];
-        PQCLEAN_randombytes(nonce, sizeof(nonce));
-        PQCLEAN_randombytes(seed, sizeof(seed));
+        PQRandomBytes(nonce, sizeof(nonce));
+        PQRandomBytes(seed, sizeof(seed));
         sig.resize(FALCON512_SIG_BYTES);
         size_t siglen = 0;
         const bool fOk = Falcon512Sign(sk, msg, msglen, nonce, seed, sig.data(), &siglen);

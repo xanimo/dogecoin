@@ -4,34 +4,16 @@
 
 #include "crypto/falcon512_fft.h"
 
+#include "crypto/common.h"
+#include "crypto/sha256.h"
+#include "utilstrencodings.h"
 #include "test/test_bitcoin.h"
+
+#include <string>
 
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
-
-extern "C" {
-#define V(name) PQCLEAN_FALCON512_CLEAN_##name
-void V(FFT)(uint64_t*, unsigned);
-void V(iFFT)(uint64_t*, unsigned);
-void V(poly_add)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_sub)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_neg)(uint64_t*, unsigned);
-void V(poly_adj_fft)(uint64_t*, unsigned);
-void V(poly_mul_fft)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_muladj_fft)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_mulselfadj_fft)(uint64_t*, unsigned);
-void V(poly_mulconst)(uint64_t*, uint64_t, unsigned);
-void V(poly_div_fft)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_invnorm2_fft)(uint64_t*, const uint64_t*, const uint64_t*, unsigned);
-void V(poly_add_muladj_fft)(uint64_t*, const uint64_t*, const uint64_t*, const uint64_t*, const uint64_t*, unsigned);
-void V(poly_mul_autoadj_fft)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_div_autoadj_fft)(uint64_t*, const uint64_t*, unsigned);
-void V(poly_LDL_fft)(const uint64_t*, uint64_t*, uint64_t*, unsigned);
-void V(poly_LDLmv_fft)(uint64_t*, uint64_t*, const uint64_t*, const uint64_t*, const uint64_t*, unsigned);
-void V(poly_split_fft)(uint64_t*, uint64_t*, const uint64_t*, unsigned);
-void V(poly_merge_fft)(uint64_t*, const uint64_t*, const uint64_t*, unsigned);
-}
 
 namespace
 {
@@ -46,6 +28,14 @@ uint64_t Next()
     state ^= state << 17;
     return state;
 }
+
+/** A running SHA256 of what a test computes, to compare with the digest recorded for it. */
+struct Pin {
+    CSHA256 h;
+    void Put(uint64_t v) { unsigned char b[8]; WriteLE64(b, v); h.Write(b, 8); }
+    void Put(const std::vector<Fpr>& v) { for (size_t i = 0; i < v.size(); i++) Put((uint64_t)v[i]); }
+    std::string Hex() { unsigned char d[32]; h.Finalize(d); return HexStr(d, d + 32); }
+};
 
 /** Integer coefficients in [-bound, bound]. */
 std::vector<int64_t> RandomInts(unsigned int logn, int64_t bound)
@@ -93,50 +83,47 @@ BOOST_AUTO_TEST_CASE(fft_negacyclic_product)
     }
 }
 
-BOOST_AUTO_TEST_CASE(fft_matches_vendored)
+// The digest was recorded while every result equalled that of PQClean's fft.c.
+BOOST_AUTO_TEST_CASE(fft_recorded_results)
 {
+    state = 0x243f6a8885a308d3ULL;
+    Pin pin;
     for (int round = 0; round < 6; round++) {
         for (unsigned int logn = 1; logn <= 10; logn++) {
             const size_t n = (size_t)1 << logn;
             const int64_t bound = round % 2 ? 127 : 12289;
-            Poly x(n), y(n), x2(n), y2(n);
+            Poly x(n), x2(n);
             const std::vector<int64_t> ia = RandomInts(logn, bound);
-            for (size_t i = 0; i < n; i++) x[i] = y[i] = FprOf(ia[i]);
+            for (size_t i = 0; i < n; i++) x[i] = FprOf(ia[i]);
             FalconFFT(x.data(), logn);
-            V(FFT)(y.data(), logn);
-            BOOST_REQUIRE(x == y);
+            pin.Put(x);
             const Poly a = x, b = ToFFT(RandomInts(logn, bound), logn), c = ToFFT(RandomInts(logn, bound), logn), d = ToFFT(RandomInts(logn, bound), logn);
 
             FalconInvFFT(x.data(), logn);
-            V(iFFT)(y.data(), logn);
-            BOOST_REQUIRE(x == y);
+            pin.Put(x);
 
-#define BOTH(mine, theirs) \
+#define PINNED(mine) \
     x = a; \
-    y = a; \
     mine; \
-    theirs; \
-    BOOST_REQUIRE(x == y)
-            BOTH(FalconPolyAdd(x.data(), b.data(), logn), V(poly_add)(y.data(), b.data(), logn));
-            BOTH(FalconPolySub(x.data(), b.data(), logn), V(poly_sub)(y.data(), b.data(), logn));
-            BOTH(FalconPolyNeg(x.data(), logn), V(poly_neg)(y.data(), logn));
-            BOTH(FalconPolyAdj(x.data(), logn), V(poly_adj_fft)(y.data(), logn));
-            BOTH(FalconPolyMul(x.data(), b.data(), logn), V(poly_mul_fft)(y.data(), b.data(), logn));
-            BOTH(FalconPolyMulAdj(x.data(), b.data(), logn), V(poly_muladj_fft)(y.data(), b.data(), logn));
-            BOTH(FalconPolyMulConst(x.data(), b[0], logn), V(poly_mulconst)(y.data(), b[0], logn));
-            BOTH(FalconPolyDiv(x.data(), b.data(), logn), V(poly_div_fft)(y.data(), b.data(), logn));
-            BOTH(FalconPolyInvNorm2(x.data(), b.data(), c.data(), logn), V(poly_invnorm2_fft)(y.data(), b.data(), c.data(), logn));
-            BOTH(FalconPolyAddMulAdj(x.data(), a.data(), b.data(), c.data(), d.data(), logn),
-                 V(poly_add_muladj_fft)(y.data(), a.data(), b.data(), c.data(), d.data(), logn));
-            BOTH(FalconPolyMulSelfAdj(x.data(), logn), V(poly_mulselfadj_fft)(y.data(), logn));
+    pin.Put(x)
+            PINNED(FalconPolyAdd(x.data(), b.data(), logn));
+            PINNED(FalconPolySub(x.data(), b.data(), logn));
+            PINNED(FalconPolyNeg(x.data(), logn));
+            PINNED(FalconPolyAdj(x.data(), logn));
+            PINNED(FalconPolyMul(x.data(), b.data(), logn));
+            PINNED(FalconPolyMulAdj(x.data(), b.data(), logn));
+            PINNED(FalconPolyMulConst(x.data(), b[0], logn));
+            PINNED(FalconPolyDiv(x.data(), b.data(), logn));
+            PINNED(FalconPolyInvNorm2(x.data(), b.data(), c.data(), logn));
+            PINNED(FalconPolyAddMulAdj(x.data(), a.data(), b.data(), c.data(), d.data(), logn));
+            PINNED(FalconPolyMulSelfAdj(x.data(), logn));
             const Poly real = x;
-            BOTH(FalconPolyMulReal(x.data(), real.data(), logn), V(poly_mul_autoadj_fft)(y.data(), real.data(), logn));
-            BOTH(FalconPolyDivReal(x.data(), real.data(), logn), V(poly_div_autoadj_fft)(y.data(), real.data(), logn));
-            BOTH(FalconPolySplit(x.data(), x.data() + n / 2, a.data(), logn), V(poly_split_fft)(y.data(), y.data() + n / 2, a.data(), logn));
+            PINNED(FalconPolyMulReal(x.data(), real.data(), logn));
+            PINNED(FalconPolyDivReal(x.data(), real.data(), logn));
+            PINNED(FalconPolySplit(x.data(), x.data() + n / 2, a.data(), logn));
             const Poly halves = x;
-            BOTH(FalconPolyMerge(x.data(), halves.data(), halves.data() + n / 2, logn),
-                 V(poly_merge_fft)(y.data(), halves.data(), halves.data() + n / 2, logn));
-#undef BOTH
+            PINNED(FalconPolyMerge(x.data(), halves.data(), halves.data() + n / 2, logn));
+#undef PINNED
 
             // G = [[a adj(a) + b adj(b), a adj(c)], [., c adj(c) + d adj(d)]]
             Poly g00 = a, g01 = a, g11 = c, t = b;
@@ -150,20 +137,17 @@ BOOST_AUTO_TEST_CASE(fft_matches_vendored)
             FalconPolyAdd(g11.data(), t.data(), logn);
 
             FalconPolyLDL(x.data(), x2.data(), g00.data(), g01.data(), g11.data(), logn);
-            V(poly_LDLmv_fft)(y.data(), y2.data(), g00.data(), g01.data(), g11.data(), logn);
-            BOOST_REQUIRE(x == y);
-            BOOST_REQUIRE(x2 == y2);
+            pin.Put(x);
+            pin.Put(x2);
             // In place.
             x = g11;
             x2 = g01;
-            y = g11;
-            y2 = g01;
             FalconPolyLDL(x.data(), x2.data(), g00.data(), x2.data(), x.data(), logn);
-            V(poly_LDL_fft)(g00.data(), y2.data(), y.data(), logn);
-            BOOST_REQUIRE(x == y);
-            BOOST_REQUIRE(x2 == y2);
+            pin.Put(x);
+            pin.Put(x2);
         }
     }
+    BOOST_CHECK_EQUAL(pin.Hex(), "39bb31440b97a628e922a56a713ce34292696789671b8c6df908864c71c430fe");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

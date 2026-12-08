@@ -25,25 +25,17 @@ digital signatures.
 
 ## Architecture
 
-The implementation is based on the **PQClean reference implementation**
-(Thomas Pornin, Falcon Project) and consists of the following components:
+The implementation is in the tree. For the same seed it gives the keys and
+signatures of the reference implementation (Thomas Pornin, Falcon Project).
 
-### Core Modules (`src/crypto/falcon/`)
+### Core Modules (`src/crypto/`)
 
-- **fips202.c/h** — SHAKE256 (Keccak-based XOF) used for hashing
-- **fpr.c/h** — Custom floating-point arithmetic using integer operations
-  (IEEE-754 binary64 format, constant-time)
-- **fft.c** — Fast Fourier Transform over complex numbers for lattice operations
-- **codec.c** — Encoding/decoding of keys and signatures (modq, trim, compressed)
-- **common.c** — Hash-to-point and signature norm checking
-- **keygen.c** — NTRU key generation with polynomial constraint solving
-- **sign.c** — Signature generation using Fast Fourier Sampling
-- **vrfy.c** — Signature verification with NTT-based polynomial arithmetic
-- **rng.c** — ChaCha20-based PRNG for internal randomness expansion
-- **pqclean.c** — Top-level API wrapper (keygen, sign, verify)
-- **randombytes.c** — System RNG adapter (getrandom/urandom)
-- **inner.h** — Internal declarations and data structures
-- **api.h** — PQClean-compatible API definitions
+- **falcon512.cpp/h** — Verification, signing, key encoding, hash-to-point
+- **falcon512_ntru.cpp/h** — Key generation: sampling f and g, solving the NTRU equation
+- **falcon512_fft.cpp/h** — FFT and polynomial arithmetic for signing
+- **falcon512_fpr.cpp/h** — Constant-time IEEE-754 binary64 arithmetic in integers
+- **shake.cpp/h** — SHAKE256
+- **pqrandom.h**, `src/pqrandom.cpp` — Random bytes from the node's generator
 
 ### Public Interface (`src/crypto/falcon.h`)
 
@@ -82,6 +74,7 @@ testvectors-sha256: e6d6d5b0ee34ccdeabfc9d7e5487adafedec13b425f2fe991a1fa6efff3b
 ```
 
 These checksums correspond to the PQClean v20211101 reference implementation.
+The unit tests reproduce 20 of its known answers from `src/test/data/falcon512_kat.json`.
 
 ## Usage Example
 
@@ -106,7 +99,6 @@ if (!CFalcon512Verify(pk, msg, sizeof(msg) - 1, sig)) {
 
 ## License
 
-The Falcon-512 implementation is derived from the PQClean project and is
-distributed under the MIT License. See `src/crypto/falcon/LICENSE` for details.
+The Falcon-512 implementation is distributed under the MIT License, see `COPYING`.
 
-Original authors: Thomas Pornin (thomas.pornin@nccgroup.com), Falcon Project.
+Falcon was designed by the Falcon Project. The reference implementation is by Thomas Pornin.

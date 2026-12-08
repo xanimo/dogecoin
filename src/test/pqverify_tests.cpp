@@ -15,12 +15,6 @@
 
 #include <univalue.h>
 
-extern "C" {
-int PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(const uint8_t* sig, size_t siglen, const uint8_t* m, size_t mlen, const uint8_t* pk);
-#include "crypto/mldsa/api.h"
-#include "crypto/sphincs/api.h"
-}
-
 #include <boost/test/unit_test.hpp>
 
 extern UniValue read_json(const std::string& jsondata);
@@ -39,14 +33,16 @@ uint64_t Next()
     return nState;
 }
 
+std::string Digest(const std::string& s)
+{
+    unsigned char d[32];
+    CSHA256().Write((const unsigned char*)s.data(), s.size()).Finalize(d);
+    return HexStr(d, d + 32);
+}
+
 bool NewMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig)
 {
     return MLDSA44Verify(pk.data(), pk.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), sig.data(), sig.size());
-}
-
-bool OldMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig)
-{
-    return PQCLEAN_MLDSA44_CLEAN_crypto_sign_verify_ctx(sig.data(), sig.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), pk.data()) == 0;
 }
 
 bool NewFalcon(const Bytes& pk, const Bytes& msg, const Bytes& sig)
@@ -54,18 +50,6 @@ bool NewFalcon(const Bytes& pk, const Bytes& msg, const Bytes& sig)
     return Falcon512Verify(pk.data(), pk.size(), msg.data(), msg.size(), sig.data(), sig.size());
 }
 
-bool OldFalcon(const Bytes& pk, const Bytes& msg, const Bytes& sig)
-{
-    return PQCLEAN_FALCON512_CLEAN_crypto_sign_verify(sig.data(), sig.size(), msg.data(), msg.size(), pk.data()) == 0;
-}
-
-/** The vendored verifier over M' = 0 || 0 || M. */
-bool OldSLHDSA(const Bytes& pk, const Bytes& msg, const Bytes& sig)
-{
-    Bytes m(2, 0);
-    m.insert(m.end(), msg.begin(), msg.end());
-    return PQCLEAN_SPHINCSSHA2128SSIMPLE_CLEAN_crypto_sign_verify(sig.data(), sig.size(), m.data(), m.size(), pk.data()) == 0;
-}
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pqverify_tests, BasicTestingSetup)
@@ -88,8 +72,12 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_acvp)
 }
 
 // Mutated signatures, keys, messages and contexts get the same verdict from both implementations.
-BOOST_AUTO_TEST_CASE(mldsa44_verify_differential)
+// Verdicts on altered signatures, keys, messages and contexts. The digest was recorded while
+// each verdict equalled PQClean's.
+BOOST_AUTO_TEST_CASE(mldsa44_verify_recorded)
 {
+    nState = 0x9e3779b97f4a7c15ULL;
+    std::string verdicts;
     const unsigned char zero[MLDSA44_RND_BYTES] = {0};
     unsigned int nAccepted = 0;
     for (unsigned char key = 0; key < 4; key++) {
@@ -114,12 +102,13 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_differential)
             case 4: msg2[Next() % msg2.size()] ^= 1; break;
             case 5: if (!ctx2.empty()) ctx2[Next() % ctx2.size()] ^= 1; break;
             }
-            const bool fOld = OldMLDSA(pk2, msg2, ctx2, sig2);
-            BOOST_CHECK_MESSAGE(NewMLDSA(pk2, msg2, ctx2, sig2) == fOld, "key " << (int)key << " case " << i);
-            nAccepted += fOld;
+            const bool fNew = NewMLDSA(pk2, msg2, ctx2, sig2);
+            nAccepted += fNew;
+            verdicts += fNew ? '1' : '0';
         }
     }
-    BOOST_CHECK(nAccepted > 0);
+    BOOST_CHECK_EQUAL(nAccepted, 4U);
+    BOOST_CHECK_EQUAL(Digest(verdicts), "ae89d3eec21f4589a1f68970e18676c0b6e315e3069988a42dc2e97ab6d9fc91");
 }
 
 // Hint encodings that decode to the signed hint but are not canonical, and wrong sizes.
@@ -144,7 +133,6 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_malformed)
         Bytes padded = sig;
         padded[hint + total] = 1;
         BOOST_CHECK(!NewMLDSA(pk, msg, ctx, padded));
-        BOOST_CHECK(!OldMLDSA(pk, msg, ctx, padded));
         nPadding++;
 
         for (unsigned int poly = 0; poly < 4; poly++) {
@@ -155,7 +143,6 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_malformed)
             dup[hint + lo + 1] = dup[hint + lo];
             for (unsigned int q = poly; q < 4; q++) dup[hint + 80 + q]++;
             BOOST_CHECK(!NewMLDSA(pk, msg, ctx, dup));
-            BOOST_CHECK(!OldMLDSA(pk, msg, ctx, dup));
             nDuplicate++;
         }
 
@@ -192,8 +179,9 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_acvp)
     BOOST_CHECK_EQUAL(nInvalid, 24U);
 }
 
-BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
+BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_altered)
 {
+    nState = 0x2545f4914f6cdd1dULL;
     const Bytes seed(SPHINCS_SEED_BYTES, 0x17), msg(40, 0x2a);
     CSphincsKeyPair kp;
     BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
@@ -202,7 +190,6 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
     BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
     BOOST_REQUIRE_EQUAL(sig.size(), SLHDSA_SHA2_128S_SIG_BYTES);
     BOOST_CHECK(SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size()));
-    BOOST_CHECK(OldSLHDSA(pk, msg, sig));
 
     for (unsigned int i = 0; i < 300; i++) {
         Bytes pk2 = pk, msg2 = msg, sig2 = sig;
@@ -211,28 +198,30 @@ BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_differential)
         case 1: pk2[Next() % pk2.size()] ^= 1 << (Next() % 8); break;
         case 2: msg2[Next() % msg2.size()] ^= 1; break;
         }
-        const bool fOld = OldSLHDSA(pk2, msg2, sig2);
         const bool fNew = SLHDSASHA2128sVerify(pk2.data(), pk2.size(), msg2.data(), msg2.size(), NULL, 0, sig2.data(), sig2.size());
-        BOOST_CHECK_MESSAGE(fNew == fOld, "case " << i);
-        BOOST_CHECK(!fNew);
+        BOOST_CHECK_MESSAGE(!fNew, "case " << i);
     }
     BOOST_CHECK(!SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size() - 1));
     BOOST_CHECK(!SLHDSASHA2128sVerify(pk.data(), pk.size() - 1, msg.data(), msg.size(), NULL, 0, sig.data(), sig.size()));
 }
 
-BOOST_AUTO_TEST_CASE(falcon512_verify_differential)
+// The digest was recorded while each verdict equalled PQClean's.
+BOOST_AUTO_TEST_CASE(falcon512_verify_recorded)
 {
+    nState = 0x243f6a8885a308d3ULL;
+    std::string verdicts;
     unsigned int nAccepted = 0, nPadded = 0, nKey = 0;
     for (unsigned int key = 0; key < 3; key++) {
-        CFalcon512KeyPair kp;
-        BOOST_REQUIRE(kp.Generate());
-        const Bytes pk = kp.GetPubKey();
-        Bytes msg(1 + Next() % 100), sig;
+        const Bytes seed(FALCON512_SIGN_SEED_BYTES, (unsigned char)(0x40 + key)), nonce(FALCON512_SIGN_NONCE_BYTES, (unsigned char)key);
+        Bytes pk(FALCON512_PUBLICKEY_BYTES), sk(FALCON512_SECRETKEY_BYTES);
+        Falcon512KeyGen(seed.data(), pk.data(), sk.data());
+        Bytes msg(1 + Next() % 100), sig(FALCON512_SIGN_MAX_SIG_BYTES);
         for (size_t i = 0; i < msg.size(); i++) msg[i] = (unsigned char)Next();
-        BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
+        size_t siglen = 0;
+        BOOST_REQUIRE(Falcon512Sign(sk.data(), msg.data(), msg.size(), nonce.data(), seed.data(), sig.data(), &siglen));
+        sig.resize(siglen);
         BOOST_REQUIRE(sig.size() < FALCON512_VERIFY_PADDED_SIG_BYTES);
         BOOST_CHECK(NewFalcon(pk, msg, sig));
-        BOOST_CHECK(OldFalcon(pk, msg, sig));
         const size_t len = sig.size();
 
         for (unsigned int i = 0; i < 1000; i++) {
@@ -248,9 +237,9 @@ BOOST_AUTO_TEST_CASE(falcon512_verify_differential)
             case 7: pk2[0] = (unsigned char)(Next() % 16); break;
             case 8: pk2[1 + Next() % 895] = 0xff; break;
             }
-            const bool fOld = OldFalcon(pk2, msg2, sig2);
-            BOOST_CHECK_MESSAGE(NewFalcon(pk2, msg2, sig2) == fOld, "key " << key << " case " << i);
-            nAccepted += fOld;
+            const bool fNew = NewFalcon(pk2, msg2, sig2);
+            nAccepted += fNew;
+            verdicts += fNew ? '1' : '0';
         }
 
         // Zero padding is accepted at 666 bytes only.
@@ -259,11 +248,9 @@ BOOST_AUTO_TEST_CASE(falcon512_verify_differential)
             padded.resize(size, 0);
             const bool fExpect = size == FALCON512_VERIFY_PADDED_SIG_BYTES;
             BOOST_CHECK_EQUAL(NewFalcon(pk, msg, padded), fExpect);
-            BOOST_CHECK_EQUAL(OldFalcon(pk, msg, padded), fExpect);
             if (!fExpect) continue;
             padded[len + Next() % (size - len)] = 1;
             BOOST_CHECK(!NewFalcon(pk, msg, padded));
-            BOOST_CHECK(!OldFalcon(pk, msg, padded));
             nPadded++;
         }
 
@@ -281,12 +268,12 @@ BOOST_AUTO_TEST_CASE(falcon512_verify_differential)
                 pk2[at / 8] = (unsigned char)((pk2[at / 8] & ~(1 << shift)) | (((v >> (13 - b)) & 1) << shift));
             }
             BOOST_CHECK(!NewFalcon(pk2, msg, sig));
-            BOOST_CHECK(!OldFalcon(pk2, msg, sig));
             nKey++;
         }
         BOOST_CHECK(!NewFalcon(Bytes(pk.begin(), pk.end() - 1), msg, sig));
     }
-    BOOST_CHECK(nAccepted > 0);
+    BOOST_CHECK_EQUAL(nAccepted, 104U);
+    BOOST_CHECK_EQUAL(Digest(verdicts), "6ddd7a622f129f1911bbb4c406ce87edd2a6cb62102f3aca5bb54911e2085d96");
     BOOST_CHECK_EQUAL(nPadded, 3U);
     BOOST_CHECK(nKey > 0);
 }

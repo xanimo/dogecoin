@@ -145,19 +145,16 @@ bool IsNtruSolution(const int8_t* f, const int8_t* g, const int8_t* F, const int
 
 } // namespace
 
-// Defined here, the linker takes this for the test binary and leaves crypto/falcon/randombytes.c
-// in its archive. Falcon and SLH-DSA draw from the node's generator, or from the DRBG while a
-// known answer is being reproduced.
-extern "C" int PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(uint8_t* pk, uint8_t* sk);
-
-extern "C" int PQCLEAN_randombytes(uint8_t* output, size_t n)
+// Defined here, the linker takes this for the test binary and leaves pqrandom.cpp in its archive.
+// Keys and signatures draw from the node's generator, or from the DRBG while a known answer is
+// being reproduced.
+void PQRandomBytes(unsigned char* output, size_t n)
 {
     if (fKatDrbg) {
         katDrbg.Generate(output, n);
     } else {
         GetRandBytes(output, n);
     }
-    return 0;
 }
 
 BOOST_FIXTURE_TEST_SUITE(falcon_tests, BasicTestingSetup)
@@ -523,23 +520,19 @@ BOOST_AUTO_TEST_CASE(falcon512_submission_kat)
     BOOST_CHECK_EQUAL(n, 20U);
 }
 
-// Key pairs are those of the reference code, seed for seed
+// Key pairs from the seeds the DRBG gives. The digest was recorded while each pair equalled
+// the one PQClean made from the same DRBG.
 BOOST_AUTO_TEST_CASE(falcon512_keygen_reference)
 {
+    CSHA256 pin;
     for (unsigned char k = 0; k < 40; k++) {
         unsigned char drbgSeed[48], seed[48];
         memset(drbgSeed, k, sizeof(drbgSeed));
-        std::vector<unsigned char> pkRef(FALCON512_PUBLICKEY_BYTES), skRef(FALCON512_SECRETKEY_BYTES), pk(pkRef.size()), sk(skRef.size());
-        katDrbg.Init(drbgSeed);
-        fKatDrbg = true;
-        const int ret = PQCLEAN_FALCON512_CLEAN_crypto_sign_keypair(pkRef.data(), skRef.data());
+        std::vector<unsigned char> pk(FALCON512_PUBLICKEY_BYTES), sk(FALCON512_SECRETKEY_BYTES);
         katDrbg.Init(drbgSeed);
         katDrbg.Generate(seed, sizeof(seed));
-        fKatDrbg = false;
-        BOOST_REQUIRE_EQUAL(ret, 0);
         Falcon512KeyGen(seed, pk.data(), sk.data());
-        BOOST_CHECK_MESSAGE(pk == pkRef, "public key, seed " << (int)k);
-        BOOST_CHECK_MESSAGE(sk == skRef, "secret key, seed " << (int)k);
+        pin.Write(pk.data(), pk.size()).Write(sk.data(), sk.size());
 
         // The solver alone on f and g of the key: the same F, and a G that fits.
         int8_t f[512], g[512], F[512], G[512];
@@ -557,6 +550,9 @@ BOOST_AUTO_TEST_CASE(falcon512_keygen_reference)
         BOOST_CHECK(memcmp(F, sk.data() + 769, 512) == 0);
         BOOST_CHECK(IsNtruSolution(f, g, F, G));
     }
+    unsigned char digest[32];
+    pin.Finalize(digest);
+    BOOST_CHECK_EQUAL(HexStr(digest, digest + 32), "f46e9612f8c14da8ee2231a34733a6a0c39f855b0df5110538ca93b9153fae6b");
 }
 
 BOOST_AUTO_TEST_CASE(falcon512_solve_ntru)

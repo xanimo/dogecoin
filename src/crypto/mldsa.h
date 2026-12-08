@@ -21,9 +21,7 @@
 #include "crypto/mldsa44.h"
 #include "support/cleanse.h"
 
-extern "C" {
-#include "crypto/falcon/randombytes.h"
-}
+#include "crypto/pqrandom.h"
 
 class CMLDSA44KeyPair
 {
@@ -38,7 +36,7 @@ public:
     bool Generate()
     {
         unsigned char seed[MLDSA44_SEED_BYTES];
-        PQCLEAN_randombytes(seed, sizeof(seed));
+        PQRandomBytes(seed, sizeof(seed));
         MLDSA44KeyGen(seed, pk, sk);
         memory_cleanse(seed, sizeof(seed));
         return fValid = true;
@@ -63,7 +61,7 @@ public:
     {
         if (!fValid) return false;
         unsigned char fresh[MLDSA44_RND_BYTES];
-        if (!rnd) PQCLEAN_randombytes(fresh, sizeof(fresh));
+        if (!rnd) PQRandomBytes(fresh, sizeof(fresh));
         sig.resize(MLDSA44_SIG_BYTES);
         const bool ok = MLDSA44Sign(sk, msg, msglen, ctx, ctxlen, rnd ? rnd : fresh, sig.data());
         memory_cleanse(fresh, sizeof(fresh));

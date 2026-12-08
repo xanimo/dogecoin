@@ -19,8 +19,7 @@
  *   - Hash:        SHA-256
  *   - Variant:     "small" (s)
  *
- * Source: PQClean (https://github.com/PQClean/PQClean)
- * License: MIT (see src/crypto/sphincs/LICENSE)
+ * Implemented in slhdsa_sha2_128s.cpp and checked against the NIST ACVP vectors.
  */
 
 #ifndef DOGECOIN_CRYPTO_SPHINCS_H
@@ -40,9 +39,7 @@ static const size_t SPHINCS_SECRETKEY_BYTES = 64;
 static const size_t SPHINCS_SIG_BYTES       = 7856;
 static const size_t SPHINCS_SEED_BYTES      = 48;
 
-extern "C" {
-#include "crypto/falcon/randombytes.h"
-}
+#include "crypto/pqrandom.h"
 
 /**
  * SPHINCS+-SHA2-128s-simple key pair.
@@ -71,7 +68,7 @@ public:
     /** Generate a new random SPHINCS+ key pair. */
     bool Generate() {
         unsigned char seed[SPHINCS_SEED_BYTES];
-        PQCLEAN_randombytes(seed, sizeof(seed));
+        PQRandomBytes(seed, sizeof(seed));
         SLHDSASHA2128sKeyGen(seed, pk, sk);
         memory_cleanse(seed, sizeof(seed));
         return fValid = true;
@@ -91,7 +88,7 @@ public:
         sig.resize(SPHINCS_SIG_BYTES);
         // hedged: 16 fresh random bytes go into the randomizer
         unsigned char addrnd[SLHDSA_SHA2_128S_RND_BYTES];
-        PQCLEAN_randombytes(addrnd, sizeof(addrnd));
+        PQRandomBytes(addrnd, sizeof(addrnd));
         const bool ok = SLHDSASHA2128sSign(sk, msg, msglen, ctx, ctxlen, addrnd, sig.data());
         memory_cleanse(addrnd, sizeof(addrnd));
         if (!ok) sig.clear();
@@ -104,7 +101,7 @@ public:
         if (!fValid) return false;
         sm.resize(SPHINCS_SIG_BYTES + msglen);
         unsigned char addrnd[SLHDSA_SHA2_128S_RND_BYTES];
-        PQCLEAN_randombytes(addrnd, sizeof(addrnd));
+        PQRandomBytes(addrnd, sizeof(addrnd));
         SLHDSASHA2128sSignInternal(sk, msg, msglen, addrnd, sm.data());
         memory_cleanse(addrnd, sizeof(addrnd));
         if (msglen) memcpy(sm.data() + SPHINCS_SIG_BYTES, msg, msglen);

@@ -4,17 +4,15 @@
 
 #include "crypto/falcon512_fpr.h"
 
+#include "crypto/common.h"
+#include "crypto/sha256.h"
+#include "utilstrencodings.h"
 #include "test/test_bitcoin.h"
 
-#include <boost/test/unit_test.hpp>
+#include <string>
+#include <vector>
 
-extern "C" {
-uint64_t PQCLEAN_FALCON512_CLEAN_fpr_add(uint64_t, uint64_t);
-uint64_t PQCLEAN_FALCON512_CLEAN_fpr_mul(uint64_t, uint64_t);
-uint64_t PQCLEAN_FALCON512_CLEAN_fpr_div(uint64_t, uint64_t);
-uint64_t PQCLEAN_FALCON512_CLEAN_fpr_sqrt(uint64_t);
-uint64_t PQCLEAN_FALCON512_CLEAN_fpr_scaled(int64_t, int);
-}
+#include <boost/test/unit_test.hpp>
 
 namespace
 {
@@ -40,6 +38,14 @@ Fpr Random(int lo, int hi)
     }
     return ((Next() & 1) << 63) | ((uint64_t)(lo + Next() % (hi - lo + 1)) << 52) | (m & (((uint64_t)1 << 52) - 1));
 }
+
+/** A running SHA256 of what a test computes, to compare with the digest recorded for it. */
+struct Pin {
+    CSHA256 h;
+    void Put(uint64_t v) { unsigned char b[8]; WriteLE64(b, v); h.Write(b, 8); }
+    void Put(const std::vector<unsigned char>& v) { if (!v.empty()) h.Write(v.data(), v.size()); }
+    std::string Hex() { unsigned char d[32]; h.Finalize(d); return HexStr(d, d + 32); }
+};
 
 /** floor(n / 4) for any sign. */
 int64_t FloorQuarter(int64_t n) { return (n - (((n % 4) + 4) % 4)) / 4; }
@@ -69,8 +75,11 @@ BOOST_AUTO_TEST_CASE(fpr_known_values)
     BOOST_CHECK_EQUAL(FprScaled(1, -1022), 0x0010000000000000ULL);
 }
 
-BOOST_AUTO_TEST_CASE(fpr_matches_vendored)
+// The digest was recorded while every result equalled that of PQClean's fpr.c.
+BOOST_AUTO_TEST_CASE(fpr_recorded_results)
 {
+    state = 0x9e3779b97f4a7c15ULL;
+    Pin pin;
     for (int i = 0; i < 300000; i++) {
         // Every third round works near the bottom of the exponent range.
         const bool small = i % 3 == 0;
@@ -79,23 +88,24 @@ BOOST_AUTO_TEST_CASE(fpr_matches_vendored)
         if (i % 4 == 1) y = (x & ~(uint64_t)0xfff) | (Next() & 0xfff) | ((Next() & 1) << 63); // cancellation
         if (i % 16 == 2) x &= (uint64_t)1 << 63; // a zero
         if (i % 16 == 3) y &= (uint64_t)1 << 63;
-        BOOST_REQUIRE_EQUAL(FprAdd(x, y), PQCLEAN_FALCON512_CLEAN_fpr_add(x, y));
-        BOOST_REQUIRE_EQUAL(FprSub(x, y), PQCLEAN_FALCON512_CLEAN_fpr_add(x, y ^ ((uint64_t)1 << 63)));
-        BOOST_REQUIRE_EQUAL(FprMul(x, y), PQCLEAN_FALCON512_CLEAN_fpr_mul(x, y));
+        pin.Put(FprAdd(x, y));
+        pin.Put(FprSub(x, y));
+        pin.Put(FprMul(x, y));
         const Fpr mx = Random(470, 560), my = Random(470, 560);
-        BOOST_REQUIRE_EQUAL(FprMul(mx, my), PQCLEAN_FALCON512_CLEAN_fpr_mul(mx, my));
+        pin.Put(FprMul(mx, my));
         const Fpr d = Random(900, 1140);
         if ((x << 1) != 0) {
-            // The vendored quotient of a zero ignores the divisor's sign.
-            BOOST_REQUIRE_EQUAL(FprDiv(x, d), PQCLEAN_FALCON512_CLEAN_fpr_div(x, d));
+            // A zero is left out: the code the digest was checked against ignored the divisor's sign for it.
+            pin.Put(FprDiv(x, d));
         }
         const Fpr p = x & ~((uint64_t)1 << 63);
-        BOOST_REQUIRE_EQUAL(FprSqrt(p), PQCLEAN_FALCON512_CLEAN_fpr_sqrt(p));
+        pin.Put(FprSqrt(p));
         const int64_t n = (int64_t)Next() >> (Next() % 64);
         // Down past the smallest normal number, and up short of overflow.
         const int sc = (int)(Next() % 2100) - 1150;
-        BOOST_REQUIRE_EQUAL(FprScaled(n, sc), PQCLEAN_FALCON512_CLEAN_fpr_scaled(n, sc));
+        pin.Put(FprScaled(n, sc));
     }
+    BOOST_CHECK_EQUAL(pin.Hex(), "cf538d71af30f883ce4956715f96fff5858e0ed22ca6c3be53734bed42cb1259");
 }
 
 BOOST_AUTO_TEST_CASE(fpr_integer_conversions)
