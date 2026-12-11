@@ -367,6 +367,25 @@ BOOST_AUTO_TEST_CASE(one_encoding)
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(padded, pubkey, s.redeemScript)), SCRIPT_ERR_PQ_SIG);
 }
 
+// The message a Falcon-512 key signs, written out and not taken from PQFalconMessage.
+BOOST_AUTO_TEST_CASE(falcon_message_framing)
+{
+    PQSpend s;
+    const uint256 hash = s.Hash(s.redeemScript);
+    valtype msg = ParseHex("00" "16" "646f6765636f696e2d636865636b73696770712d7631");
+    msg.insert(msg.end(), hash.begin(), hash.end());
+    BOOST_CHECK_EQUAL(msg.size(), 56U);
+    BOOST_CHECK(msg == PQFalconMessage(hash));
+
+    valtype sig;
+    do {
+        BOOST_REQUIRE(s.key.Sign(msg.data(), msg.size(), sig));
+    } while (sig.size() > PQ_FALCON512_SIG_SIZE);
+    sig.resize(PQ_FALCON512_SIG_SIZE, 0);
+    sig.push_back(SIGHASH_ALL);
+    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(sig, s.key.GetPubKey(), s.redeemScript)), SCRIPT_ERR_OK);
+}
+
 BOOST_AUTO_TEST_CASE(commitment)
 {
     PQSpend s;
