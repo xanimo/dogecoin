@@ -278,4 +278,114 @@ BOOST_AUTO_TEST_CASE(falcon512_verify_recorded)
     BOOST_CHECK(nKey > 0);
 }
 
+// No accepted signature has an accepted neighbour one bit away. A second encoding of a
+// signature would let anyone change a transaction's id without the key.
+BOOST_AUTO_TEST_CASE(mldsa44_every_signature_bit_is_bound)
+{
+    const unsigned char zero[MLDSA44_RND_BYTES] = {0};
+    const Bytes ctx;
+    unsigned int nFlipped = 0, nAccepted = 0, nSwapped = 0;
+    for (unsigned char key = 0; key < 3; key++) {
+        const Bytes seed(MLDSA44_SEED_BYTES, (unsigned char)(0x60 + key)), msg(32, key);
+        CMLDSA44KeyPair kp;
+        BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
+        const Bytes pk = kp.GetPubKey();
+        Bytes sig;
+        BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig, NULL, 0, zero));
+        BOOST_REQUIRE(NewMLDSA(pk, msg, ctx, sig));
+
+        for (size_t bit = 0; bit < sig.size() * 8; bit++) {
+            sig[bit / 8] ^= 1 << (bit % 8);
+            nAccepted += NewMLDSA(pk, msg, ctx, sig);
+            sig[bit / 8] ^= 1 << (bit % 8);
+            nFlipped++;
+        }
+
+        // The same hint with two positions of one polynomial out of order.
+        const size_t hint = 2336;
+        for (unsigned int poly = 0; poly < 4; poly++) {
+            const unsigned int lo = poly ? sig[hint + 80 + poly - 1] : 0, hi = sig[hint + 80 + poly];
+            if (hi < lo + 2) continue;
+            Bytes swapped = sig;
+            std::swap(swapped[hint + lo], swapped[hint + lo + 1]);
+            BOOST_CHECK(!NewMLDSA(pk, msg, ctx, swapped));
+            nSwapped++;
+        }
+    }
+    BOOST_CHECK_EQUAL(nFlipped, 3U * MLDSA44_SIG_BYTES * 8);
+    BOOST_CHECK_EQUAL(nAccepted, 0U);
+    BOOST_CHECK(nSwapped > 0);
+}
+
+BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_every_signature_bit_is_bound)
+{
+    const Bytes seed(SPHINCS_SEED_BYTES, 0x33), msg(32, 0x5c);
+    CSphincsKeyPair kp;
+    BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
+    const Bytes pk = kp.GetPubKey();
+    Bytes sig;
+    BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig));
+    BOOST_REQUIRE_EQUAL(sig.size(), SLHDSA_SHA2_128S_SIG_BYTES);
+    BOOST_REQUIRE(SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size()));
+
+    // One bit of every byte. All 62848 take over a minute.
+    unsigned int nFlipped = 0, nAccepted = 0;
+    for (size_t i = 0; i < sig.size(); i++) {
+        sig[i] ^= 1 << (i % 8);
+        nAccepted += SLHDSASHA2128sVerify(pk.data(), pk.size(), msg.data(), msg.size(), NULL, 0, sig.data(), sig.size());
+        sig[i] ^= 1 << (i % 8);
+        nFlipped++;
+    }
+    BOOST_CHECK_EQUAL(nFlipped, SLHDSA_SHA2_128S_SIG_BYTES);
+    BOOST_CHECK_EQUAL(nAccepted, 0U);
+}
+
+// At the 666 bytes the opcode takes. The bare verifier also accepts the unpadded form, which
+// the opcode refuses by size.
+BOOST_AUTO_TEST_CASE(falcon512_every_signature_bit_is_bound)
+{
+    unsigned int nFlipped = 0, nAccepted = 0, nMinusZero = 0;
+    for (unsigned int key = 0; key < 8; key++) {
+        const Bytes seed(FALCON512_SIGN_SEED_BYTES, (unsigned char)(0x70 + key)), nonce(FALCON512_SIGN_NONCE_BYTES, (unsigned char)key);
+        const Bytes msg(32, (unsigned char)key);
+        Bytes pk(FALCON512_PUBLICKEY_BYTES), sk(FALCON512_SECRETKEY_BYTES), sig(FALCON512_SIGN_MAX_SIG_BYTES);
+        Falcon512KeyGen(seed.data(), pk.data(), sk.data());
+        size_t siglen = 0;
+        BOOST_REQUIRE(Falcon512Sign(sk.data(), msg.data(), msg.size(), nonce.data(), seed.data(), sig.data(), &siglen));
+        BOOST_REQUIRE(siglen < FALCON512_VERIFY_PADDED_SIG_BYTES);
+        sig.resize(FALCON512_VERIFY_PADDED_SIG_BYTES, 0);
+        std::fill(sig.begin() + siglen, sig.end(), 0);
+        BOOST_REQUIRE(NewFalcon(pk, msg, sig));
+
+        for (size_t bit = 0; bit < sig.size() * 8; bit++) {
+            sig[bit / 8] ^= 1 << (bit % 8);
+            nAccepted += NewFalcon(pk, msg, sig);
+            sig[bit / 8] ^= 1 << (bit % 8);
+            nFlipped++;
+        }
+
+        // A zero coefficient written with its sign bit set. Each coefficient is a sign bit,
+        // seven low bits, then zeros up to a one.
+        size_t pos = (1 + FALCON512_SIGN_NONCE_BYTES) * 8;
+        for (unsigned int coeff = 0; coeff < 512; coeff++) {
+            unsigned int head = 0;
+            for (unsigned int b = 0; b < 8; b++, pos++)
+                head = (head << 1) | ((sig[pos / 8] >> (7 - pos % 8)) & 1);
+            unsigned int high = 0;
+            while (!((sig[pos / 8] >> (7 - pos % 8)) & 1)) pos++, high++;
+            pos++;
+            if (head != 0 || high != 0) continue;
+            Bytes minusZero = sig;
+            const size_t sign = pos - 9;
+            minusZero[sign / 8] |= 1 << (7 - sign % 8);
+            BOOST_CHECK(!NewFalcon(pk, msg, minusZero));
+            nMinusZero++;
+        }
+        BOOST_CHECK(pos <= siglen * 8);
+    }
+    BOOST_CHECK_EQUAL(nFlipped, 8U * FALCON512_VERIFY_PADDED_SIG_BYTES * 8);
+    BOOST_CHECK_EQUAL(nAccepted, 0U);
+    BOOST_CHECK(nMinusZero > 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
