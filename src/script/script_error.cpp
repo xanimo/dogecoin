@@ -97,6 +97,8 @@ const char* ScriptErrorString(const ScriptError serror)
             return "Public key does not match its commitment";
         case SCRIPT_ERR_PQ_SIG:
             return "Post-quantum signature check failed";
+        case SCRIPT_ERR_PQ_CODESEPARATOR:
+            return "OP_CODESEPARATOR ran before a post-quantum signature check";
         case SCRIPT_ERR_UNKNOWN_ERROR:
         case SCRIPT_ERR_ERROR_COUNT:
         default: break;

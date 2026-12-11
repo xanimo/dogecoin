@@ -478,6 +478,10 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                         break;
                     }
 
+                    // The signature covers the whole script.
+                    if (pbegincodehash != script.begin())
+                        return set_error(serror, SCRIPT_ERR_PQ_CODESEPARATOR);
+
                     // Key and signature are each cut into full pushes and one
                     // remainder, so the bytes cannot be redistributed.
                     const size_t nPubKeyItems = (nPubKeySize + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE;
@@ -1626,6 +1630,35 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
     return true;
 }
 
+/** True if OP_CHECKSIGPQVERIFY is an opcode of the script. */
+static bool HasCheckSigPQ(const CScript& script)
+{
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    while (pc < script.end()) {
+        if (!script.GetOp(pc, opcode))
+            return false;
+        if (opcode == OP_CHECKSIGPQVERIFY)
+            return true;
+    }
+    return false;
+}
+
+/** True if the script is pushes only, each the shortest for what it pushes. */
+static bool IsMinimalPushOnly(const CScript& script)
+{
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    valtype data;
+    while (pc < script.end()) {
+        if (!script.GetOp(pc, opcode, data) || opcode > OP_16)
+            return false;
+        if (opcode <= OP_PUSHDATA4 && !CheckMinimalPush(data, opcode))
+            return false;
+    }
+    return true;
+}
+
 bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const CScriptWitness* witness, unsigned int flags, const BaseSignatureChecker& checker, ScriptError* serror)
 {
     static const CScriptWitness emptyWitness;
@@ -1653,6 +1686,8 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
     if (CastToBool(stack.back()) == false)
         return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+
+    bool fPQ = (flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(scriptPubKey);
 
     // Bare witness programs
     int witnessversion;
@@ -1700,6 +1735,8 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         if (!CastToBool(stack.back()))
             return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
 
+        fPQ = fPQ || ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(pubKey2));
+
         // P2SH witness program
         if (flags & SCRIPT_VERIFY_WITNESS) {
             if (pubKey2.IsWitnessProgram(witnessversion, witnessprogram)) {
@@ -1717,6 +1754,17 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
                 stack.resize(1);
             }
         }
+    }
+
+    // A script with OP_CHECKSIGPQVERIFY is spent by minimal pushes and uses all of them up,
+    // so the items it takes fix every byte of the scriptSig and with it the transaction id.
+    if (fPQ) {
+        if (!scriptSig.IsPushOnly())
+            return set_error(serror, SCRIPT_ERR_SIG_PUSHONLY);
+        if (!IsMinimalPushOnly(scriptSig))
+            return set_error(serror, SCRIPT_ERR_MINIMALDATA);
+        if (stack.size() != 1)
+            return set_error(serror, SCRIPT_ERR_CLEANSTACK);
     }
 
     // The CLEANSTACK check is only performed after potential P2SH evaluation,

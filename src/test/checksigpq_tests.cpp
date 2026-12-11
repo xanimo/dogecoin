@@ -386,6 +386,98 @@ BOOST_AUTO_TEST_CASE(falcon_message_framing)
     BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(sig, s.key.GetPubKey(), s.redeemScript)), SCRIPT_ERR_OK);
 }
 
+// The items a script with the opcode takes fix every byte of the scriptSig, so a block cannot
+// carry the spend under another transaction id.
+BOOST_AUTO_TEST_CASE(scriptsig_is_fixed)
+{
+    PQSpend s;
+    const valtype pubkey = s.key.GetPubKey();
+    for (int bare = 0; bare < 2; bare++) {
+        if (bare) {
+            s.scriptPubKey = s.redeemScript;
+            s.sig = s.Sign();
+        }
+        CScript normal = CScript() << valtype(s.sig.begin(), s.sig.begin() + MAX_SCRIPT_ELEMENT_SIZE)
+                                   << valtype(s.sig.begin() + MAX_SCRIPT_ELEMENT_SIZE, s.sig.end())
+                                   << valtype(pubkey.begin(), pubkey.begin() + MAX_SCRIPT_ELEMENT_SIZE)
+                                   << valtype(pubkey.begin() + MAX_SCRIPT_ELEMENT_SIZE, pubkey.end());
+        if (!bare)
+            normal << valtype(s.redeemScript.begin(), s.redeemScript.end());
+        BOOST_CHECK_EQUAL(s.Run(normal), SCRIPT_ERR_OK);
+
+        // the first item under a longer push opcode
+        BOOST_REQUIRE(normal[0] == OP_PUSHDATA2);
+        CScript wide;
+        wide.push_back(OP_PUSHDATA4);
+        wide.push_back(normal[1]);
+        wide.push_back(normal[2]);
+        wide.push_back(0);
+        wide.push_back(0);
+        wide.insert(wide.end(), normal.begin() + 3, normal.end());
+        BOOST_CHECK_EQUAL(s.Run(wide), SCRIPT_ERR_MINIMALDATA);
+
+        // an item the script does not take
+        CScript extra = CScript() << OP_1;
+        extra.insert(extra.end(), normal.begin(), normal.end());
+        BOOST_CHECK_EQUAL(s.Run(extra), SCRIPT_ERR_CLEANSTACK);
+
+        // an opcode that is not a push
+        CScript nop = CScript() << OP_NOP;
+        nop.insert(nop.end(), normal.begin(), normal.end());
+        BOOST_CHECK_EQUAL(s.Run(nop), SCRIPT_ERR_SIG_PUSHONLY);
+
+        // where the opcode is not enforced these are as they were
+        BOOST_CHECK_EQUAL(s.Run(wide, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(s.Run(extra, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(s.Run(nop, SCRIPT_VERIFY_P2SH), bare ? SCRIPT_ERR_OK : SCRIPT_ERR_SIG_PUSHONLY);
+    }
+
+    // a script without the opcode is spent as before
+    PQSpend plain;
+    const CScript one = CScript() << OP_1;
+    plain.scriptPubKey = GetScriptForDestination(CScriptID(one));
+    BOOST_CHECK_EQUAL(plain.Run(CScript() << OP_1 << valtype(one.begin(), one.end())), SCRIPT_ERR_OK);
+    plain.scriptPubKey = one;
+    BOOST_CHECK_EQUAL(plain.Run(CScript() << OP_NOP << OP_1), SCRIPT_ERR_OK);
+}
+
+// The check fails once an OP_CODESEPARATOR has run, so a signature covers the whole script.
+BOOST_AUTO_TEST_CASE(codeseparator)
+{
+    PQSpend s;
+    const valtype pubkey = s.key.GetPubKey();
+    const CScript tail = s.redeemScript;
+    auto spend = [&](const CScript& script, const CScript& scriptCode) {
+        s.redeemScript = script;
+        s.scriptPubKey = GetScriptForDestination(CScriptID(script));
+        const valtype msg = PQFalconMessage(s.Hash(scriptCode));
+        valtype sig;
+        do {
+            BOOST_REQUIRE(s.key.Sign(msg.data(), msg.size(), sig));
+        } while (sig.size() > PQ_FALCON512_SIG_SIZE);
+        sig.resize(PQ_FALCON512_SIG_SIZE, 0);
+        sig.push_back(SIGHASH_ALL);
+        return s.Run(PQSpend::ScriptSig(sig, pubkey, script));
+    };
+
+    CScript ran = CScript() << OP_CODESEPARATOR;
+    ran.insert(ran.end(), tail.begin(), tail.end());
+    BOOST_CHECK_EQUAL(spend(ran, tail), SCRIPT_ERR_PQ_CODESEPARATOR);
+    BOOST_CHECK_EQUAL(spend(ran, ran), SCRIPT_ERR_PQ_CODESEPARATOR);
+
+    // one in a branch that is not taken has not run
+    CScript skipped = CScript() << OP_0 << OP_IF << OP_CODESEPARATOR << OP_ENDIF;
+    skipped.insert(skipped.end(), tail.begin(), tail.end());
+    BOOST_CHECK_EQUAL(spend(skipped, skipped), SCRIPT_ERR_OK);
+
+    // a commitment that is not accepted still passes
+    valtype unknown(33, 0x22);
+    unknown[0] = 0x7f;
+    const CScript later = CScript() << OP_CODESEPARATOR << unknown << OP_CHECKSIGPQVERIFY << OP_DROP << OP_1;
+    s.scriptPubKey = GetScriptForDestination(CScriptID(later));
+    BOOST_CHECK_EQUAL(s.Run(CScript() << valtype(later.begin(), later.end())), SCRIPT_ERR_OK);
+}
+
 BOOST_AUTO_TEST_CASE(commitment)
 {
     PQSpend s;
