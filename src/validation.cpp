@@ -3386,8 +3386,12 @@ bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& pa
     // Not before the configured start height.
     if (pindexPrev->nHeight + 1 < params.nSegwitStartHeight)
         return false;
+    // The rules apply nDeploymentLockIn blocks after the threshold is met.
+    const CBlockIndex* pindexLock = pindexPrev->GetAncestor(pindexPrev->nHeight - params.nDeploymentLockIn);
+    if (pindexLock == NULL)
+        return false;
     LOCK(cs_main);
-    return IsSegwitLatched(pindexPrev, params);
+    return IsSegwitLatched(pindexLock, params);
 }
 
 /**
@@ -3524,8 +3528,11 @@ bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& param
         return false;
     if (!IsWitnessEnabled(pindexPrev, params))
         return false;
+    const CBlockIndex* pindexLock = pindexPrev->GetAncestor(pindexPrev->nHeight - params.nDeploymentLockIn);
+    if (pindexLock == NULL)
+        return false;
     LOCK(cs_main);
-    return IsMWEBLatched(pindexPrev, params);
+    return IsMWEBLatched(pindexLock, params);
 }
 
 // Compute at which vout of the block's coinbase transaction the witness
