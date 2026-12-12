@@ -10,6 +10,7 @@
 #include "crypto/slhdsa_sha2_128s.h"
 #include "crypto/sphincs.h"
 #include "data/mldsa44.json.h"
+#include "data/mldsa_bound.json.h"
 #include "data/slhdsa_sha2_128s.json.h"
 #include "test/test_bitcoin.h"
 #include "utilstrencodings.h"
@@ -48,13 +49,13 @@ bool NewMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& 
 
 struct M44 {
     typedef CMLDSA44KeyPair KeyPair;
-    enum { K = 4, OMEGA = 80, SIG_BYTES = 2420 };
+    enum { K = 4, L = 4, OMEGA = 80, SIG_BYTES = 2420, CTILDE = 32, Z_BITS = 18, BETA = 78 };
     static bool Verify(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig) { return NewMLDSA(pk, msg, ctx, sig); }
 };
 
 struct M87 {
     typedef CMLDSA87KeyPair KeyPair;
-    enum { K = 8, OMEGA = 75, SIG_BYTES = 4627 };
+    enum { K = 8, L = 7, OMEGA = 75, SIG_BYTES = 4627, CTILDE = 64, Z_BITS = 20, BETA = 120 };
     static bool Verify(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig)
     {
         return MLDSA87Verify(pk.data(), pk.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), sig.data(), sig.size());
@@ -337,6 +338,45 @@ void MLDSAEveryBit(unsigned char nKeys)
     BOOST_CHECK_EQUAL(nAccepted, 0U);
     BOOST_CHECK(nSwapped > 0);
 }
+
+// A signature that verifies but for a coefficient of z on the bound is refused, and one
+// with its largest coefficient just inside is accepted.
+template <class M>
+void MLDSABound(const std::string& name)
+{
+    UniValue tests = read_json(std::string(json_tests::mldsa_bound, json_tests::mldsa_bound + sizeof(json_tests::mldsa_bound)));
+    const Bytes seed(32, 0x51), ctx;
+    typename M::KeyPair kp;
+    BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
+    const Bytes pk = kp.GetPubKey();
+    const int gamma1 = 1 << (M::Z_BITS - 1);
+    unsigned int nInside = 0, nOver = 0;
+    for (unsigned int idx = 0; idx < tests.size(); idx++) {
+        const UniValue& test = tests[idx];
+        if (test.size() < 4 || test[0].get_str() != name) continue;
+        const Bytes msg = ParseHex(test[1].get_str()), sig = ParseHex(test[2].get_str());
+        const int n = test[3].get_int();
+        BOOST_REQUIRE_EQUAL(sig.size(), (size_t)M::SIG_BYTES);
+
+        // the largest coefficient is what the vector says it is
+        int nMax = 0;
+        for (unsigned int i = 0; i < M::L * 256U; i++) {
+            const size_t bit = (size_t)M::CTILDE * 8 + (size_t)i * M::Z_BITS;
+            uint32_t v = 0;
+            for (unsigned int b = 0; b < M::Z_BITS; b++)
+                v |= (uint32_t)((sig[(bit + b) / 8] >> ((bit + b) % 8)) & 1) << b;
+            nMax = std::max(nMax, std::abs(gamma1 - (int)v));
+        }
+        BOOST_CHECK_EQUAL(nMax, gamma1 - M::BETA + n);
+        BOOST_CHECK_EQUAL(M::Verify(pk, msg, ctx, sig), n < 0);
+        (n < 0 ? nInside : nOver)++;
+    }
+    BOOST_CHECK_EQUAL(nInside, 1U);
+    BOOST_CHECK_EQUAL(nOver, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(mldsa44_response_bound) { MLDSABound<M44>("44"); }
+BOOST_AUTO_TEST_CASE(mldsa87_response_bound) { MLDSABound<M87>("87"); }
 
 BOOST_AUTO_TEST_CASE(mldsa44_every_signature_bit_is_bound) { MLDSAEveryBit<M44>(3); }
 BOOST_AUTO_TEST_CASE(mldsa87_every_signature_bit_is_bound) { MLDSAEveryBit<M87>(1); }
