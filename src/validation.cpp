@@ -3434,7 +3434,9 @@ static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParam
     bool fLatched = pindex != NULL && pindex->nHeight >= base.nCheckSigPQStartHeight && pindex->fCheckSigPQLatched;
 
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vTodo.rbegin(); it != vTodo.rend(); ++it) {
-        if (!fLatched) {
+        // Past the expiry height signalling that has not activated the rule no longer can.
+        const bool fExpired = base.nCheckSigPQExpiryHeight > 0 && (*it)->nHeight + 1 >= base.nCheckSigPQExpiryHeight;
+        if (!fLatched && !fExpired) {
             // IsSuperMajority compares versions as numbers, which would make
             // this flag a vote for every lower one, so count the flag itself
             const Consensus::Params& params = chainparams.GetConsensus((*it)->nHeight);
@@ -3465,6 +3467,8 @@ int32_t CheckSigPQSignalFlag(const CBlockIndex* pindexPrev, const CChainParams& 
     const Consensus::Params& base = chainparams.GetConsensus(0);
     const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
     if (base.nCheckSigPQSignalFlag == 0 || nHeight < base.nCheckSigPQStartHeight)
+        return 0;
+    if (base.nCheckSigPQExpiryHeight > 0 && nHeight >= base.nCheckSigPQExpiryHeight)
         return 0;
     return IsCheckSigPQEnabled(pindexPrev, chainparams) ? 0 : base.nCheckSigPQSignalFlag;
 }

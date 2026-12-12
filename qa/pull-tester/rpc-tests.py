@@ -148,6 +148,7 @@ testScripts = [
     'checksigpq.py',
     'checksigpq-activation.py',
     'checksigpq-signalling.py',
+    'checksigpq-expiry.py',
     'checksigpq-falcon.py',
     'checksigpq-shrincs.py',
     'nodehandling.py',
