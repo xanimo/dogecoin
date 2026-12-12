@@ -55,7 +55,7 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
         self.sync_all()
 
         # an output that only the opcode treats as a key commitment
-        redeem = CScript([bytes([0x05]) + bytes(32), OP_NOP9])
+        redeem = CScript([bytes([0x06]) + bytes(32), OP_NOP9])
         address = signaller.decodescript(bytes_to_hex_str(redeem))['p2sh']
         txid = signaller.sendtoaddress(address, 100)
         hashes = signaller.generate(1)

@@ -957,13 +957,14 @@ static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
     }
     if (name == "slhdsa128s") { nSigSize = PQ_SPHINCS128S_SIG_SIZE; return PQ_ALG_SPHINCS128S; }
     if (name == "mldsa44") { nSigSize = PQ_MLDSA44_SIG_SIZE; return PQ_ALG_MLDSA44; }
+    if (name == "mldsa87") { nSigSize = PQ_MLDSA87_SIG_SIZE; return PQ_ALG_MLDSA87; }
     if (name == "shrincs") {
         if (!Params().GetConsensus(0).fCheckSigPQShrincs)
             throw JSONRPCError(RPC_MISC_ERROR, "SHRINCS is not accepted on this chain");
         nSigSize = PQ_SHRINCS_SIG_SIZE_MAX;
         return PQ_ALG_SHRINCS;
     }
-    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44 or shrincs");
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs");
 }
 
 static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
@@ -981,7 +982,7 @@ UniValue pqkeygen(const JSONRPCRequest& request)
             "pqkeygen \"algorithm\"\n"
             "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
             "\nArguments:\n"
-            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44 or shrincs. A shrincs key has\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs. A shrincs key has\n"
             "                                    no stateful leaves, and signs with the stateless path only.\n"
             "\nResult:\n"
             "{\n"
@@ -1003,6 +1004,10 @@ UniValue pqkeygen(const JSONRPCRequest& request)
         pubkey = key.GetPubKey(); seckey = key.GetSecKey();
     } else if (alg == PQ_ALG_MLDSA44) {
         CMLDSA44KeyPair key;
+        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
+        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
+    } else if (alg == PQ_ALG_MLDSA87) {
+        CMLDSA87KeyPair key;
         if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
         pubkey = key.GetPubKey(); seckey = key.GetSecKey();
     } else if (alg == PQ_ALG_SHRINCS) {
@@ -1093,6 +1098,13 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
         if (pubkey.size() != MLDSA44_PUBLICKEY_BYTES || seckey.size() != MLDSA44_SECRETKEY_BYTES)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
         CMLDSA44KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+    } else if (alg == PQ_ALG_MLDSA87) {
+        if (pubkey.size() != MLDSA87_PUBLICKEY_BYTES || seckey.size() != MLDSA87_SECRETKEY_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        CMLDSA87KeyPair key;
         key.SetKeys(pubkey.data(), seckey.data());
         if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
             throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");

@@ -465,6 +465,9 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_MLDSA44) {
                         nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
                         nSigSize = PQ_MLDSA44_SIG_SIZE + 1;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_MLDSA87) {
+                        nPubKeySize = PQ_MLDSA87_PUBKEY_SIZE;
+                        nSigSize = PQ_MLDSA87_SIG_SIZE + 1;
                     } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SHRINCS && (flags & SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS)) {
                         nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
                         nSigSize = PQ_SHRINCS_SIG_SIZE_MAX + 1;
@@ -1459,6 +1462,9 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     } else if (alg == PQ_ALG_MLDSA44) {
         nPubKeySize = PQ_MLDSA44_PUBKEY_SIZE;
         nSigSize = PQ_MLDSA44_SIG_SIZE;
+    } else if (alg == PQ_ALG_MLDSA87) {
+        nPubKeySize = PQ_MLDSA87_PUBKEY_SIZE;
+        nSigSize = PQ_MLDSA87_SIG_SIZE;
     } else if (alg == PQ_ALG_SHRINCS) {
         if (vchSigIn.empty())
             return false;
@@ -1492,6 +1498,8 @@ bool TransactionSignatureChecker::VerifyPQSignature(unsigned char alg, const vec
         return ShrincsVerify(vchPubKey.data(), vchPubKey.size(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSig.data(), nSigSize);
     if (alg == PQ_ALG_MLDSA44)
         return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSig.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
+    if (alg == PQ_ALG_MLDSA87)
+        return CMLDSA87Verify(vchPubKey.data(), sighash.begin(), 32, vchSig.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
     return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSig.data(), nSigSize);
 }
 

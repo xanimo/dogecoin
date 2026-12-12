@@ -72,7 +72,7 @@ class CheckSigPQTest(BitcoinTestFramework):
     def unknown_algorithm(self):
         # an algorithm byte no node knows passes in a block and is not relayed
         node = self.nodes[0]
-        redeem = CScript([bytes([0x05]) + bytes(32), OP_NOP9])
+        redeem = CScript([bytes([0x06]) + bytes(32), OP_NOP9])
         address = node.decodescript(bytes_to_hex_str(redeem))['p2sh']
         txid = node.sendtoaddress(address, 100)
         node.generate(1)
@@ -132,7 +132,7 @@ class CheckSigPQTest(BitcoinTestFramework):
     def run_test(self):
         self.nodes[0].generate(70)
         self.sync_all()
-        for alg in ['falcon512', 'slhdsa128s', 'mldsa44']:
+        for alg in ['falcon512', 'slhdsa128s', 'mldsa44', 'mldsa87']:
             size = self.spend(alg)
             print("%s spend: %d bytes" % (alg, size))
             size = self.spend_bare(alg)

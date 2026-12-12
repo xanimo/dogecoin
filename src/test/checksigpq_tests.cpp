@@ -484,7 +484,7 @@ BOOST_AUTO_TEST_CASE(commitment)
     valtype pubkey = s.key.GetPubKey();
 
     // unknown algorithm bytes pass and are refused by policy
-    for (unsigned char alg : {0x00, 0x05, 0xff}) {
+    for (unsigned char alg : {0x00, 0x06, 0xff}) {
         CScript redeem = PQSpend::Redeem(alg, pubkey);
         s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
         BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_OK);
@@ -548,13 +548,15 @@ BOOST_AUTO_TEST_CASE(sigops)
     BOOST_CHECK_EQUAL((CScript() << commit << OP_CHECKSIGPQVERIFY << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 1 + PQ_SPHINCS128S_SIGOPS);
     BOOST_CHECK_EQUAL((CScript() << commit << OP_NOP << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
 
-    // as ML-DSA-44 after an ML-DSA-44 commitment, and as SLH-DSA after an unknown one
+    // as ML-DSA after an ML-DSA commitment, and as SLH-DSA after an unknown one
     valtype mldsa(commit);
     mldsa[0] = PQ_ALG_MLDSA44;
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_MLDSA44_SIGOPS);
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, false), 0U);
+    mldsa[0] = PQ_ALG_MLDSA87;
+    BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_MLDSA87_SIGOPS);
     valtype unknown(commit);
-    unknown[0] = 0x05;
+    unknown[0] = 0x06;
     BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
 }
 
@@ -619,24 +621,30 @@ BOOST_AUTO_TEST_CASE(sphincs)
     BOOST_CHECK_EQUAL(s.Run(scriptSigGood), SCRIPT_ERR_PQ_SIG);
 }
 
-BOOST_AUTO_TEST_CASE(mldsa)
+template <class KeyPair>
+static void MLDSASpend(unsigned char alg, size_t nSigSize, unsigned int nSigOps, unsigned int nDrops)
 {
     PQSpend s; // for the transaction only
-    CMLDSA44KeyPair key;
+    KeyPair key;
     BOOST_REQUIRE(key.Generate());
     valtype pubkey = key.GetPubKey();
     valtype commit(33);
-    commit[0] = PQ_ALG_MLDSA44;
+    commit[0] = alg;
     CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
-    // five signature pushes, three key pushes and the commitment to clear
+    // the signature pushes, the key pushes and the commitment to clear
     CScript redeem = GetScriptForPQ(commit);
-    BOOST_CHECK(redeem == (CScript() << commit << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_2DROP << OP_2DROP << OP_DROP << OP_1));
+    CScript expected = CScript() << commit << OP_CHECKSIGPQVERIFY;
+    for (unsigned int i = 0; i < nDrops / 2; i++)
+        expected << OP_2DROP;
+    if (nDrops % 2)
+        expected << OP_DROP;
+    BOOST_CHECK(redeem == (expected << OP_1));
     s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
 
     uint256 hash = s.Hash(redeem);
     valtype sig;
     BOOST_REQUIRE(key.Sign(hash.begin(), 32, sig, (const unsigned char*)PQ_SIG_CONTEXT.data(), PQ_SIG_CONTEXT.size()));
-    BOOST_REQUIRE_EQUAL(sig.size(), PQ_MLDSA44_SIG_SIZE);
+    BOOST_REQUIRE_EQUAL(sig.size(), nSigSize);
     sig.push_back(SIGHASH_ALL);
 
     struct Build {
@@ -664,7 +672,7 @@ BOOST_AUTO_TEST_CASE(mldsa)
     BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_FALCON), SCRIPT_ERR_OK);
     // a NOP9 where the opcode is not enabled
     BOOST_CHECK_EQUAL(s.Run(scriptSig, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
-    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_MLDSA44_SIGOPS);
+    BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), nSigOps);
 
     valtype bad = sig;
     bad[1000] ^= 1;
@@ -681,7 +689,7 @@ BOOST_AUTO_TEST_CASE(mldsa)
     // the same bytes with the first push one short
     BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(sig, pubkey, redeem, MAX_SCRIPT_ELEMENT_SIZE - 1)), SCRIPT_ERR_PQ_ENCODING);
 
-    CMLDSA44KeyPair other;
+    KeyPair other;
     BOOST_REQUIRE(other.Generate());
     BOOST_CHECK_EQUAL(s.Run(Build::ScriptSig(sig, other.GetPubKey(), redeem)), SCRIPT_ERR_PQ_PUBKEY);
 
@@ -693,6 +701,11 @@ BOOST_AUTO_TEST_CASE(mldsa)
     s.amount += 1;
     BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_PQ_SIG);
 }
+
+// five signature pushes, three key pushes and the commitment
+BOOST_AUTO_TEST_CASE(mldsa) { MLDSASpend<CMLDSA44KeyPair>(PQ_ALG_MLDSA44, PQ_MLDSA44_SIG_SIZE, PQ_MLDSA44_SIGOPS, 9); }
+// nine signature pushes, five key pushes and the commitment
+BOOST_AUTO_TEST_CASE(mldsa87) { MLDSASpend<CMLDSA87KeyPair>(PQ_ALG_MLDSA87, PQ_MLDSA87_SIG_SIZE, PQ_MLDSA87_SIGOPS, 15); }
 
 BOOST_AUTO_TEST_CASE(digest_vectors)
 {
@@ -885,8 +898,8 @@ BOOST_AUTO_TEST_CASE(bare_output)
     const valtype pubkey = s.key.GetPubKey();
     const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
 
-    // the template is the whole script GetScriptForPQ makes, for the three algorithms
-    for (unsigned char alg : {PQ_ALG_FALCON512, PQ_ALG_SPHINCS128S, PQ_ALG_MLDSA44}) {
+    // the template is the whole script GetScriptForPQ makes, for each algorithm
+    for (unsigned char alg : {PQ_ALG_FALCON512, PQ_ALG_SPHINCS128S, PQ_ALG_MLDSA44, PQ_ALG_MLDSA87}) {
         valtype c(commit);
         c[0] = alg;
         const CScript script = GetScriptForPQ(c);
