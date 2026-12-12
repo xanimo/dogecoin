@@ -3037,7 +3037,7 @@ static bool IsSegwitLatched(const CBlockIndex* pindexPrev, const Consensus::Para
         const bool fExpired = params.nSegwitExpiryHeight > 0 && p->nHeight + 1 >= params.nSegwitExpiryHeight;
         if (!fLatched && !fExpired && p->nHeight + 1 >= params.nSegwitStartHeight) {
             fLatched = IsSuperMajority(params.nSegwitEnforceVersion, p,
-                                       params.nMajorityEnforceBlockUpgrade, params, params.nSegwitStartHeight);
+                                       params.nDeploymentThreshold, params, params.nSegwitStartHeight);
         }
         p->fSegwitLatched = fLatched;
         p->fSegwitLatchComputed = true;

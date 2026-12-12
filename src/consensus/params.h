@@ -75,7 +75,12 @@ struct Params {
      */
     /** Blocks between a deployment meeting its threshold and its rules applying. */
     int nDeploymentLockIn = 0;
+    /** Signalling blocks in nMajorityWindow at which a deployment locks in. */
+    int nDeploymentThreshold = 0;
     bool IsSegwitConfigured() const { return nSegwitEnforceVersion > 0; }
+    bool IsDeploymentConfigured() const { return IsSegwitConfigured(); }
+    /** A configured deployment gives at least one window of notice. Regtest is exempt. */
+    bool HasLockInFloor() const { return !IsDeploymentConfigured() || nDeploymentLockIn >= nMajorityWindow; }
     /**
      * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,
      * (nPowTargetTimespan / nPowTargetSpacing) which is also used for BIP9 deployments.
