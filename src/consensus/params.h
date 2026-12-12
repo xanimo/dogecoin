@@ -73,6 +73,8 @@ struct Params {
      * about the version-5 gate. Distinct from IsWitnessEnabled(), which
      * answers whether segwit has already activated at a given block.
      */
+    /** Blocks between a deployment meeting its threshold and its rules applying. */
+    int nDeploymentLockIn = 0;
     bool IsSegwitConfigured() const { return nSegwitEnforceVersion > 0; }
     /**
      * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,

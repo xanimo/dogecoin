@@ -14,6 +14,7 @@ from test_framework.util import *
 
 FLAG = 0x40
 MAJORITY_ENFORCE = 750
+LOCK_IN = 100           # nDeploymentLockIn on regtest
 
 class LadderFlagsTest(BitcoinTestFramework):
 
@@ -44,7 +45,7 @@ class LadderFlagsTest(BitcoinTestFramework):
         stop_node(self.nodes[0], 0)
         self.nodes[0] = start_node(0, self.options.tmpdir, ["-blockversion=%d" % (5 | FLAG)])
         connect_nodes_bi(self.nodes, 0, 1)
-        self.nodes[0].generate(MAJORITY_ENFORCE - 1)
+        self.nodes[0].generate(MAJORITY_ENFORCE - 1 + LOCK_IN)
         self.sync_all()
         assert not self.segwit_active()
         self.nodes[0].generate(1)
