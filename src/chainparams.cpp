@@ -424,7 +424,8 @@ public:
         // -blockversion=6 activates both for the functional peg-in tests.
         consensus.nMwebStartHeight = 100;
         consensus.nMwebEnforceVersion = 6;
-        consensus.nMwebExpiryHeight = 4000;
+        // later than SegWit's, so that a test can signal MWEB after SegWit has expired
+        consensus.nMwebExpiryHeight = 5000;
         consensus.nDeploymentLockIn = 100;
         consensus.powLimit = uint256S("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); // ~uint256(0) >> 1;
         consensus.nPowTargetTimespan = 4 * 60 * 60; // pre-digishield: 4 hours
