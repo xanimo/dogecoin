@@ -23,6 +23,7 @@
 #include "httprpc.h"
 #include "key.h"
 #include "validation.h"
+#include "mweb/mweb_db.h"
 #include "miner.h"
 #include "netbase.h"
 #include "net.h"
@@ -240,6 +241,7 @@ void Shutdown()
         pcoinscatcher = NULL;
         delete pcoinsdbview;
         pcoinsdbview = NULL;
+        g_mweb_state.reset();
         delete pblocktree;
         pblocktree = NULL;
     }
@@ -495,6 +497,8 @@ std::string HelpMessage(HelpMessageMode mode)
     strUsage += HelpMessageOpt("-signalchecksigpq", strprintf(_("Signal for OP_CHECKSIGPQVERIFY in the version of created blocks from its start height, until it expires if it has not locked in (default: %u)"), DEFAULT_SIGNAL_CHECKSIGPQ));
     if (showDebug)
         strUsage += HelpMessageOpt("-blockversion=<n>", "Override block version to test forking scenarios");
+    strUsage += HelpMessageOpt("-signaldeployments", _("Signal in the version of created blocks for each soft fork from its start height, until it expires if it has not locked in (default: 1, regtest: 0)"));
+    strUsage += HelpMessageOpt("-signalmweb", _("With -signaldeployments, signal for MWEB as well as SegWit (default: 1)"));
 
     strUsage += HelpMessageGroup(_("RPC server options:"));
     strUsage += HelpMessageOpt("-server", _("Accept command line and JSON-RPC commands"));
@@ -1525,6 +1529,9 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
                 pcoinscatcher = new CCoinsViewErrorCatcher(pcoinsdbview);
                 pcoinsTip = new CCoinsViewCache(pcoinscatcher);
 
+                // Initialize MWEB state database
+                g_mweb_state.reset(new CMWEBStateDB(nCoinDBCache / 4, false, fReindex || fReindexChainState));
+
                 if (fReindex) {
                     pblocktree->WriteReindexing(true);
                     //If we're reindexing in prune mode, wipe away unusable block files and all undo data files
@@ -1659,16 +1666,30 @@ bool AppInitMain(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
     }
 
-    if (chainparams.GetConsensus(0).vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
-        // Only advertise witness capabilities if they have a reasonable start time.
-        // This allows us to have the code merged without a defined softfork, by setting its
-        // end time to 0.
+    if (chainparams.GetConsensus(0).IsSegwitConfigured()) {
+        // Dogecoin Phase 0: advertise witness capabilities when segwit is
+        // scheduled on this chain via the version-5 gate. The BIP9
+        // DEPLOYMENT_SEGWIT timeout is 0 on mainnet and testnet and does not
+        // track that gate, so keying off it would leave nodes without
+        // NODE_WITNESS after activation and witness data would never relay.
         // Note that setting NODE_WITNESS is never required: the only downside from not
         // doing so is that after activation, no upgraded nodes will fetch from you.
         nLocalServices = ServiceFlags(nLocalServices | NODE_WITNESS);
         // Only care about others providing witness capabilities if there is a softfork
         // defined.
         nRelevantServices = ServiceFlags(nRelevantServices | NODE_WITNESS);
+    }
+
+    if (chainparams.GetConsensus(0).IsMwebConfigured()) {
+        // Advertise MWEB capability when MWEB is scheduled on this chain, so peers
+        // fetch MWEB blocks and transactions (which carry the extension block)
+        // from us and relay them back. Blocks relay via the sendcmpct version-3
+        // compact-block path, which carries the extension block, with full-block
+        // getdata as the fallback. Ordinary transaction relay is unaffected:
+        // MWEB-tagged fetches are gated on activation (GetFetchFlags) and resolved
+        // by AlreadyHave.
+        nLocalServices = ServiceFlags(nLocalServices | NODE_MWEB);
+        nRelevantServices = ServiceFlags(nRelevantServices | NODE_MWEB);
     }
 
     // ********************************************************* Step 10: import blocks

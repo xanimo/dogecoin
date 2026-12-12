@@ -31,6 +31,8 @@
 #include "utilmoneystr.h"
 #include "utilstrencodings.h"
 #include "validationinterface.h"
+#include "mweb/mweb_models.h"
+#include "mweb/mweb_db.h"
 
 #include <array>
 #include <boost/thread.hpp>
@@ -224,6 +226,11 @@ struct CNodeState {
      */
     bool fSupportsDesiredCmpctVersion;
 
+    //! Whether this peer supports MWEB (advertised NODE_MWEB)
+    bool fHaveMWEB;
+    //! Whether this peer wants MWEB data in cmpctblocks/blocktxns
+    bool fWantsCmpctMWEB;
+
     CNodeState(CAddress addrIn, std::string addrNameIn) : address(addrIn), name(addrNameIn) {
         fCurrentlyConnected = false;
         nMisbehavior = 0;
@@ -246,6 +253,8 @@ struct CNodeState {
         fHaveWitness = false;
         fWantsCmpctWitness = false;
         fSupportsDesiredCmpctVersion = false;
+        fHaveMWEB = false;
+        fWantsCmpctMWEB = false;
     }
 
 };
@@ -893,7 +902,11 @@ void PeerLogicValidation::NewPoWValidBlock(const CBlockIndex *pindex, const std:
 
             LogPrint("net", "%s sending header-and-ids %s to peer=%d\n", "PeerLogicValidation::NewPoWValidBlock",
                     hashBlock.ToString(), pnode->id);
-            connman->PushMessage(pnode, msgMaker.Make(NetMsgType::CMPCTBLOCK, *pcmpctblock));
+            // Include the MWEB extension block only for peers that negotiated it;
+            // send an mweb-stripped compact block to the rest so the wire format
+            // stays in sync. (Make() re-serialises per peer.)
+            int nSendFlags = state.fWantsCmpctMWEB ? 0 : SERIALIZE_NO_MWEB;
+            connman->PushMessage(pnode, msgMaker.Make(nSendFlags, NetMsgType::CMPCTBLOCK, *pcmpctblock));
             state.pindexBestHeaderSent = pindex;
         }
     });
@@ -975,6 +988,7 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     {
     case MSG_TX:
     case MSG_WITNESS_TX:
+    case MSG_MWEB_TX:
         {
             assert(recentRejects);
             if (chainActive.Tip()->GetBlockHash() != hashRecentRejectsChainTip)
@@ -996,6 +1010,7 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
         }
     case MSG_BLOCK:
     case MSG_WITNESS_BLOCK:
+    case MSG_MWEB_BLOCK:
         return mapBlockIndex.count(inv.hash);
     }
     // Don't know what it is, just say we already got one
@@ -1066,7 +1081,8 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
 
             it++;
 
-            if (inv.type == MSG_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_CMPCT_BLOCK || inv.type == MSG_WITNESS_BLOCK)
+            if (inv.type == MSG_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_CMPCT_BLOCK || inv.type == MSG_WITNESS_BLOCK ||
+                IsMsgMWEBBlk(inv.type) || IsMsgMWEBHeader(inv.type) || IsMsgMWEBLeafset(inv.type))
             {
                 bool send = false;
                 BlockMap::iterator mi = mapBlockIndex.find(inv.hash);
@@ -1122,9 +1138,38 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                     if (!ReadBlockFromDisk(block, (*mi).second, consensusParams, false))
                         assert(!"cannot load block from disk");
                     if (inv.type == MSG_BLOCK)
-                        connman.PushMessage(pfrom, msgMaker.Make(SERIALIZE_TRANSACTION_NO_WITNESS, NetMsgType::BLOCK, block));
+                        connman.PushMessage(pfrom, msgMaker.Make(SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB, NetMsgType::BLOCK, block));
                     else if (inv.type == MSG_WITNESS_BLOCK)
+                        connman.PushMessage(pfrom, msgMaker.Make(SERIALIZE_NO_MWEB, NetMsgType::BLOCK, block));
+                    else if (IsMsgMWEBBlk(inv.type))
                         connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::BLOCK, block));
+                    else if (IsMsgMWEBHeader(inv.type))
+                    {
+                        // Send merkle block with MWEB header
+                        std::set<uint256> empty_set;
+                        CMerkleBlock merkleBlock(block, empty_set);
+                        mw::Header::CPtr mweb_header = block.mweb_block.GetMWEBHeader();
+                        if (mweb_header) {
+                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBHEADER, merkleBlock, *mweb_header));
+                        } else {
+                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBHEADER, merkleBlock, mw::Header()));
+                        }
+                    }
+                    else if (IsMsgMWEBLeafset(inv.type))
+                    {
+                        // Send the MWEB leafset: the bitmap of which MWEB outputs are
+                        // unspent. Served from the current accumulator, like the UTXO
+                        // set that GETMWEBUTXOS returns, so it is the leafset as of the
+                        // tip (the MWEB state DB keeps only the current state, not a
+                        // per-block history).
+                        std::vector<uint8_t> leafset_bitmap;
+                        if (g_mweb_state) {
+                            leafset_bitmap = g_mweb_state->State().GetLeafsetBytes();
+                        }
+                        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBLEAFSET, inv.hash, leafset_bitmap));
+                        LogPrint("mweb", "Sent MWEB leafset (%d bytes) for block %s to peer=%d\n",
+                                 leafset_bitmap.size(), inv.hash.ToString(), pfrom->id);
+                    }
                     else if (inv.type == MSG_FILTERED_BLOCK)
                     {
                         bool sendMerkleBlock = false;
@@ -1158,7 +1203,9 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                         // and we don't feel like constructing the object for them, so
                         // instead we respond with the full, non-compact block.
                         bool fPeerWantsWitness = State(pfrom->GetId())->fWantsCmpctWitness;
+                        bool fPeerWantsMWEB = State(pfrom->GetId())->fWantsCmpctMWEB;
                         int nSendFlags = fPeerWantsWitness ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                        nSendFlags |= fPeerWantsMWEB ? 0 : SERIALIZE_NO_MWEB;
                         if (CanDirectFetch(consensusParams) && mi->second->nHeight >= chainActive.Height() - MAX_CMPCTBLOCK_DEPTH) {
                             CBlockHeaderAndShortTxIDs cmpctblock(block, fPeerWantsWitness);
                             connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::CMPCTBLOCK, cmpctblock));
@@ -1179,12 +1226,14 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                     }
                 }
             }
-            else if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX)
+            else if (inv.type == MSG_TX || inv.type == MSG_WITNESS_TX || IsMsgMWEBTx(inv.type))
             {
                 // Send stream from relay memory
                 bool push = false;
                 auto mi = mapRelay.find(inv.hash);
                 int nSendFlags = (inv.type == MSG_TX ? SERIALIZE_TRANSACTION_NO_WITNESS : 0);
+                if (!IsMsgMWEBTx(inv.type))
+                    nSendFlags |= SERIALIZE_NO_MWEB;
                 if (mi != mapRelay.end()) {
                     connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::TX, *mi->second));
                     push = true;
@@ -1202,7 +1251,8 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                 }
             }
 
-            if (inv.type == MSG_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_CMPCT_BLOCK || inv.type == MSG_WITNESS_BLOCK)
+            if (inv.type == MSG_BLOCK || inv.type == MSG_FILTERED_BLOCK || inv.type == MSG_CMPCT_BLOCK || inv.type == MSG_WITNESS_BLOCK ||
+                IsMsgMWEBBlk(inv.type) || IsMsgMWEBHeader(inv.type) || IsMsgMWEBLeafset(inv.type))
                 break;
         }
     }
@@ -1233,6 +1283,14 @@ uint32_t GetFetchFlags(CNode* pfrom, const CBlockIndex* pprev, const Consensus::
     if ((pfrom->GetLocalServices() & NODE_WITNESS) && State(pfrom->GetId())->fHaveWitness) {
         nFetchFlags |= MSG_WITNESS_FLAG;
     }
+    // Only tag fetches as MWEB once MWEB has activated for this branch. Before
+    // activation there is no extension data to fetch, and an ungated MSG_MWEB_FLAG
+    // turns every tx fetch into MSG_MWEB_TX -- which AlreadyHave must also know
+    // about, or the request is silently dropped (mempool never syncs).
+    if ((pfrom->GetLocalServices() & NODE_MWEB) && State(pfrom->GetId())->fHaveMWEB &&
+        IsMWEBEnabled(pprev, chainparams)) {
+        nFetchFlags |= MSG_MWEB_FLAG;
+    }
     return nFetchFlags;
 }
 
@@ -1250,6 +1308,7 @@ inline void static SendBlockTransactions(const CBlock& block, const BlockTransac
     LOCK(cs_main);
     const CNetMsgMaker msgMaker(pfrom->GetSendVersion());
     int nSendFlags = State(pfrom->GetId())->fWantsCmpctWitness ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+    nSendFlags |= State(pfrom->GetId())->fWantsCmpctMWEB ? 0 : SERIALIZE_NO_MWEB;
     connman.PushMessage(pfrom, msgMaker.Make(nSendFlags, NetMsgType::BLOCKTXN, resp));
 }
 
@@ -1478,6 +1537,12 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             State(pfrom->GetId())->fHaveWitness = true;
         }
 
+        if((nServices & NODE_MWEB))
+        {
+            LOCK(cs_main);
+            State(pfrom->GetId())->fHaveMWEB = true;
+        }
+
         // Potentially mark this peer as a preferred download peer.
         {
         LOCK(cs_main);
@@ -1572,7 +1637,11 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
             // We send this to non-NODE NETWORK peers as well, because
             // they may wish to request compact blocks from us
             bool fAnnounceUsingCMPCTBLOCK = false;
-            uint64_t nCMPCTBLOCKVersion = 2;
+            uint64_t nCMPCTBLOCKVersion = 3;
+            // Send SENDCMPCT version 3 if we support MWEB
+            if (pfrom->GetLocalServices() & NODE_MWEB)
+                connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SENDCMPCT, fAnnounceUsingCMPCTBLOCK, nCMPCTBLOCKVersion));
+            nCMPCTBLOCKVersion = 2;
             if (pfrom->GetLocalServices() & NODE_WITNESS)
                 connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::SENDCMPCT, fAnnounceUsingCMPCTBLOCK, nCMPCTBLOCKVersion));
             nCMPCTBLOCKVersion = 1;
@@ -1684,17 +1753,24 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         bool fAnnounceUsingCMPCTBLOCK = false;
         uint64_t nCMPCTBLOCKVersion = 0;
         vRecv >> fAnnounceUsingCMPCTBLOCK >> nCMPCTBLOCKVersion;
-        if (nCMPCTBLOCKVersion == 1 || ((pfrom->GetLocalServices() & NODE_WITNESS) && nCMPCTBLOCKVersion == 2)) {
+        if (nCMPCTBLOCKVersion == 1 || ((pfrom->GetLocalServices() & NODE_WITNESS) && nCMPCTBLOCKVersion == 2) ||
+            ((pfrom->GetLocalServices() & NODE_MWEB) && nCMPCTBLOCKVersion == 3)) {
             LOCK(cs_main);
+            // Handle MWEB compact block version 3
+            if (nCMPCTBLOCKVersion == 3) {
+                State(pfrom->GetId())->fWantsCmpctMWEB = true;
+            }
             // fProvidesHeaderAndIDs is used to "lock in" version of compact blocks we send (fWantsCmpctWitness)
             if (!State(pfrom->GetId())->fProvidesHeaderAndIDs) {
                 State(pfrom->GetId())->fProvidesHeaderAndIDs = true;
-                State(pfrom->GetId())->fWantsCmpctWitness = nCMPCTBLOCKVersion == 2;
+                State(pfrom->GetId())->fWantsCmpctWitness = (nCMPCTBLOCKVersion >= 2);
             }
-            if (State(pfrom->GetId())->fWantsCmpctWitness == (nCMPCTBLOCKVersion == 2)) // ignore later version announces
+            if (State(pfrom->GetId())->fWantsCmpctWitness == (nCMPCTBLOCKVersion >= 2)) // ignore later version announces
                 State(pfrom->GetId())->fPreferHeaderAndIDs = fAnnounceUsingCMPCTBLOCK;
             if (!State(pfrom->GetId())->fSupportsDesiredCmpctVersion) {
-                if (pfrom->GetLocalServices() & NODE_WITNESS)
+                if (pfrom->GetLocalServices() & NODE_MWEB)
+                    State(pfrom->GetId())->fSupportsDesiredCmpctVersion = (nCMPCTBLOCKVersion == 3);
+                else if (pfrom->GetLocalServices() & NODE_WITNESS)
                     State(pfrom->GetId())->fSupportsDesiredCmpctVersion = (nCMPCTBLOCKVersion == 2);
                 else
                     State(pfrom->GetId())->fSupportsDesiredCmpctVersion = (nCMPCTBLOCKVersion == 1);
@@ -1742,7 +1818,7 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                 inv.type |= nFetchFlags;
             }
 
-            if (inv.type == MSG_BLOCK) {
+            if (inv.type == MSG_BLOCK || IsMsgMWEBBlk(inv.type)) {
                 UpdateBlockAvailability(pfrom->GetId(), inv.hash);
                 if (!fAlreadyHave && !fImporting && !fReindex && !mapBlocksInFlight.count(inv.hash)) {
                   // Headers-first is the primary method of announcement on
@@ -2126,7 +2202,21 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
     else if (strCommand == NetMsgType::CMPCTBLOCK && !fImporting && !fReindex) // Ignore blocks received while importing
     {
         CBlockHeaderAndShortTxIDs cmpctblock;
-        vRecv >> cmpctblock;
+        // Expect an MWEB extension block in the compact block only when both peers
+        // support MWEB (matching the sender's fWantsCmpctMWEB gate); otherwise read
+        // it mweb-stripped so the wire format stays in sync with a non-MWEB peer.
+        bool fExpectMWEB;
+        {
+            LOCK(cs_main);
+            fExpectMWEB = (pfrom->GetLocalServices() & NODE_MWEB) &&
+                          State(pfrom->GetId())->fHaveMWEB;
+        }
+        if (fExpectMWEB) {
+            vRecv >> cmpctblock;
+        } else {
+            OverrideStream<CDataStream> s(&vRecv, vRecv.GetType(), vRecv.GetVersion() | SERIALIZE_NO_MWEB);
+            s >> cmpctblock;
+        }
 
         {
         LOCK(cs_main);
@@ -2203,6 +2293,12 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         if (IsWitnessEnabled(pindex->pprev, chainparams.GetConsensus(pindex->pprev->nHeight)) && !nodestate->fSupportsDesiredCmpctVersion) {
             // Don't bother trying to process compact blocks from v1 peers
             // after segwit activates.
+            return true;
+        }
+
+        if (IsMWEBEnabled(pindex->pprev, chainparams.GetConsensus(pindex->pprev->nHeight)) && !nodestate->fWantsCmpctMWEB) {
+            // Don't bother trying to process compact blocks from v1/v2 peers
+            // after MWEB activates.
             return true;
         }
 
@@ -2770,6 +2866,91 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         }
     }
 
+    else if (strCommand == NetMsgType::GETMWEBUTXOS)
+    {
+        // MWEB UTXO request - deserialize and respond
+        uint256 block_hash;
+        uint64_t start_index;
+        uint64_t num_requested;
+        vRecv >> block_hash >> start_index >> num_requested;
+
+        // Limit to reasonable size
+        if (num_requested > 10000) {
+            LOCK(cs_main);
+            Misbehaving(pfrom->GetId(), 20);
+            return error("getmwebutxos: num_requested=%d too large", num_requested);
+        }
+
+        // Retrieve UTXOs from the MWEB state database
+        if (g_mweb_state) {
+            std::vector<mw::Output> utxos = g_mweb_state->GetUTXOs(start_index, num_requested);
+            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBUTXOS, block_hash, utxos));
+            LogPrint("mweb", "Sent %d MWEB UTXOs to peer=%d for block %s\n",
+                     utxos.size(), pfrom->id, block_hash.ToString());
+        } else {
+            LogPrint("mweb", "MWEB state DB not available for getmwebutxos from peer=%d\n", pfrom->id);
+        }
+    }
+
+    else if (strCommand == NetMsgType::MWEBUTXOS)
+    {
+        // MWEB UTXO response - process incoming MWEB UTXOs
+        uint256 block_hash;
+        std::vector<mw::Output> utxos;
+        vRecv >> block_hash >> utxos;
+
+        LogPrint("mweb", "Received %d MWEB UTXOs from peer=%d for block %s\n",
+                 utxos.size(), pfrom->id, block_hash.ToString());
+
+        // Store received UTXOs in the MWEB state database
+        if (g_mweb_state) {
+            for (const auto& output : utxos) {
+                g_mweb_state->AddOutput(output);
+            }
+        }
+    }
+
+    else if (strCommand == NetMsgType::MWEBHEADER)
+    {
+        // MWEB header response - process incoming MWEB header with merkle proof
+        CMerkleBlock merkleBlock;
+        mw::Header mwebHeader;
+        vRecv >> merkleBlock >> mwebHeader;
+
+        LogPrint("mweb", "Received MWEB header from peer=%d, height=%d, numTXOs=%d, numKernels=%d\n",
+                 pfrom->id, mwebHeader.GetHeight(), mwebHeader.GetNumTXOs(), mwebHeader.GetNumKernels());
+
+        // Validate the merkle block and extract matched block hash
+        std::vector<uint256> vMatch;
+        std::vector<unsigned int> vIndex;
+        if (merkleBlock.txn.ExtractMatches(vMatch, vIndex) != merkleBlock.header.hashMerkleRoot) {
+            LogPrint("mweb", "MWEB header merkle proof invalid from peer=%d\n", pfrom->id);
+            return true;
+        }
+
+        // Store the MWEB header in the block index if we have the block
+        {
+            LOCK(cs_main);
+            BlockMap::iterator mi = mapBlockIndex.find(merkleBlock.header.GetHash());
+            if (mi != mapBlockIndex.end() && mi->second) {
+                mi->second->mweb_header = std::make_shared<mw::Header>(mwebHeader);
+            }
+        }
+    }
+
+    else if (strCommand == NetMsgType::MWEBLEAFSET)
+    {
+        // MWEB leafset response - process incoming MWEB leafset bitmap
+        uint256 block_hash;
+        std::vector<uint8_t> leafset_bitmap;
+        vRecv >> block_hash >> leafset_bitmap;
+
+        LogPrint("mweb", "Received MWEB leafset from peer=%d for block %s, bitmap size=%d bytes\n",
+                 pfrom->id, block_hash.ToString(), leafset_bitmap.size());
+
+        // TODO: Validate and store the leafset bitmap for IBD/sync
+    }
+
     else if (strCommand == NetMsgType::NOTFOUND) {
         // Remove the NOTFOUND transactions from the peer
         LOCK(cs_main);
@@ -3170,6 +3351,8 @@ bool SendMessages(CNode* pto, CConnman& connman, const std::atomic<bool>& interr
                             vHeaders.front().GetHash().ToString(), pto->id);
 
                     int nSendFlags = state.fWantsCmpctWitness ? 0 : SERIALIZE_TRANSACTION_NO_WITNESS;
+                    // Carry the MWEB extension block only to peers that negotiated it.
+                    nSendFlags |= state.fWantsCmpctMWEB ? 0 : SERIALIZE_NO_MWEB;
 
                     bool fGotBlockFromCache = false;
                     {

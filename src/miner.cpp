@@ -155,6 +155,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // FIXME: Active version bits after the always-auxpow fork!
     // const int32_t nVersion = ComputeBlockVersion(pindexPrev, consensus);
     int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
+    // off by default where blocks are mined on demand, so that tests choose what they signal
+    if (GetBoolArg("-signaldeployments", !chainparams.MineBlocksOnDemand()))
+        nVersion = DeploymentSignalVersion(pindexPrev, consensus, GetBoolArg("-signalmweb", true));
     if (GetBoolArg("-signalchecksigpq", DEFAULT_SIGNAL_CHECKSIGPQ))
         nVersion |= CheckSigPQSignalFlag(pindexPrev, chainparams);
     pblock->SetBaseVersion(nVersion, nChainId);
@@ -178,10 +181,35 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // transaction (which in most cases can be a no-op).
     fIncludeWitness = IsWitnessEnabled(pindexPrev, consensus) && fMineWitnessTx;
 
+    // Initialize MWEB miner if MWEB is active. Once MWEB is consensus-active every
+    // block must carry an extension block, so this is gated on the consensus
+    // predicates only -- not fIncludeWitness, which folds in the fMineWitnessTx
+    // mining policy (generate hardcodes it false). MWEB requires SegWit to be
+    // active, so both predicates are checked.
+    bool fIncludeMWEB = IsMWEBEnabled(pindexPrev, consensus) && IsWitnessEnabled(pindexPrev, consensus);
+    if (fIncludeMWEB) {
+        mwebMiner.NewBlock(nHeight, pindexPrev->mweb_header);
+    }
+
     addPriorityTxs();
     int nPackagesSelected = 0;
     int nDescendantsUpdated = 0;
     addPackageTxs(nPackagesSelected, nDescendantsUpdated);
+
+    // Process mempool MWEB transactions and create HogEx
+    if (fIncludeMWEB) {
+        // Iterate mempool for MWEB transactions not yet in the block
+        for (CTxMemPool::indexed_transaction_set::iterator mi = mempool.mapTx.begin();
+             mi != mempool.mapTx.end(); ++mi) {
+            if (mi->GetSharedTx()->HasMWEBTx()) {
+                CTxMemPool::txiter iter = mempool.mapTx.project<0>(mi);
+                mwebMiner.AddMWEBTransaction(iter);
+            }
+        }
+
+        // Finalize the MWEB block and add the HogEx transaction
+        mwebMiner.AddHogExTransaction(pindexPrev, pblock, pblocktemplate.get(), nFees);
+    }
 
     int64_t nTime1 = GetTimeMicros();
 
@@ -335,7 +363,23 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
 
 void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
 {
-    pblock->vtx.emplace_back(iter->GetSharedTx());
+    const CTransactionRef& ptx = iter->GetSharedTx();
+    if (ptx->HasMWEBTx()) {
+        // The MWEB portion is aggregated into the block's extension block (via the
+        // HogEx path); the canonical transaction carried in vtx must not keep the
+        // MWEB data, or CheckBlock rejects the block with "unexpected-mweb-data".
+        // A pure MWEB-only transaction has no canonical presence and is not added
+        // to vtx at all -- it lives only in the extension block.
+        if (ptx->IsMWEBOnly()) {
+            inBlock.insert(iter);
+            return;
+        }
+        CMutableTransaction mtx(*ptx);
+        mtx.mweb_tx = MWEB::Tx();
+        pblock->vtx.emplace_back(MakeTransactionRef(std::move(mtx)));
+    } else {
+        pblock->vtx.emplace_back(ptx);
+    }
     pblocktemplate->vTxFees.push_back(iter->GetFee());
     pblocktemplate->vTxSigOpsCost.push_back(iter->GetSigOpCost());
     if (fNeedSizeAccounting) {

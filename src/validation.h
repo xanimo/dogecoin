@@ -528,6 +528,12 @@ bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams,
 /** Check whether witness commitments are required for block. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 
+/** Check whether MWEB is enabled on the chain at the given block index. */
+bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
+
+/** The base version of a created block: the highest rung that has locked in or still can, or 4. */
+int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params, bool fSignalMweb);
+
 /** When there are blocks in the active chain with missing data, rewind the chainstate and remove them from the block index */
 bool RewindBlockIndex(const CChainParams& params);
 

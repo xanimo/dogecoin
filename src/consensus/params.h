@@ -18,6 +18,7 @@ enum DeploymentPos
     DEPLOYMENT_TESTDUMMY,
     DEPLOYMENT_CSV, // Deployment of BIP68, BIP112, and BIP113.
     DEPLOYMENT_SEGWIT, // Deployment of BIP141, BIP143, and BIP147.
+    DEPLOYMENT_MWEB, // Deployment of MWEB (MimbleWimble Extension Blocks).
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in versionbits.cpp
     MAX_VERSION_BITS_DEPLOYMENTS
 };
@@ -51,6 +52,49 @@ struct Params {
     int BIP65Height;
     /** Block height at which BIP66 becomes active */
     int BIP66Height;
+    /**
+     * SegWit (BIP141/143/147) activation via AuxPoW-safe version-5 supermajority.
+     * Phase 0 activation substrate (DIP dip-xanimo-auxpow-versionbits): SegWit
+     * activates when nSegwitEnforceVersion (>=5) base-version blocks reach a
+     * supermajority within nMajorityWindow, at or after nSegwitStartHeight.
+     * Uses IsSuperMajority (BIP34/65 mechanism), which reads GetBaseVersion()
+     * (nVersion % VERSION_AUXPOW) and therefore never touches the AuxPoW chain
+     * ID in nVersion bits 16-31 -- no versionbits, no nVersion collision.
+     */
+    int nSegwitStartHeight;
+    int nSegwitEnforceVersion;
+    /** SegWit cannot activate for a block at or above this height. One that has stays active. 0 is no expiry. */
+    int nSegwitExpiryHeight = 0;
+    /**
+     * Whether SegWit is scheduled on this chain at all, i.e. whether the
+     * version-5 gate can ever activate. Sites that need "is segwit part of
+     * this chain's rules" (witness commitment generation, NODE_WITNESS
+     * advertisement) must use this rather than the BIP9 DEPLOYMENT_SEGWIT
+     * timeout, which is 0 (disabled) on mainnet and testnet and says nothing
+     * about the version-5 gate. Distinct from IsWitnessEnabled(), which
+     * answers whether segwit has already activated at a given block.
+     */
+    /** Blocks between a deployment meeting its threshold and its rules applying. */
+    int nDeploymentLockIn = 0;
+    bool IsSegwitConfigured() const { return nSegwitEnforceVersion > 0; }
+    /**
+     * MWEB activation on the same AuxPoW-safe version-supermajority substrate,
+     * one rung up the ladder: nMwebEnforceVersion (>= nSegwitEnforceVersion)
+     * base-version blocks reaching a supermajority at or after nMwebStartHeight.
+     * Since IsSuperMajority reads GetBaseVersion() >= minVersion, MWEB-version
+     * blocks also count as SegWit signals, so MWEB cannot activate before SegWit.
+     */
+    int nMwebStartHeight;
+    int nMwebEnforceVersion;
+    /** As nSegwitExpiryHeight, for MWEB. */
+    int nMwebExpiryHeight = 0;
+    /**
+     * Whether MWEB is scheduled on this chain at all. Distinct from
+     * IsMWEBEnabled() (which answers whether MWEB has activated at a given
+     * block), and kept separate from IsSegwitConfigured() so the two
+     * deployments are configured independently.
+     */
+    bool IsMwebConfigured() const { return nMwebEnforceVersion > 0; }
     /**
      * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,
      * (nPowTargetTimespan / nPowTargetSpacing) which is also used for BIP9 deployments.

@@ -85,6 +85,13 @@ public:
         consensus.BIP34Hash = uint256S("0x80d1364201e5df97e696c03bdd24dc885e8617b9de51e453c10a4f629b1e797a");
         consensus.BIP65Height = 3464751; // 34cd2cbba4ba366f47e5aa0db5f02c19eba2adf679ceb6653ac003bdc9a0ef1f - first v4 block after the last v3 block
         consensus.BIP66Height = 1034383; // 80d1364201e5df97e696c03bdd24dc885e8617b9de51e453c10a4f629b1e797a - this is the last block that could be v2, 1900 blocks past the last v2 block
+        // SegWit version-5 activation not scheduled on mainnet (requires DIP
+        // acceptance + coordinated deployment). Disabled: nSegwitEnforceVersion = 0.
+        consensus.nSegwitStartHeight = 0;
+        consensus.nSegwitEnforceVersion = 0;
+        // MWEB likewise not scheduled on mainnet.
+        consensus.nMwebStartHeight = 0;
+        consensus.nMwebEnforceVersion = 0;
         consensus.powLimit = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); // ~uint256(0) >> 20;
         consensus.nPowTargetTimespan = 4 * 60 * 60; // pre-digishield: 4 hours
         consensus.nPowTargetSpacing = 60; // 1 minute
@@ -109,6 +116,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].bit = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nStartTime = 1479168000; // November 15th, 2016.
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout = 0; // Disabled
+
+        // Deployment of MWEB (MimbleWimble Extension Blocks)
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartTime = 0; // Disabled for now
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeout = 0; // Disabled
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000e993d2aa86cf246a49b"); // 5,050,000
@@ -245,6 +257,12 @@ public:
         consensus.BIP34Hash = uint256S("0x21b8b97dcdb94caa67c7f8f6dbf22e61e0cfe0e46e1fff3528b22864659e9b38");
         consensus.BIP65Height = 1854705; // 955bd496d23790aba1ecfacb722b089a6ae7ddabaedf7d8fb0878f48308a71f9
         consensus.BIP66Height = 708658; // 21b8b97dcdb94caa67c7f8f6dbf22e61e0cfe0e46e1fff3528b22864659e9b38 - this is the last block that could be v2, 1900 blocks past the last v2 block
+        // SegWit version-5 activation not scheduled on testnet yet.
+        consensus.nSegwitStartHeight = 0;
+        consensus.nSegwitEnforceVersion = 0;
+        // MWEB likewise not scheduled on testnet yet.
+        consensus.nMwebStartHeight = 0;
+        consensus.nMwebEnforceVersion = 0;
         consensus.powLimit = uint256S("0x00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); // ~uint256(0) >> 20;
         consensus.nPowTargetTimespan = 4 * 60 * 60; // pre-digishield: 4 hours
         consensus.nPowTargetSpacing = 60; // 1 minute
@@ -265,6 +283,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].bit = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nStartTime = 1462060800; // May 1st 2016
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout = 0; // Disabled
+
+        // Deployment of MWEB (MimbleWimble Extension Blocks)
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartTime = 0; // Disabled for now
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeout = 0; // Disabled
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000000000540f2f62ff9a26"); // 5,900,000
@@ -419,6 +442,21 @@ public:
         consensus.BIP34Hash = uint256();
         consensus.BIP65Height = 1351; // BIP65 activated on regtest (Used in rpc activation tests)
         consensus.BIP66Height = 1251; // BIP66 activated on regtest (Used in rpc activation tests)
+        // Phase 0 SegWit activation via version-5 supermajority (AuxPoW-safe).
+        // Small start height so functional tests can drive activation quickly;
+        // the supermajority threshold/window reuse nMajorityEnforceBlockUpgrade
+        // / nMajorityWindow set below.
+        consensus.nSegwitStartHeight = 100;
+        consensus.nSegwitEnforceVersion = 5;
+        consensus.nSegwitExpiryHeight = 4000;
+        // MWEB one rung up the ladder at version 6 (requires SegWit v5, which
+        // version-6 blocks also signal). Same start height/window so mining at
+        // -blockversion=6 activates both for the functional peg-in tests.
+        consensus.nMwebStartHeight = 100;
+        consensus.nMwebEnforceVersion = 6;
+        // later than SegWit's, so that a test can signal MWEB after SegWit has expired
+        consensus.nMwebExpiryHeight = 5000;
+        consensus.nDeploymentLockIn = 100;
         consensus.powLimit = uint256S("0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"); // ~uint256(0) >> 1;
         consensus.nPowTargetTimespan = 4 * 60 * 60; // pre-digishield: 4 hours
         consensus.nPowTargetSpacing = 1; // regtest: 1 second blocks
@@ -436,6 +474,11 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].bit = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nStartTime = 0;
         consensus.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout = 999999999999ULL;
+
+        // Deployment of MWEB (MimbleWimble Extension Blocks)
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].bit = 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nStartTime = 0;
+        consensus.vDeployments[Consensus::DEPLOYMENT_MWEB].nTimeout = 999999999999ULL;
 
         // The best chain should have at least this much work.
         consensus.nMinimumChainWork = uint256S("0x00");

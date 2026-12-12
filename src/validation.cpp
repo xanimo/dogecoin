@@ -18,6 +18,8 @@
 #include "fs.h"
 #include "hash.h"
 #include "init.h"
+#include "mweb/mweb_node.h"
+#include "mweb/mweb_db.h"
 #include "policy/fees.h"
 #include "policy/policy.h"
 #include "pow.h"
@@ -92,7 +94,7 @@ CTxMemPool mempool(::minRelayTxFeeRate);
  * Returns true if there are nRequired or more blocks of minVersion or above
  * in the last Consensus::Params::nMajorityWindow blocks, starting at pstart and going backwards.
  */
-static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams);
+static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams, int nMinHeight = 0);
 static void CheckBlockIndex(const Consensus::Params& consensusParams);
 
 /** Constant stuff for coinbase transactions we create: */
@@ -544,7 +546,19 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
 bool CheckTransaction(const CTransaction& tx, CValidationState &state, bool fCheckDuplicateInputs)
 {
     // Basic checks that don't depend on any context
-    if (tx.vin.empty())
+
+    // MWEB-only transactions have no vin/vout - they are valid as long as the MWEB data validates
+    if (tx.IsMWEBOnly()) {
+        return MWEB::Node::CheckTransaction(tx, state);
+    }
+
+    // The HogEx (the MWEB integrating transaction) may legitimately have no inputs:
+    // the first HogEx after activation, in an otherwise empty block, has no previous
+    // HogAddr to spend and no peg-in outputs to integrate. Its structure is validated
+    // in block context by MWEB::Node::ContextualCheckBlock, so exempt it here as the
+    // coinbase is exempted elsewhere. A HogEx always has at least the HogAddr output,
+    // so the vout-empty check still applies.
+    if (tx.vin.empty() && !tx.IsHogEx())
         return state.DoS(10, false, REJECT_INVALID, "bad-txns-vin-empty");
     if (tx.vout.empty())
         return state.DoS(10, false, REJECT_INVALID, "bad-txns-vout-empty");
@@ -586,6 +600,10 @@ bool CheckTransaction(const CTransaction& tx, CValidationState &state, bool fChe
             if (txin.prevout.IsNull())
                 return state.DoS(10, false, REJECT_INVALID, "bad-txns-prevout-null");
     }
+
+    // MWEB: Validate any MWEB transaction data attached
+    if (!MWEB::Node::CheckTransaction(tx, state))
+        return false;
 
     return true;
 }
@@ -639,10 +657,20 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
     if (tx.IsCoinBase())
         return state.DoS(100, false, REJECT_INVALID, "coinbase");
 
+    // HogEx transactions are only valid in a block, not as a loose transaction
+    if (tx.IsHogEx())
+        return state.DoS(100, false, REJECT_INVALID, "hogex");
+
     // Reject transactions with witness before segregated witness activates (override with -prematurewitness)
     bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
     if (!GetBoolArg("-prematurewitness",false) && tx.HasWitness() && !witnessEnabled) {
         return state.DoS(0, false, REJECT_NONSTANDARD, "no-witness-yet", true);
+    }
+
+    // Reject MWEB transactions before MWEB activates
+    bool mwebEnabled = IsMWEBEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
+    if (tx.HasMWEBTx() && !mwebEnabled) {
+        return state.DoS(0, false, REJECT_NONSTANDARD, "no-mweb-yet", true);
     }
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
@@ -712,6 +740,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
         CAmount nValueIn = 0;
         LockPoints lp;
+        const bool fMWEBOnly = tx.IsMWEBOnly();
         {
         LOCK(pool.cs);
         CCoinsViewMemPool viewMemPool(pcoinsTip, pool);
@@ -725,6 +754,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return state.Invalid(false, REJECT_ALREADY_KNOWN, "txn-already-known");
         }
 
+        if (!fMWEBOnly) {
         // do all inputs exist?
         // Note that this does not check for the presence of actual outputs (see the next check for that),
         // and only helps with filling in pfMissingInputs (to determine missing vs spent).
@@ -741,11 +771,13 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // are the actual inputs available?
         if (!view.HaveInputs(tx))
             return state.Invalid(false, REJECT_DUPLICATE, "bad-txns-inputs-spent");
+        } // !fMWEBOnly
 
         // Bring the best block into scope
         view.GetBestBlock();
 
-        nValueIn = view.GetValueIn(tx);
+        if (!fMWEBOnly)
+            nValueIn = view.GetValueIn(tx);
 
         // we have all inputs cached now, so switch back to dummy, so we don't need to keep lock on mempool
         view.SetBackend(dummy);
@@ -755,40 +787,44 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         // be mined yet.
         // Must keep pool.cs for this unless we change CheckSequenceLocks to take a
         // CoinsViewCache instead of create its own
-        if (!CheckSequenceLocks(tx, STANDARD_LOCKTIME_VERIFY_FLAGS, &lp))
+        if (!fMWEBOnly && !CheckSequenceLocks(tx, STANDARD_LOCKTIME_VERIFY_FLAGS, &lp))
             return state.DoS(0, false, REJECT_NONSTANDARD, "non-BIP68-final");
         }
 
         // Check for non-standard pay-to-script-hash in inputs
-        if (fRequireStandard && !AreInputsStandard(tx, view))
+        if (!fMWEBOnly && fRequireStandard && !AreInputsStandard(tx, view))
             return state.Invalid(false, REJECT_NONSTANDARD, "bad-txns-nonstandard-inputs");
 
         // Check for non-standard witness in P2WSH
-        if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
+        if (!fMWEBOnly && tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
         // Counted before activation too: the entry keeps this cost across it and a reorg.
-        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ);
+        int64_t nSigOpsCost = fMWEBOnly ? 0 : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ);
 
         CAmount nValueOut = tx.GetValueOut();
-        CAmount nFees = nValueIn-nValueOut;
+        CAmount nFees = fMWEBOnly ? tx.mweb_tx.GetFee() : nValueIn - nValueOut;
         // nModifiedFees includes any fee deltas from PrioritiseTransaction
         CAmount nModifiedFees = nFees;
         double nPriorityDummy = 0;
         pool.ApplyDeltas(hash, nPriorityDummy, nModifiedFees);
 
         CAmount inChainInputValue;
-        double dPriority = view.GetPriority(tx, chainActive.Height(), inChainInputValue);
+        double dPriority = fMWEBOnly ? 0.0 : view.GetPriority(tx, chainActive.Height(), inChainInputValue);
+        if (fMWEBOnly)
+            inChainInputValue = 0;
 
         // Keep track of transactions that spend a coinbase, which we re-scan
         // during reorgs to ensure COINBASE_MATURITY is still met.
         bool fSpendsCoinbase = false;
+        if (!fMWEBOnly) {
         BOOST_FOREACH(const CTxIn &txin, tx.vin) {
             const CCoins *coins = view.AccessCoins(txin.prevout.hash);
             if (coins->IsCoinBase()) {
                 fSpendsCoinbase = true;
                 break;
             }
+        }
         }
 
         CTxMemPoolEntry entry(ptx, nFees, nAcceptTime, dPriority, chainActive.Height(),
@@ -1005,6 +1041,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
+        // MWEB-only transactions have no canonical inputs to check.
+        if (!fMWEBOnly) {
         PrecomputedTransactionData txdata(tx);
         if (!CheckInputs(tx, state, view, true, scriptVerifyFlags, true, txdata)) {
             // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
@@ -1033,6 +1071,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
             return error("%s: BUG! PLEASE REPORT THIS! ConnectInputs failed against MANDATORY but not STANDARD flags %s, %s",
                 __func__, hash.ToString(), FormatStateMessage(state));
         }
+        } // !fMWEBOnly
 
         // Remove conflicting transactions from the mempool
         BOOST_FOREACH(const CTxMemPool::txiter it, allConflicting)
@@ -1658,6 +1697,15 @@ bool ApplyTxInUndo(const CTxInUndo& undo, CCoinsViewCache& view, const COutPoint
     return fClean;
 }
 
+// Set while CVerifyDB::VerifyDB is running. VerifyDB disconnects and reconnects
+// blocks purely to test undo data, rolling the canonical UTXO set back in a
+// temporary CCoinsViewCache. MWEB state (g_mweb_state) has no such view layering,
+// so applying those disconnects/reconnects to it would corrupt the real
+// accumulator -- and at the default check level VerifyDB disconnects without
+// reconnecting, permanently dropping the UTXO set. So MWEB state mutation is
+// skipped while this flag is set.
+static bool g_mweb_verifying = false;
+
 bool DisconnectBlock(const CBlock& block, CValidationState& state, const CBlockIndex* pindex, CCoinsViewCache& view, bool* pfClean)
 {
     assert(pindex->GetBlockHash() == view.GetBestBlock());
@@ -1717,6 +1765,24 @@ bool DisconnectBlock(const CBlock& block, CValidationState& state, const CBlockI
 
     // move best block pointer to prevout block
     view.SetBestBlock(pindex->pprev->GetBlockHash());
+
+    // MWEB: Restore previous MWEB state from undo data
+    if (!blockUndo.mweb_undo.IsNull()) {
+        // The undo data contains the previous MWEB header.
+        // Restore the MWEB fields on the previous block index.
+        if (pindex->pprev) {
+            pindex->pprev->mweb_header = blockUndo.mweb_undo.GetPreviousHeader();
+        }
+
+        // Reverse the MWEB state DB changes (restore spent UTXOs, remove added
+        // outputs). Skipped under VerifyDB, which has no MWEB undo view -- see
+        // g_mweb_verifying.
+        if (g_mweb_state && !g_mweb_verifying) {
+            if (!g_mweb_state->DisconnectBlock(blockUndo.mweb_undo)) {
+                return error("DisconnectBlock(): Failed to disconnect MWEB state");
+            }
+        }
+    }
 
     if (pfClean) {
         *pfClean = fClean;
@@ -2043,6 +2109,27 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     if (fJustCheck)
         return true;
 
+    // MWEB: Apply block to MWEB state DB and populate undo data. Skipped under
+    // VerifyDB, which reconnects only to test undo and must not mutate the real
+    // MWEB accumulator -- see g_mweb_verifying.
+    if (!block.mweb_block.IsNull() && pindex->pprev && !g_mweb_verifying) {
+        mw::Header::CPtr prevHeader = pindex->pprev->mweb_header;
+        std::vector<UTXO> spentUTXOs;
+        std::vector<mw::Hash> addedOutputIDs;
+
+        if (g_mweb_state) {
+            if (!g_mweb_state->ConnectBlock(*block.mweb_block.m_block, prevHeader, spentUTXOs, addedOutputIDs)) {
+                return AbortNode(state, "Failed to update MWEB state DB");
+            }
+        }
+
+        blockundo.mweb_undo = mw::BlockUndo(
+            prevHeader,
+            std::move(spentUTXOs),
+            std::move(addedOutputIDs)
+        );
+    }
+
     // Write undo information to disk
     if (pindex->GetUndoPos().IsNull() || !pindex->IsValid(BLOCK_VALID_SCRIPTS))
     {
@@ -2059,6 +2146,34 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         }
 
         pindex->RaiseValidity(BLOCK_VALID_SCRIPTS);
+        setDirtyBlockIndex.insert(pindex);
+    }
+
+    // MWEB: Update block index with MWEB data
+    if (!block.mweb_block.IsNull()) {
+        pindex->mweb_header = block.mweb_block.m_block->GetHeader();
+        pindex->hogex_hash = block.vtx.back()->GetHash();
+
+        // Calculate the MWEB amount: previous amount + pegins - pegouts - fees
+        CAmount mweb_amount = pindex->pprev ? pindex->pprev->mweb_amount : 0;
+        // Add pegin amounts
+        for (size_t i = 1; i < block.vtx.size() - 1; i++) {
+            for (const CTxOut& out : block.vtx[i]->vout) {
+                if (out.scriptPubKey.IsMWEBPegin()) {
+                    mweb_amount += out.nValue;
+                }
+            }
+        }
+        // Subtract pegout amounts (skip first output which is the HogAddr)
+        const CTransactionRef& pHogEx = block.vtx.back();
+        for (size_t i = 1; i < pHogEx->vout.size(); i++) {
+            mweb_amount -= pHogEx->vout[i].nValue;
+        }
+        // Subtract MWEB fees
+        mweb_amount -= block.mweb_block.m_block->GetTotalFee();
+        pindex->mweb_amount = mweb_amount;
+
+        pindex->nStatus |= BLOCK_HAVE_MWEB;
         setDirtyBlockIndex.insert(pindex);
     }
 
@@ -2386,6 +2501,10 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     LogPrint("bench", "  - Writing chainstate: %.2fms [%.2fs]\n", (nTime5 - nTime4) * 0.001, nTimeChainState * 0.000001);
     // Remove conflicting transactions from the mempool.;
     mempool.removeForBlock(blockConnecting.vtx, pindexNew->nHeight);
+    // MWEB-only transactions are not in vtx, so remove them by kernel id.
+    if (!blockConnecting.mweb_block.IsNull()) {
+        mempool.removeForMWEBBlock(blockConnecting.mweb_block.GetKernelIDs());
+    }
     // Update chainActive & related variables.
     UpdateTip(pindexNew, chainparams);
 
@@ -3028,18 +3147,164 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     if (nSigOps * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST)
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-sigops", false, "out-of-bounds SigOpCount");
 
+    // MWEB: Context-independent validation of MWEB block rules
+    if (!MWEB::Node::CheckBlock(block, state))
+        return false;
+
     if (fCheckPOW && fCheckMerkleRoot)
         block.fChecked = true;
 
     return true;
 }
 
+/**
+ * Latched version-5 SegWit activation.
+ *
+ * IsSuperMajority() answers "is the threshold met in the window ending here",
+ * which is a rolling predicate: it goes false again as soon as signalling drops
+ * below the threshold. Consensus activation must be monotonic, so the rolling
+ * answer is latched -- once the supermajority is met at or after the start
+ * height, every descendant of that block is active regardless of later
+ * signalling. This is per-branch state, so a reorg to a chain that never met
+ * the threshold correctly reports inactive.
+ *
+ * The result is cached on the block index and inherited from the parent, so
+ * each block is evaluated at most once. Chains that never configure segwit
+ * (nSegwitEnforceVersion == 0) never reach here.
+ */
+static bool IsSegwitLatched(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    AssertLockHeld(cs_main);
+
+    // Walk back to the nearest ancestor whose latch state is already known,
+    // remembering the blocks we passed.
+    std::vector<const CBlockIndex*> vPending;
+    const CBlockIndex* pindex = pindexPrev;
+    while (pindex != NULL && !pindex->fSegwitLatchComputed) {
+        vPending.push_back(pindex);
+        pindex = pindex->pprev;
+    }
+
+    bool fLatched = (pindex != NULL) ? pindex->fSegwitLatched : false;
+
+    // Fill forward, oldest first, so each block inherits the latch and only
+    // blocks at or after the start height that have not already activated pay
+    // for a supermajority scan.
+    for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
+        const CBlockIndex* p = *it;
+        // Past the expiry height a deployment that has not activated no longer can.
+        const bool fExpired = params.nSegwitExpiryHeight > 0 && p->nHeight + 1 >= params.nSegwitExpiryHeight;
+        if (!fLatched && !fExpired && p->nHeight + 1 >= params.nSegwitStartHeight) {
+            fLatched = IsSuperMajority(params.nSegwitEnforceVersion, p,
+                                       params.nMajorityEnforceBlockUpgrade, params, params.nSegwitStartHeight);
+        }
+        p->fSegwitLatched = fLatched;
+        p->fSegwitLatchComputed = true;
+    }
+
+    return fLatched;
+}
+
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
 {
-    // Dogecoin: Disable SegWit
-    return false;
-    // LOCK(cs_main);
-    // return (VersionBitsState(pindexPrev, params, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE);
+    // Dogecoin Phase 0: activate SegWit via an AuxPoW-safe version-5
+    // supermajority (BIP34/65 IsSuperMajority mechanism) instead of BIP9
+    // versionbits. IsSuperMajority reads GetBaseVersion() = nVersion %
+    // VERSION_AUXPOW, so it never inspects the AuxPoW chain ID packed in
+    // nVersion bits 16-31 -- no versionbits collision, no chain-ID
+    // relocation hard fork. See DIP dip-xanimo-auxpow-versionbits.
+    if (pindexPrev == NULL)
+        return false;
+    // Disabled unless an activation version is configured for this chain.
+    if (!params.IsSegwitConfigured())
+        return false;
+    // Not before the configured start height.
+    if (pindexPrev->nHeight + 1 < params.nSegwitStartHeight)
+        return false;
+    // The rules apply nDeploymentLockIn blocks after the threshold is met.
+    const CBlockIndex* pindexLock = pindexPrev->GetAncestor(pindexPrev->nHeight - params.nDeploymentLockIn);
+    if (pindexLock == NULL)
+        return false;
+    LOCK(cs_main);
+    return IsSegwitLatched(pindexLock, params);
+}
+
+/**
+ * Latched MWEB activation. Identical mechanism to IsSegwitLatched: the rolling
+ * IsSuperMajority() answer is latched once the supermajority is first met at or
+ * after the start height, so activation is monotonic and per-branch correct.
+ * For MWEB this is not optional -- extension blocks hold funds, so a mid-flight
+ * deactivation would strand them (ContextualCheckBlock would then reject every
+ * block carrying the extension data). Cached on its own CBlockIndex fields,
+ * independent of the SegWit latch.
+ */
+static bool IsMWEBLatched(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    AssertLockHeld(cs_main);
+
+    std::vector<const CBlockIndex*> vPending;
+    const CBlockIndex* pindex = pindexPrev;
+    while (pindex != NULL && !pindex->fMwebLatchComputed) {
+        vPending.push_back(pindex);
+        pindex = pindex->pprev;
+    }
+
+    bool fLatched = (pindex != NULL) ? pindex->fMwebLatched : false;
+
+    for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
+        const CBlockIndex* p = *it;
+        const bool fExpired = params.nMwebExpiryHeight > 0 && p->nHeight + 1 >= params.nMwebExpiryHeight;
+        // MWEB needs SegWit, so it locks in only where SegWit has.
+        if (!fLatched && !fExpired && p->nHeight + 1 >= params.nMwebStartHeight && IsSegwitLatched(p, params)) {
+            fLatched = IsSuperMajority(params.nMwebEnforceVersion, p,
+                                       params.nMajorityEnforceBlockUpgrade, params, params.nMwebStartHeight);
+        }
+        p->fMwebLatched = fLatched;
+        p->fMwebLatchComputed = true;
+    }
+
+    return fLatched;
+}
+
+bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    // Dogecoin Phase 0: MWEB activates on the same AuxPoW-safe version
+    // supermajority substrate as SegWit, one rung up the ladder at
+    // nMwebEnforceVersion (>= the SegWit enforce version). Because
+    // IsSuperMajority compares the ladder bits of the base version, every block that
+    // signals MWEB also signals SegWit -- MWEB therefore cannot activate before
+    // or without SegWit. Latched for the same reason SegWit is; see
+    // IsWitnessEnabled() and IsMWEBLatched().
+    if (pindexPrev == NULL)
+        return false;
+    if (!params.IsMwebConfigured())
+        return false;
+    if (pindexPrev->nHeight + 1 < params.nMwebStartHeight)
+        return false;
+    const CBlockIndex* pindexLock = pindexPrev->GetAncestor(pindexPrev->nHeight - params.nDeploymentLockIn);
+    if (pindexLock == NULL)
+        return false;
+    LOCK(cs_main);
+    return IsMWEBLatched(pindexLock, params);
+}
+
+int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params, bool fSignalMweb)
+{
+    LOCK(cs_main);
+    int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
+    const int nHeight = pindexPrev->nHeight + 1;
+    // a version that has locked in is kept, so that a node without the rules goes on warning
+    const bool fSegwitOpen = nHeight >= params.nSegwitStartHeight &&
+        (params.nSegwitExpiryHeight == 0 || nHeight < params.nSegwitExpiryHeight);
+    const bool fSegwit = params.IsSegwitConfigured() && (fSegwitOpen || IsSegwitLatched(pindexPrev, params));
+    if (fSegwit)
+        nVersion = std::max(nVersion, (int32_t)params.nSegwitEnforceVersion);
+    // MWEB cannot lock in once SegWit has expired without doing so
+    const bool fMwebOpen = fSignalMweb && fSegwit && nHeight >= params.nMwebStartHeight &&
+        (params.nMwebExpiryHeight == 0 || nHeight < params.nMwebExpiryHeight);
+    if (params.IsMwebConfigured() && (fMwebOpen || IsMWEBLatched(pindexPrev, params)))
+        nVersion = std::max(nVersion, (int32_t)params.nMwebEnforceVersion);
+    return nVersion;
 }
 
 // Compute at which vout of the block's coinbase transaction the witness
@@ -3074,7 +3339,11 @@ std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBloc
     std::vector<unsigned char> commitment;
     int commitpos = GetWitnessCommitmentIndex(block);
     std::vector<unsigned char> ret(32, 0x00);
-    if (consensusParams.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nTimeout != 0) {
+    // Dogecoin Phase 0: emit the commitment whenever segwit is scheduled on
+    // this chain, not when the (unused) BIP9 deployment is defined. Keyed off
+    // the versionbits timeout, mainnet would activate the version-5 gate while
+    // never producing a commitment, making every block we mine invalid.
+    if (consensusParams.IsSegwitConfigured()) {
         if (commitpos == -1) {
             uint256 witnessroot = BlockWitnessMerkleRoot(block, NULL);
             CHash256().Write(witnessroot.begin(), 32).Write(&ret[0], 32).Finalize(witnessroot.begin());
@@ -3196,7 +3465,7 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     //   {0xaa, 0x21, 0xa9, 0xed}, and the following 32 bytes are SHA256^2(witness root, witness nonce). In case there are
     //   multiple, the last one is used.
     bool fHaveWitness = false;
-    if (VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache) == THRESHOLD_ACTIVE) {
+    if (IsWitnessEnabled(pindexPrev, consensusParams)) {
         int commitpos = GetWitnessCommitmentIndex(block);
         if (commitpos != -1) {
             bool malleated = false;
@@ -3233,6 +3502,10 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
     if (GetBlockWeight(block) > MAX_BLOCK_WEIGHT) {
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-weight", false, strprintf("%s : weight limit failed", __func__));
     }
+
+    // MWEB: Contextual validation of MWEB block rules
+    if (!MWEB::Node::ContextualCheckBlock(block, consensusParams, pindexPrev, state))
+        return false;
 
     return true;
 }
@@ -3400,12 +3673,14 @@ static bool AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CValidation
     return true;
 }
 
-static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams)
+// Blocks below nMinHeight are not counted.
+static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams, int nMinHeight)
 {
     unsigned int nFound = 0;
-    for (int i = 0; i < consensusParams.nMajorityWindow && nFound < nRequired && pstart != NULL; i++)
+    for (int i = 0; i < consensusParams.nMajorityWindow && nFound < nRequired && pstart != NULL && pstart->nHeight >= nMinHeight; i++)
     {
-        if (pstart->GetBaseVersion() >= minVersion)
+        // A flag in the high bits of the base version is not a rung.
+        if ((pstart->GetBaseVersion() & CPureBlockHeader::VERSION_LADDER_MASK) >= minVersion)
             ++nFound;
         pstart = pstart->pprev;
     }
@@ -3869,6 +4144,13 @@ bool CVerifyDB::VerifyDB(const CChainParams& chainparams, CCoinsView *coinsview,
     LOCK(cs_main);
     if (chainActive.Tip() == NULL || chainActive.Tip()->pprev == NULL)
         return true;
+
+    // Keep VerifyDB's block disconnect/reconnect out of the real MWEB state (it
+    // has no undo view to roll back). Reset on every exit path via RAII.
+    struct MwebVerifyGuard {
+        MwebVerifyGuard()  { g_mweb_verifying = true; }
+        ~MwebVerifyGuard() { g_mweb_verifying = false; }
+    } mwebVerifyGuard;
 
     // Verify blocks in the best chain
     if (nCheckDepth <= 0)

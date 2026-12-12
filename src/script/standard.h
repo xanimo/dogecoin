@@ -54,6 +54,8 @@ enum txnouttype
     TX_WITNESS_V0_SCRIPTHASH,
     TX_WITNESS_V0_KEYHASH,
     TX_PQ, // the script GetScriptForPQ makes, in the output itself
+    TX_MWEB_PEGIN,     //!< MWEB peg-in witness program (version 9, 32-byte)
+    TX_MWEB_HOGADDR,   //!< MWEB HogAddr witness program (version 8, 32-byte)
 };
 
 class CNoDestination {
@@ -84,5 +86,20 @@ CScript GetScriptForWitness(const CScript& redeemscript);
 /** The redeem script that locks to a post-quantum key: its commitment, OP_CHECKSIGPQVERIFY, the
  *  drops for the items the check leaves, and OP_1. Empty for a commitment that names no algorithm. */
 CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit);
+
+/** Build the canonical peg-in output script for an MWEB kernel: a witness
+ *  program at version MWEB_PEGIN_WITNESS_VERSION carrying the 32-byte kernel ID.
+ *  This is the inverse of CScript::IsMWEBPegin -- the value sent to this script
+ *  is what pegs into the MWEB from the canonical chain.
+ *
+ *  Inline (header-only) so it introduces no cross-library symbol: its only
+ *  callers are the wallet and the tests, and an out-of-line definition in the
+ *  common library would create a backward archive dependency at link time. */
+inline CScript GetScriptForMWEBPegin(const mw::Hash& kernelID)
+{
+    // Witness program: version opcode + the 32-byte kernel ID as the program.
+    // Mirrors CScript::IsMWEBPegin, which decodes exactly this shape.
+    return CScript() << CScript::EncodeOP_N(MWEB_PEGIN_WITNESS_VERSION) << kernelID.vec();
+}
 
 #endif // BITCOIN_SCRIPT_STANDARD_H

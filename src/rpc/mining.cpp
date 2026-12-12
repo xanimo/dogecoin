@@ -601,7 +601,10 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
     pblock->nNonce = 0;
 
     // NOTE: If at some point we support pre-segwit miners post-segwit-activation, this needs to take segwit support into consideration
-    const bool fPreSegWit = (THRESHOLD_ACTIVE != VersionBitsState(pindexPrev, consensusParams, Consensus::DEPLOYMENT_SEGWIT, versionbitscache));
+    // Dogecoin Phase 0: segwit activation is governed by IsWitnessEnabled
+    // (version-5 supermajority), not versionbits. Keep this consistent with
+    // the validation/miner/net sites so all layers agree on activation.
+    const bool fPreSegWit = !IsWitnessEnabled(pindexPrev, consensusParams);
 
     UniValue aCaps(UniValue::VARR); aCaps.push_back("proposal");
 
@@ -699,6 +702,14 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
                 break;
             }
         }
+    }
+    // MWEB activates via the AuxPoW-safe version-6 supermajority latch rather
+    // than versionbits, so it is not covered by the deployment loop above. Report
+    // it as a mandatory ('!') rule once active: every block must then carry the
+    // MWEB extension block, so a miner that does not understand it cannot produce
+    // valid blocks.
+    if (IsMWEBEnabled(pindexPrev, consensusParams)) {
+        aRules.push_back("!mweb");
     }
     result.pushKV("version", pblock->nVersion);
     result.pushKV("rules", aRules);

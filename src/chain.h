@@ -148,6 +148,8 @@ enum BlockStatus: uint32_t {
     BLOCK_FAILED_MASK        =   BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD,
 
     BLOCK_OPT_WITNESS       =   128, //!< block data in blk*.data was received with a witness-enforcing client
+
+    BLOCK_HAVE_MWEB          =   256, //!< MWEB data is available for this block
 };
 
 /** The block chain is a tree shaped structure starting with the
@@ -210,6 +212,25 @@ public:
     //! (memory only) Whether OP_CHECKSIGPQVERIFY signalling has latched at this block, once computed
     mutable bool fCheckSigPQLatched;
     mutable bool fCheckSigPQLatchComputed;
+    //! (memory only) Latched version-5 SegWit activation state for this block,
+    //! i.e. whether the supermajority has been met here or at any ancestor.
+    //! Activation must never revert once reached, so this is computed once per
+    //! block index and inherited by descendants rather than re-derived from the
+    //! rolling signalling window on every query. See IsWitnessEnabled().
+    //! Mutable because it is a pure cache of ancestor state.
+    mutable bool fSegwitLatched;
+    mutable bool fSegwitLatchComputed;
+
+    //! (memory only) Latched MWEB activation state, same mechanism and rationale
+    //! as the SegWit latch above but for the version-6 MWEB gate. Kept separate
+    //! so the two deployments latch independently. See IsMWEBEnabled().
+    mutable bool fMwebLatched;
+    mutable bool fMwebLatchComputed;
+
+    //! MWEB data (only populated when BLOCK_HAVE_MWEB is set)
+    mw::Header::CPtr mweb_header{nullptr};
+    uint256 hogex_hash{};
+    CAmount mweb_amount{0};
 
     void SetNull()
     {
@@ -228,12 +249,20 @@ public:
         nTimeMax = 0;
         fCheckSigPQLatched = false;
         fCheckSigPQLatchComputed = false;
+        fSegwitLatched = false;
+        fSegwitLatchComputed = false;
+        fMwebLatched = false;
+        fMwebLatchComputed = false;
 
         nVersion = 0;
         hashMerkleRoot = uint256();
         nTime          = 0;
         nBits          = 0;
         nNonce         = 0;
+
+        mweb_header = nullptr;
+        hogex_hash = uint256();
+        mweb_amount = 0;
     }
 
     CBlockIndex()
@@ -401,6 +430,13 @@ public:
             READWRITE(VARINT(nDataPos));
         if (nStatus & BLOCK_HAVE_UNDO)
             READWRITE(VARINT(nUndoPos));
+
+        // MWEB data
+        if (nStatus & BLOCK_HAVE_MWEB) {
+            READWRITE(mweb_header);
+            READWRITE(hogex_hash);
+            READWRITE(mweb_amount);
+        }
 
         // block header
         READWRITE(this->nVersion);
