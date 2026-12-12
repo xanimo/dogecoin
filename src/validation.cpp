@@ -92,7 +92,7 @@ CTxMemPool mempool(::minRelayTxFeeRate);
  * Returns true if there are nRequired or more blocks of minVersion or above
  * in the last Consensus::Params::nMajorityWindow blocks, starting at pstart and going backwards.
  */
-static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams);
+static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams, int nMinHeight = 0);
 static void CheckBlockIndex(const Consensus::Params& consensusParams);
 
 /** Constant stuff for coinbase transactions we create: */
@@ -3037,7 +3037,7 @@ static bool IsSegwitLatched(const CBlockIndex* pindexPrev, const Consensus::Para
         const bool fExpired = params.nSegwitExpiryHeight > 0 && p->nHeight + 1 >= params.nSegwitExpiryHeight;
         if (!fLatched && !fExpired && p->nHeight + 1 >= params.nSegwitStartHeight) {
             fLatched = IsSuperMajority(params.nSegwitEnforceVersion, p,
-                                       params.nMajorityEnforceBlockUpgrade, params);
+                                       params.nMajorityEnforceBlockUpgrade, params, params.nSegwitStartHeight);
         }
         p->fSegwitLatched = fLatched;
         p->fSegwitLatchComputed = true;
@@ -3428,10 +3428,11 @@ static bool AcceptBlock(const std::shared_ptr<const CBlock>& pblock, CValidation
     return true;
 }
 
-static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams)
+// Blocks below nMinHeight are not counted.
+static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams, int nMinHeight)
 {
     unsigned int nFound = 0;
-    for (int i = 0; i < consensusParams.nMajorityWindow && nFound < nRequired && pstart != NULL; i++)
+    for (int i = 0; i < consensusParams.nMajorityWindow && nFound < nRequired && pstart != NULL && pstart->nHeight >= nMinHeight; i++)
     {
         // A flag in the high bits of the base version is not a rung.
         if ((pstart->GetBaseVersion() & CPureBlockHeader::VERSION_LADDER_MASK) >= minVersion)
