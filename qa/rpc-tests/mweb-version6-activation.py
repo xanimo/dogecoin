@@ -84,8 +84,8 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         print("height 50 (< start %d): MWEB not active OK" % MWEB_START_HEIGHT)
 
         # 2. Past the start height, below the supermajority threshold: still not
-        #    active. Every block so far is base-version 6, so the v6 count equals
-        #    the height; at 700 that is short of the 750 required.
+        #    active. Every block so far is base-version 6 and only those from the
+        #    start height count; at 700 that is short of the 750 required.
         node.generate(650)
         assert_equal(node.getblockcount(), 700)
         assert 700 > MWEB_START_HEIGHT and 700 < MAJORITY_ENFORCE
@@ -94,13 +94,14 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
               % (700, MAJORITY_ENFORCE))
 
         # 3. Cross the supermajority threshold: MWEB activates.
-        node.generate(100)
+        node.generate(MWEB_START_HEIGHT + MAJORITY_ENFORCE - 2 - 700)
+        self.assert_mweb_inactive(node, "one block short of the threshold")
+        node.generate(2)
         height = node.getblockcount()
-        assert_equal(height, 800)
-        assert height >= MAJORITY_ENFORCE
+        assert_equal(height, MWEB_START_HEIGHT + MAJORITY_ENFORCE)
         self.assert_mweb_active(node, "height %d" % height)
-        print("height %d (%d v6 blocks >= %d threshold): MWEB ACTIVE OK"
-              % (height, height, MAJORITY_ENFORCE))
+        print("height %d (%d v6 blocks from the start height): MWEB ACTIVE OK"
+              % (height, MAJORITY_ENFORCE))
 
         # 4. The signal is base-version 6 and AuxPoW-legal: the chain ID in
         #    nVersion bits 16-31 is untouched (no versionbits collision).
