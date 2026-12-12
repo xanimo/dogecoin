@@ -74,6 +74,8 @@ struct Params {
      * about the version-5 gate. Distinct from IsWitnessEnabled(), which
      * answers whether segwit has already activated at a given block.
      */
+    /** Blocks between a deployment meeting its threshold and its rules applying. */
+    int nDeploymentLockIn = 0;
     bool IsSegwitConfigured() const { return nSegwitEnforceVersion > 0; }
     /**
      * MWEB activation on the same AuxPoW-safe version-supermajority substrate,

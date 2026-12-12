@@ -27,6 +27,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 
 MWEB_START_HEIGHT = 100
+LOCK_IN = 100
 MAJORITY_ENFORCE  = 750
 
 
@@ -56,7 +57,7 @@ class MwebP2PRelayTest(BitcoinTestFramework):
         #    let the blocks relay to node1. Every post-activation block carries a
         #    HogEx and an extension block, so this exercises MWEB block relay
         #    (compact blocks carrying the extension) and validation on the peer.
-        node0.generate(MWEB_START_HEIGHT + MAJORITY_ENFORCE + 60)   # comfortably past threshold
+        node0.generate(MWEB_START_HEIGHT + MAJORITY_ENFORCE + LOCK_IN + 60)   # comfortably past threshold
         sync_blocks(self.nodes)
         assert_equal(node0.getblockcount(), node1.getblockcount())
         assert_equal(node0.getbestblockhash(), node1.getbestblockhash())

@@ -16,6 +16,7 @@ from test_framework.util import *
 
 EXPIRY_HEIGHT = 4000
 MAJORITY_ENFORCE = 750
+LOCK_IN = 100           # nDeploymentLockIn on regtest
 
 class ActivationExpiryTest(BitcoinTestFramework):
 
@@ -51,10 +52,15 @@ class ActivationExpiryTest(BitcoinTestFramework):
         connect_nodes_bi(self.nodes, n, peer)
         self.nodes[n].generate(MAJORITY_ENFORCE)
         sync_blocks([self.nodes[n], self.nodes[peer]])
-        return self.nodes[n].getblockcount()
+        tip = self.nodes[n].getblockcount()
+        # nothing applies before the lock-in period ends
+        assert not self.segwit_active(n)
+        self.nodes[n].generate(LOCK_IN)
+        sync_blocks([self.nodes[n], self.nodes[peer]])
+        return tip
 
     def run_test(self):
-        # the block after the tip is the one the rule would first apply to
+        # the block after the tip is the one the threshold is met for
         tip = self.signal_from(0, EXPIRY_HEIGHT - 2 - MAJORITY_ENFORCE)
         assert_equal(tip + 1, EXPIRY_HEIGHT - 1)
         assert self.segwit_active(0)
