@@ -17,7 +17,7 @@
 # SCOPE OF THIS TEST (what is proven here):
 #   * IsWitnessEnabled is rewired to a version-5 supermajority gate
 #     (nSegwitStartHeight=100, nSegwitEnforceVersion=5, threshold/window
-#     reuse nMajorityEnforceBlockUpgrade/nMajorityWindow = 750/1000 regtest).
+#     reuse nDeploymentThreshold/nMajorityWindow = 750/1000 regtest).
 #   * Below the start height, SegWit is NOT active.
 #   * Past the start height but below the supermajority threshold, SegWit is
 #     STILL not active -- the threshold gates activation, not just the height.
@@ -56,7 +56,7 @@ from test_framework.util import *
 SEGWIT_START_HEIGHT = 100
 LOCK_IN             = 100   # nDeploymentLockIn (regtest)
 ENFORCE_VERSION     = 5
-MAJORITY_ENFORCE    = 750   # nMajorityEnforceBlockUpgrade (regtest)
+MAJORITY_ENFORCE    = 750   # nDeploymentThreshold (regtest)
 MAJORITY_WINDOW     = 1000  # nMajorityWindow (regtest)
 REGTEST_CHAIN_ID    = 0x0062
 

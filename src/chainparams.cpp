@@ -447,8 +447,7 @@ public:
         consensus.BIP66Height = 1251; // BIP66 activated on regtest (Used in rpc activation tests)
         // Phase 0 SegWit activation via version-5 supermajority (AuxPoW-safe).
         // Small start height so functional tests can drive activation quickly;
-        // the supermajority threshold/window reuse nMajorityEnforceBlockUpgrade
-        // / nMajorityWindow set below.
+        // the threshold is nDeploymentThreshold of nMajorityWindow.
         consensus.nSegwitStartHeight = 100;
         consensus.nSegwitEnforceVersion = 5;
         consensus.nSegwitExpiryHeight = 4000;

@@ -903,6 +903,8 @@ bool AppInitParameterInteraction()
 
     // also see: InitParameterInteraction()
 
+    if (!chainparams.MineBlocksOnDemand() && !chainparams.GetConsensus(0).HasLockInFloor())
+        return InitError("A deployment is configured with a lock-in period shorter than the majority window.");
     if (!chainparams.MineBlocksOnDemand() && !chainparams.GetConsensus(0).HasCheckSigPQLockInFloor())
         return InitError("OP_CHECKSIGPQVERIFY signalling is configured with a lock-in period shorter than the majority window.");
 
