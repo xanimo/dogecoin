@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Dogecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import *
+from test_framework.mininode import CTransaction, FromHex, ToHex
+from test_framework.script import CScript, OP_NOP9
+
+START = 100      # start height of all three on regtest
+REQUIRED = 750   # nMajorityEnforceBlockUpgrade on regtest
+LOCK_IN = 100    # nDeploymentLockIn and nCheckSigPQLockIn on regtest
+FLAG = 0x40
+OFF = ["-checksigpqheight=1000000"]
+
+ENFORCED = "Key commitment reserved for soft-fork upgrades"
+NOP = "NOPx reserved for soft-fork upgrades"
+
+
+class LadderAndFlagTest(BitcoinTestFramework):
+    """The ladder and the flag are counted in one base version and neither counts for the other."""
+
+    def __init__(self):
+        super().__init__()
+        self.setup_clean_chain = True
+        self.num_nodes = 3
+
+    def setup_network(self, split=False):
+        # three chains: a node that signals by itself, the flag alone, and the top rung alone
+        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, [
+            OFF + ["-signaldeployments=1"],
+            OFF + ["-blockversion=%d" % (4 | FLAG)],
+            OFF + ["-blockversion=6"]])
+        self.is_network_split = True
+
+    def refusal(self, node, tx):
+        try:
+            node.sendrawtransaction(ToHex(tx))
+        except JSONRPCException as e:
+            return e.error['message']
+        return None
+
+    def spend(self, node):
+        # an output that only the opcode treats as a key commitment
+        redeem = CScript([bytes([0x06]) + bytes(32), OP_NOP9])
+        address = node.decodescript(bytes_to_hex_str(redeem))['p2sh']
+        txid = node.sendtoaddress(address, 100)
+        node.generate(1)
+        vout = [o['n'] for o in node.getrawtransaction(txid, 1)['vout']
+                if o['scriptPubKey'].get('addresses') == [address]][0]
+        tx = FromHex(CTransaction(), node.createrawtransaction([{'txid': txid, 'vout': vout}], {node.getnewaddress(): 99}))
+        tx.vin[0].scriptSig = bytes(CScript([bytes(redeem)]))
+        return tx
+
+    def mweb_active(self, node):
+        # an empty block carries a HogEx once MWEB is active
+        return len(node.getblock(node.getbestblockhash())["tx"]) >= 2
+
+    def run_test(self):
+        txs = []
+        for node in self.nodes:
+            node.generate(START - 1)
+            txs.append(self.spend(node))
+            # two blocks before the rules apply, with every threshold met at START + REQUIRED - 1
+            node.generate(START + REQUIRED + LOCK_IN - 2 - node.getblockcount())
+            assert not self.mweb_active(node)
+        for node, tx in zip(self.nodes, txs):
+            assert NOP in self.refusal(node, tx)
+            node.generate(2)
+
+        both, flag, rung = self.nodes
+        # the node left to itself set the top rung and the flag, and has all three
+        assert_equal(both.getblock(both.getbestblockhash())['version'] & 0xff, 6 | FLAG)
+        assert self.mweb_active(both)
+        assert ENFORCED in self.refusal(both, txs[0])
+        # the flag alone is no rung
+        assert not self.mweb_active(flag)
+        assert ENFORCED in self.refusal(flag, txs[1])
+        # and the rung alone is not the flag
+        assert self.mweb_active(rung)
+        assert NOP in self.refusal(rung, txs[2])
+
+
+if __name__ == '__main__':
+    LadderAndFlagTest().main()
