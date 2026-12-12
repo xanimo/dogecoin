@@ -5,11 +5,11 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
-from test_framework.mininode import CTransaction, FromHex, ToHex
+from test_framework.mininode import CTransaction, CTxOut, COIN, FromHex, ToHex
 from test_framework.script import CScript, OP_NOP9
 
 START = 100      # start height of all three on regtest
-REQUIRED = 750   # nMajorityEnforceBlockUpgrade on regtest
+REQUIRED = 750   # nDeploymentThreshold on regtest
 LOCK_IN = 100    # nDeploymentLockIn and nCheckSigPQLockIn on regtest
 FLAG = 0x40
 OFF = ["-checksigpqheight=1000000"]
@@ -53,6 +53,26 @@ class LadderAndFlagTest(BitcoinTestFramework):
         tx.vin[0].scriptSig = bytes(CScript([bytes(redeem)]))
         return tx
 
+    def spend_signed(self, node):
+        # a bare ML-DSA-44 output, spent in a block that carries a HogEx
+        key = node.pqkeygen('mldsa44')
+        tx = CTransaction()
+        tx.vout.append(CTxOut(100 * COIN, hex_str_to_bytes(key['scriptPubKey'])))
+        txid = node.sendrawtransaction(node.signrawtransaction(node.fundrawtransaction(ToHex(tx))['hex'])['hex'])
+        node.generate(1)
+        vout = [o['n'] for o in node.getrawtransaction(txid, 1)['vout'] if o['scriptPubKey']['hex'] == key['scriptPubKey']][0]
+        raw = node.createrawtransaction([{'txid': txid, 'vout': vout}], {node.getnewaddress(): 99})
+        signed = node.pqsignrawtransaction(raw, 0, 'mldsa44', key['pubkey'], key['seckey'])
+        tx = FromHex(CTransaction(), signed)
+        script = bytearray(tx.vin[0].scriptSig)
+        script[100] ^= 1
+        tx.vin[0].scriptSig = bytes(script)
+        assert "Post-quantum signature check failed" in self.refusal(node, tx)
+        spend = node.sendrawtransaction(signed)
+        block = node.getblock(node.generate(1)[0])
+        assert spend in block['tx']
+        assert_equal(len(block['tx']), 3)
+
     def mweb_active(self, node):
         # an empty block carries a HogEx once MWEB is active
         return len(node.getblock(node.getbestblockhash())["tx"]) >= 2
@@ -74,6 +94,7 @@ class LadderAndFlagTest(BitcoinTestFramework):
         assert_equal(both.getblock(both.getbestblockhash())['version'] & 0xff, 6 | FLAG)
         assert self.mweb_active(both)
         assert ENFORCED in self.refusal(both, txs[0])
+        self.spend_signed(both)
         # the flag alone is no rung
         assert not self.mweb_active(flag)
         assert ENFORCED in self.refusal(flag, txs[1])
