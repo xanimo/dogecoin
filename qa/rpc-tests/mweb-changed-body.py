@@ -181,7 +181,7 @@ class MwebChangedBodyTest(BitcoinTestFramework):
     def run_test(self):
         miner, by_rpc, by_peer, behind = self.nodes
 
-        miner.generate(810)
+        miner.generate(960)
         miner.pegin(25)
         miner.generate(1)
         self.sync_all()

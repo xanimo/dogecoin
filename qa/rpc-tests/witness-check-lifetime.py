@@ -53,7 +53,7 @@ class WitnessCheckLifetimeTest(BitcoinTestFramework):
     def run_test(self):
         miner, node = self.nodes
 
-        miner.generate(810)
+        miner.generate(960)
         addresses = [miner.addwitnessaddress(miner.getnewaddress()) for _ in range(SPENDS)]
         miner.sendmany("", dict((a, 10) for a in addresses))
         miner.generate(1)

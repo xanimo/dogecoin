@@ -46,10 +46,11 @@ class SegwitSignallingTest(BitcoinTestFramework):
         node.generate(1)
         sync_blocks(self.nodes[0:2])
         assert self.segwit_active(0)
-        # an empty block carries a HogEx once MWEB is active
-        assert_equal(len(node.getblock(node.getbestblockhash())["tx"]), 1)
+        # MWEB shares the lock-in period, and an empty block carries no extension block
+        forks = node.getblockchaininfo()["softforks"]
+        assert any(f.get("id") == "mweb" and f.get("status") == "active" for f in forks)
         node.generate(1)
-        assert_equal(len(node.getblock(node.getbestblockhash())["tx"]), 2)
+        assert_equal(len(node.getblock(node.getbestblockhash())["tx"]), 1)
         # and after it, since a node without the rules warns on the version
         assert_equal(self.versions(node, node.generate(10)), set([6]))
 

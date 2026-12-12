@@ -2211,8 +2211,9 @@ BOOST_AUTO_TEST_CASE(mweb_spend_tracked_output)
 BOOST_AUTO_TEST_CASE(mweb_requires_segwit_whatever_the_parameters)
 {
     Consensus::Params consensus = Params().GetConsensus(1);
-    consensus.nMajorityEnforceBlockUpgrade = 3;
+    consensus.nDeploymentThreshold = 3;
     consensus.nMajorityWindow = 4;
+    consensus.nDeploymentLockIn = 0;
 
     // Four version-6 blocks: a supermajority for both rungs of the ladder.
     std::vector<CBlockIndex> chain(4);

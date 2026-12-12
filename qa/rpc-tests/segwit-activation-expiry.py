@@ -38,8 +38,9 @@ class ActivationExpiryTest(BitcoinTestFramework):
         return "weightlimit" in tmpl
 
     def mweb_active(self, n):
-        # an empty block carries a HogEx once MWEB is active
-        return len(self.nodes[n].getblock(self.nodes[n].getbestblockhash())["tx"]) >= 2
+        # reported for the next block, since a block may leave the extension block out
+        forks = self.nodes[n].getblockchaininfo()["softforks"]
+        return any(f.get("id") == "mweb" and f.get("status") == "active" for f in forks)
 
     def signal_from(self, n, height):
         # version 4 up to height, then the threshold of version 6 and no more

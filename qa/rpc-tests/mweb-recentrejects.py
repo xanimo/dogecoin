@@ -104,7 +104,7 @@ class MwebRecentRejectsTest(BitcoinTestFramework):
     def run_test(self):
         wallet, node = self.nodes
 
-        wallet.generate(810)
+        wallet.generate(960)
         wallet.pegin(25)
         wallet.generate(1)
         self.sync_all()

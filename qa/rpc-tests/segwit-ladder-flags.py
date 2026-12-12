@@ -35,8 +35,9 @@ class LadderFlagsTest(BitcoinTestFramework):
         return "weightlimit" in tmpl
 
     def mweb_active(self):
-        # an empty block carries a HogEx once MWEB is active
-        return len(self.nodes[0].getblock(self.nodes[0].getbestblockhash())["tx"]) >= 2
+        # reported for the next block, since a block may leave the extension block out
+        forks = self.nodes[0].getblockchaininfo()["softforks"]
+        return any(f.get("id") == "mweb" and f.get("status") == "active" for f in forks)
 
     def run_test(self):
         # a full window of version 4 with the flag

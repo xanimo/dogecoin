@@ -54,7 +54,7 @@ class WitnessMinedTest(BitcoinTestFramework):
 
     def run_test(self):
         node = self.nodes[0]
-        node.generate(810)
+        node.generate(960)
 
         # 1. generate
         txid = self.witness_spend()
