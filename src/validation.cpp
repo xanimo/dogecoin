@@ -3431,7 +3431,8 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
     unsigned int nFound = 0;
     for (int i = 0; i < consensusParams.nMajorityWindow && nFound < nRequired && pstart != NULL; i++)
     {
-        if (pstart->GetBaseVersion() >= minVersion)
+        // A flag in the high bits of the base version is not a rung.
+        if ((pstart->GetBaseVersion() & CPureBlockHeader::VERSION_LADDER_MASK) >= minVersion)
             ++nFound;
         pstart = pstart->pprev;
     }
