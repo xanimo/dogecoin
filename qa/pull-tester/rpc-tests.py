@@ -121,6 +121,7 @@ testScripts = [
     'mweb-changed-body.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
+    'segwit-ladder-flags.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
     'listtransactions.py',
