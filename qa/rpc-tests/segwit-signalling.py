@@ -7,7 +7,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 
 START = 100      # nSegwitStartHeight on regtest
-REQUIRED = 750   # nMajorityEnforceBlockUpgrade on regtest
+REQUIRED = 750   # nDeploymentThreshold on regtest
 LOCK_IN = 100    # nDeploymentLockIn on regtest
 EXPIRY = 4000    # nSegwitExpiryHeight on regtest
 

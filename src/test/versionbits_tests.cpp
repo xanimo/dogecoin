@@ -334,5 +334,26 @@ BOOST_AUTO_TEST_CASE(versionbits_computeblockversion)
     //BOOST_CHECK_EQUAL(ComputeBlockVersion(lastBlock, mainnetParams) & VERSIONBITS_TOP_MASK, VERSIONBITS_TOP_BITS);
 }
 
+BOOST_AUTO_TEST_CASE(deployment_lock_in_floor)
+{
+    Consensus::Params params = Params(CBaseChainParams::MAIN).GetConsensus(0);
+    BOOST_CHECK_EQUAL(params.nDeploymentThreshold, 1900);
+    BOOST_CHECK_EQUAL(params.nMajorityWindow, 2000);
+    // nothing is configured on mainnet
+    BOOST_CHECK(params.HasLockInFloor());
+
+    params.nSegwitEnforceVersion = 5;
+    BOOST_CHECK(!params.HasLockInFloor());
+    params.nDeploymentLockIn = params.nMajorityWindow - 1;
+    BOOST_CHECK(!params.HasLockInFloor());
+    params.nDeploymentLockIn = params.nMajorityWindow;
+    BOOST_CHECK(params.HasLockInFloor());
+
+    // MWEB alone needs it too
+    params.nSegwitEnforceVersion = 0;
+    params.nMwebEnforceVersion = 6;
+    params.nDeploymentLockIn = 0;
+    BOOST_CHECK(!params.HasLockInFloor());
+}
 
 BOOST_AUTO_TEST_SUITE_END()
