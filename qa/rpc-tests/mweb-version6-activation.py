@@ -36,7 +36,7 @@ from decimal import Decimal
 MWEB_START_HEIGHT = 100
 LOCK_IN = 100            # nDeploymentLockIn (regtest)
 ENFORCE_VERSION   = 6
-MAJORITY_ENFORCE  = 750   # nMajorityEnforceBlockUpgrade (regtest)
+MAJORITY_ENFORCE  = 750   # nDeploymentThreshold (regtest)
 MAJORITY_WINDOW   = 1000  # nMajorityWindow (regtest)
 REGTEST_CHAIN_ID  = 0x0062
 

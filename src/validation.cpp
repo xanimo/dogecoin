@@ -3160,7 +3160,7 @@ static bool IsSegwitLatched(const CBlockIndex* pindexPrev, const Consensus::Para
         const bool fExpired = params.nSegwitExpiryHeight > 0 && p->nHeight + 1 >= params.nSegwitExpiryHeight;
         if (!fLatched && !fExpired && p->nHeight + 1 >= params.nSegwitStartHeight) {
             fLatched = IsSuperMajority(params.nSegwitEnforceVersion, p,
-                                       params.nMajorityEnforceBlockUpgrade, params, params.nSegwitStartHeight);
+                                       params.nDeploymentThreshold, params, params.nSegwitStartHeight);
         }
         p->fSegwitLatched = fLatched;
         p->fSegwitLatchComputed = true;
@@ -3221,7 +3221,7 @@ static bool IsMWEBLatched(const CBlockIndex* pindexPrev, const Consensus::Params
         // MWEB needs SegWit, so it locks in only where SegWit has.
         if (!fLatched && !fExpired && p->nHeight + 1 >= params.nMwebStartHeight && IsSegwitLatched(p, params)) {
             fLatched = IsSuperMajority(params.nMwebEnforceVersion, p,
-                                       params.nMajorityEnforceBlockUpgrade, params, params.nMwebStartHeight);
+                                       params.nDeploymentThreshold, params, params.nMwebStartHeight);
         }
         p->fMwebLatched = fLatched;
         p->fMwebLatchComputed = true;

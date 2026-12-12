@@ -76,7 +76,12 @@ struct Params {
      */
     /** Blocks between a deployment meeting its threshold and its rules applying. */
     int nDeploymentLockIn = 0;
+    /** Signalling blocks in nMajorityWindow at which a deployment locks in. */
+    int nDeploymentThreshold = 0;
     bool IsSegwitConfigured() const { return nSegwitEnforceVersion > 0; }
+    bool IsDeploymentConfigured() const { return IsSegwitConfigured() || IsMwebConfigured(); }
+    /** A configured deployment gives at least one window of notice. Regtest is exempt. */
+    bool HasLockInFloor() const { return !IsDeploymentConfigured() || nDeploymentLockIn >= nMajorityWindow; }
     /**
      * MWEB activation on the same AuxPoW-safe version-supermajority substrate,
      * one rung up the ladder: nMwebEnforceVersion (>= nSegwitEnforceVersion)
