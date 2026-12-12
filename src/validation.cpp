@@ -3075,9 +3075,10 @@ int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::
     LOCK(cs_main);
     int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
     const int nHeight = pindexPrev->nHeight + 1;
-    if (params.IsSegwitConfigured() && nHeight >= params.nSegwitStartHeight &&
-        (params.nSegwitExpiryHeight == 0 || nHeight < params.nSegwitExpiryHeight) &&
-        !IsSegwitLatched(pindexPrev, params))
+    // a version that has locked in is kept, so that a node without the rules goes on warning
+    const bool fSegwitOpen = nHeight >= params.nSegwitStartHeight &&
+        (params.nSegwitExpiryHeight == 0 || nHeight < params.nSegwitExpiryHeight);
+    if (params.IsSegwitConfigured() && (fSegwitOpen || IsSegwitLatched(pindexPrev, params)))
         nVersion = std::max(nVersion, (int32_t)params.nSegwitEnforceVersion);
     return nVersion;
 }

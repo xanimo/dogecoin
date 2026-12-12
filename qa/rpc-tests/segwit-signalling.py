@@ -13,7 +13,7 @@ EXPIRY = 4000    # nSegwitExpiryHeight on regtest
 
 
 class SegwitSignallingTest(BitcoinTestFramework):
-    """Created blocks signal for SegWit from its start height until it locks in or expires."""
+    """Created blocks signal for SegWit from its start height, and stop at the expiry height if it has not locked in."""
 
     def setup_chain(self):
         initialize_chain_clean(self.options.tmpdir, 4)
@@ -38,14 +38,16 @@ class SegwitSignallingTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         assert_equal(self.versions(node, node.generate(START - 1)), set([4]))
-        # the threshold of version 5 and then version 4 again, with nothing set by hand
+        # version 5 to the threshold and through the lock-in period, with nothing set by hand
         assert_equal(self.versions(node, node.generate(REQUIRED)), set([5]))
-        assert_equal(self.versions(node, node.generate(LOCK_IN - 1)), set([4]))
+        assert_equal(self.versions(node, node.generate(LOCK_IN - 1)), set([5]))
         sync_blocks(self.nodes[0:2])
         assert not self.segwit_active(0)
         node.generate(1)
         sync_blocks(self.nodes[0:2])
         assert self.segwit_active(0)
+        # and after it, since a node without the rules warns on the version
+        assert_equal(self.versions(node, node.generate(10)), set([5]))
 
         # a chain that starts signalling too late to lock in stops at the expiry height
         node = self.nodes[2]
