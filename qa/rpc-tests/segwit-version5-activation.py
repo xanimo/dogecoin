@@ -54,6 +54,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 
 SEGWIT_START_HEIGHT = 100
+LOCK_IN             = 100   # nDeploymentLockIn (regtest)
 ENFORCE_VERSION     = 5
 MAJORITY_ENFORCE    = 750   # nMajorityEnforceBlockUpgrade (regtest)
 MAJORITY_WINDOW     = 1000  # nMajorityWindow (regtest)
@@ -125,11 +126,15 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         print("height %d (%d v5 blocks from the start height < %d threshold): SegWit not active OK"
               % (last_short, MAJORITY_ENFORCE - 1, MAJORITY_ENFORCE))
 
-        # 3. Cross the supermajority threshold: SegWit activates.
+        # 3. Cross the supermajority threshold: SegWit activates after the
+        #    lock-in period and not a block before.
+        node.generate(LOCK_IN)
+        self.sync_all()
+        self.assert_segwit_inactive("height %d" % node.getblockcount())
         node.generate(1)
         self.sync_all()
         height = node.getblockcount()
-        assert_equal(height, last_short + 1)
+        assert_equal(height, last_short + 1 + LOCK_IN)
         self.assert_segwit_active("height %d" % height)
         print("height %d (%d v5 blocks from the start height): SegWit ACTIVE OK"
               % (height, MAJORITY_ENFORCE))

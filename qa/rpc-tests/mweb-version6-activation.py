@@ -35,6 +35,7 @@ from decimal import Decimal
 import time
 
 MWEB_START_HEIGHT = 100
+LOCK_IN = 100            # nDeploymentLockIn (regtest)
 ENFORCE_VERSION   = 6
 MAJORITY_ENFORCE  = 750   # nMajorityEnforceBlockUpgrade (regtest)
 MAJORITY_WINDOW   = 1000  # nMajorityWindow (regtest)
@@ -100,9 +101,12 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         # 3. Cross the supermajority threshold: MWEB activates.
         node.generate(MWEB_START_HEIGHT + MAJORITY_ENFORCE - 2 - 700)
         self.assert_mweb_inactive(node, "one block short of the threshold")
-        node.generate(2)
+        # the threshold block and the lock-in period carry no extension block
+        node.generate(LOCK_IN + 1)
+        self.assert_mweb_inactive(node, "last block of the lock-in period")
+        node.generate(1)
         height = node.getblockcount()
-        assert_equal(height, MWEB_START_HEIGHT + MAJORITY_ENFORCE)
+        assert_equal(height, MWEB_START_HEIGHT + MAJORITY_ENFORCE + LOCK_IN)
         self.assert_mweb_active(node, "height %d" % height)
         print("height %d (%d v6 blocks from the start height): MWEB ACTIVE OK"
               % (height, MAJORITY_ENFORCE))
