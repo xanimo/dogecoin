@@ -3218,7 +3218,8 @@ static bool IsMWEBLatched(const CBlockIndex* pindexPrev, const Consensus::Params
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
         const CBlockIndex* p = *it;
         const bool fExpired = params.nMwebExpiryHeight > 0 && p->nHeight + 1 >= params.nMwebExpiryHeight;
-        if (!fLatched && !fExpired && p->nHeight + 1 >= params.nMwebStartHeight) {
+        // MWEB needs SegWit, so it locks in only where SegWit has.
+        if (!fLatched && !fExpired && p->nHeight + 1 >= params.nMwebStartHeight && IsSegwitLatched(p, params)) {
             fLatched = IsSuperMajority(params.nMwebEnforceVersion, p,
                                        params.nMajorityEnforceBlockUpgrade, params, params.nMwebStartHeight);
         }

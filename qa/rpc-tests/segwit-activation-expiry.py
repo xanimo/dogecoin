@@ -76,6 +76,7 @@ class ActivationExpiryTest(BitcoinTestFramework):
             sync_blocks([self.nodes[n], self.nodes[n + 1]])
         assert self.segwit_active(0)
         assert not self.segwit_active(2)
+        # MWEB expires later and its own threshold is met on both, and it needs SegWit
         assert self.mweb_active(0)
         assert not self.mweb_active(2)
 
