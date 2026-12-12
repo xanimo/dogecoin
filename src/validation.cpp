@@ -3156,7 +3156,9 @@ static bool IsSegwitLatched(const CBlockIndex* pindexPrev, const Consensus::Para
     // for a supermajority scan.
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
         const CBlockIndex* p = *it;
-        if (!fLatched && p->nHeight + 1 >= params.nSegwitStartHeight) {
+        // Past the expiry height a deployment that has not activated no longer can.
+        const bool fExpired = params.nSegwitExpiryHeight > 0 && p->nHeight + 1 >= params.nSegwitExpiryHeight;
+        if (!fLatched && !fExpired && p->nHeight + 1 >= params.nSegwitStartHeight) {
             fLatched = IsSuperMajority(params.nSegwitEnforceVersion, p,
                                        params.nMajorityEnforceBlockUpgrade, params);
         }
@@ -3211,7 +3213,8 @@ static bool IsMWEBLatched(const CBlockIndex* pindexPrev, const Consensus::Params
 
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
         const CBlockIndex* p = *it;
-        if (!fLatched && p->nHeight + 1 >= params.nMwebStartHeight) {
+        const bool fExpired = params.nMwebExpiryHeight > 0 && p->nHeight + 1 >= params.nMwebExpiryHeight;
+        if (!fLatched && !fExpired && p->nHeight + 1 >= params.nMwebStartHeight) {
             fLatched = IsSuperMajority(params.nMwebEnforceVersion, p,
                                        params.nMajorityEnforceBlockUpgrade, params);
         }

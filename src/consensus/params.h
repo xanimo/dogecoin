@@ -63,6 +63,8 @@ struct Params {
      */
     int nSegwitStartHeight;
     int nSegwitEnforceVersion;
+    /** SegWit cannot activate for a block at or above this height. One that has stays active. 0 is no expiry. */
+    int nSegwitExpiryHeight = 0;
     /**
      * Whether SegWit is scheduled on this chain at all, i.e. whether the
      * version-5 gate can ever activate. Sites that need "is segwit part of
@@ -82,6 +84,8 @@ struct Params {
      */
     int nMwebStartHeight;
     int nMwebEnforceVersion;
+    /** As nSegwitExpiryHeight, for MWEB. */
+    int nMwebExpiryHeight = 0;
     /**
      * Whether MWEB is scheduled on this chain at all. Distinct from
      * IsMWEBEnabled() (which answers whether MWEB has activated at a given
