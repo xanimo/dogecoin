@@ -22,6 +22,13 @@ public:
     /* Modifiers to the version.  */
     static const int32_t VERSION_AUXPOW = (1 << 8);
 
+    /**
+     * The low four bits of the base version are an ordered ladder, where a
+     * block at one rung signals every rung below it. The high four are flags,
+     * each tested on its own.
+     */
+    static const int32_t VERSION_LADDER_MASK = 0x0f;
+
     /** Bits above are reserved for the auxpow chain ID.  */
     static const int32_t VERSION_CHAIN_START = (1 << 16);
 

@@ -3227,7 +3227,7 @@ bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& param
     // Dogecoin Phase 0: MWEB activates on the same AuxPoW-safe version
     // supermajority substrate as SegWit, one rung up the ladder at
     // nMwebEnforceVersion (>= the SegWit enforce version). Because
-    // IsSuperMajority compares GetBaseVersion() >= minVersion, every block that
+    // IsSuperMajority compares the ladder bits of the base version, every block that
     // signals MWEB also signals SegWit -- MWEB therefore cannot activate before
     // or without SegWit. Latched for the same reason SegWit is; see
     // IsWitnessEnabled() and IsMWEBLatched().
@@ -3612,7 +3612,8 @@ static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned 
     unsigned int nFound = 0;
     for (int i = 0; i < consensusParams.nMajorityWindow && nFound < nRequired && pstart != NULL; i++)
     {
-        if (pstart->GetBaseVersion() >= minVersion)
+        // A flag in the high bits of the base version is not a rung.
+        if ((pstart->GetBaseVersion() & CPureBlockHeader::VERSION_LADDER_MASK) >= minVersion)
             ++nFound;
         pstart = pstart->pprev;
     }
