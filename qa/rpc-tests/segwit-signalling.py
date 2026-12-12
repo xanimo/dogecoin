@@ -13,7 +13,7 @@ EXPIRY = 4000    # nSegwitExpiryHeight on regtest
 
 
 class SegwitSignallingTest(BitcoinTestFramework):
-    """Created blocks signal for SegWit and MWEB from the start height until they lock in or expire."""
+    """Created blocks signal for SegWit and MWEB from the start height, and stop at the expiry height if it has not locked in."""
 
     def setup_chain(self):
         initialize_chain_clean(self.options.tmpdir, 4)
@@ -38,9 +38,9 @@ class SegwitSignallingTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
         assert_equal(self.versions(node, node.generate(START - 1)), set([4]))
-        # the threshold of version 6 and then version 4 again, with nothing set by hand
+        # version 6 to the threshold and through the lock-in period, with nothing set by hand
         assert_equal(self.versions(node, node.generate(REQUIRED)), set([6]))
-        assert_equal(self.versions(node, node.generate(LOCK_IN - 1)), set([4]))
+        assert_equal(self.versions(node, node.generate(LOCK_IN - 1)), set([6]))
         sync_blocks(self.nodes[0:2])
         assert not self.segwit_active(0)
         node.generate(1)
@@ -50,16 +50,27 @@ class SegwitSignallingTest(BitcoinTestFramework):
         assert_equal(len(node.getblock(node.getbestblockhash())["tx"]), 1)
         node.generate(1)
         assert_equal(len(node.getblock(node.getbestblockhash())["tx"]), 2)
+        # and after it, since a node without the rules warns on the version
+        assert_equal(self.versions(node, node.generate(10)), set([6]))
 
         # a chain that starts signalling too late to lock in stops at the expiry height
         node = self.nodes[2]
-        while node.getblockcount() < EXPIRY - 11:
-            node.generate(min(500, EXPIRY - 11 - node.getblockcount()))
+        while node.getblockcount() < EXPIRY - 21:
+            node.generate(min(500, EXPIRY - 21 - node.getblockcount()))
         stop_node(self.nodes[2], 2)
         node = self.nodes[2] = start_node(2, self.options.tmpdir, ["-signaldeployments=1"])
         connect_nodes_bi(self.nodes, 2, 3)
         assert_equal(self.versions(node, node.generate(10)), set([6]))
+        # SegWit alone
+        stop_node(self.nodes[2], 2)
+        node = self.nodes[2] = start_node(2, self.options.tmpdir, ["-signaldeployments=1", "-signalmweb=0"])
+        connect_nodes_bi(self.nodes, 2, 3)
+        assert_equal(self.versions(node, node.generate(10)), set([5]))
         assert_equal(node.getblockcount() + 1, EXPIRY)
+        # MWEB expires later, and is not signalled for once SegWit has expired
+        stop_node(self.nodes[2], 2)
+        node = self.nodes[2] = start_node(2, self.options.tmpdir, ["-signaldeployments=1"])
+        connect_nodes_bi(self.nodes, 2, 3)
         assert_equal(self.versions(node, node.generate(10)), set([4]))
 
 

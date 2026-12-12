@@ -532,8 +532,8 @@ const CBlockIndex* LastMWEBBlock(const CBlockIndex* pindex, const Consensus::Par
  *  on disk when it does not. Called once at start-up, before anything connects. */
 bool ReconcileMWEBState(const CChainParams& chainparams);
 
-/** The base version a created block signals with: the highest rung that can still lock in, or 4. */
-int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params);
+/** The base version of a created block: the highest rung that has locked in or still can, or 4. */
+int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params, bool fSignalMweb);
 
 /** When there are blocks in the active chain with missing data, rewind the chainstate and remove them from the block index */
 bool RewindBlockIndex(const CChainParams& params);
