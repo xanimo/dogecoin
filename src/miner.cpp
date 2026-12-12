@@ -154,7 +154,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     const int32_t nChainId = consensus.nAuxpowChainId;
     // FIXME: Active version bits after the always-auxpow fork!
     // const int32_t nVersion = ComputeBlockVersion(pindexPrev, consensus);
-    const int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
+    int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
+    // off by default where blocks are mined on demand, so that tests choose what they signal
+    if (GetBoolArg("-signaldeployments", !chainparams.MineBlocksOnDemand()))
+        nVersion = DeploymentSignalVersion(pindexPrev, consensus);
     pblock->SetBaseVersion(nVersion, nChainId);
     // -regtest only: allow overriding block.nVersion with
     // -blockversion=N to test forking scenarios

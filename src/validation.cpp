@@ -3070,6 +3070,18 @@ bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& pa
     return IsSegwitLatched(pindexLock, params);
 }
 
+int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    LOCK(cs_main);
+    int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
+    const int nHeight = pindexPrev->nHeight + 1;
+    if (params.IsSegwitConfigured() && nHeight >= params.nSegwitStartHeight &&
+        (params.nSegwitExpiryHeight == 0 || nHeight < params.nSegwitExpiryHeight) &&
+        !IsSegwitLatched(pindexPrev, params))
+        nVersion = std::max(nVersion, (int32_t)params.nSegwitEnforceVersion);
+    return nVersion;
+}
+
 // Compute at which vout of the block's coinbase transaction the witness
 // commitment occurs, or -1 if not found.
 static int GetWitnessCommitmentIndex(const CBlock& block)
