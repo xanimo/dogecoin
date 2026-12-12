@@ -122,6 +122,7 @@ testScripts = [
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',
+    'segwit-signalling.py',
     'segwit-activation-expiry.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
