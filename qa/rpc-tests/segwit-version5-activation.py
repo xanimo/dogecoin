@@ -114,26 +114,25 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         self.assert_segwit_inactive("height 50")
         print("height 50 (< start %d): SegWit not active OK" % SEGWIT_START_HEIGHT)
 
-        # 2. Past the start height, below the supermajority threshold: still
-        #    not active. Every block so far is base-version 5 (-blockversion=5),
-        #    so nFound == height; at 700 that is short of the 750 required.
-        node.generate(650)
+        # 2. Every block so far is base-version 5 (-blockversion=5), and only
+        #    those from the start height count. Block 848 is the 749th of them,
+        #    one short of the 750 required, with 849 version 5 blocks in the chain.
+        last_short = SEGWIT_START_HEIGHT + MAJORITY_ENFORCE - 2
+        node.generate(last_short - 50)
         self.sync_all()
-        assert_equal(node.getblockcount(), 700)
-        assert 700 > SEGWIT_START_HEIGHT and 700 < MAJORITY_ENFORCE
-        self.assert_segwit_inactive("height 700")
-        print("height 700 (>= start, %d v5 blocks < %d threshold): SegWit not active OK"
-              % (700, MAJORITY_ENFORCE))
+        assert_equal(node.getblockcount(), last_short)
+        self.assert_segwit_inactive("height %d" % last_short)
+        print("height %d (%d v5 blocks from the start height < %d threshold): SegWit not active OK"
+              % (last_short, MAJORITY_ENFORCE - 1, MAJORITY_ENFORCE))
 
         # 3. Cross the supermajority threshold: SegWit activates.
-        node.generate(100)
+        node.generate(1)
         self.sync_all()
         height = node.getblockcount()
-        assert_equal(height, 800)
-        assert height >= MAJORITY_ENFORCE
+        assert_equal(height, last_short + 1)
         self.assert_segwit_active("height %d" % height)
-        print("height %d (%d v5 blocks >= %d threshold): SegWit ACTIVE OK"
-              % (height, height, MAJORITY_ENFORCE))
+        print("height %d (%d v5 blocks from the start height): SegWit ACTIVE OK"
+              % (height, MAJORITY_ENFORCE))
 
         # 4. The signal is base-version 5 and AuxPoW-legal.
         tip = node.getbestblockhash()
@@ -162,11 +161,11 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         node = self.nodes[0]
         node.generate(300)
         self.sync_all()
-        assert_equal(node.getblockcount(), 1100)
+        assert_equal(node.getblockcount(), height + 300)
         assert_equal(node.getblock(node.getbestblockhash())["version"] % 256, 4)
-        self.assert_segwit_active("height 1100 after 300 non-signalling blocks")
-        print("height 1100 (last 1000 blocks: 700 v5 < %d threshold): SegWit STILL "
-              "active, activation is latched OK" % MAJORITY_ENFORCE)
+        self.assert_segwit_active("height %d after 300 non-signalling blocks" % (height + 300))
+        print("height %d (last 1000 blocks: 700 v5 < %d threshold): SegWit STILL "
+              "active, activation is latched OK" % (height + 300, MAJORITY_ENFORCE))
 
         print("")
         print("PASS: version-5 supermajority is an AuxPoW-safe SegWit enforcement gate.")
