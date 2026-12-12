@@ -6,6 +6,7 @@
 #include "crypto/falcon512.h"
 #include "crypto/mldsa.h"
 #include "crypto/mldsa44.h"
+#include "crypto/mldsa87.h"
 #include "crypto/slhdsa_sha2_128s.h"
 #include "crypto/sphincs.h"
 #include "data/mldsa44.json.h"
@@ -44,6 +45,21 @@ bool NewMLDSA(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& 
 {
     return MLDSA44Verify(pk.data(), pk.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), sig.data(), sig.size());
 }
+
+struct M44 {
+    typedef CMLDSA44KeyPair KeyPair;
+    enum { K = 4, OMEGA = 80, SIG_BYTES = 2420 };
+    static bool Verify(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig) { return NewMLDSA(pk, msg, ctx, sig); }
+};
+
+struct M87 {
+    typedef CMLDSA87KeyPair KeyPair;
+    enum { K = 8, OMEGA = 75, SIG_BYTES = 4627 };
+    static bool Verify(const Bytes& pk, const Bytes& msg, const Bytes& ctx, const Bytes& sig)
+    {
+        return MLDSA87Verify(pk.data(), pk.size(), msg.data(), msg.size(), ctx.data(), ctx.size(), sig.data(), sig.size());
+    }
+};
 
 bool NewFalcon(const Bytes& pk, const Bytes& msg, const Bytes& sig)
 {
@@ -112,11 +128,12 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_recorded)
 }
 
 // Hint encodings that decode to the signed hint but are not canonical, and wrong sizes.
-BOOST_AUTO_TEST_CASE(mldsa44_verify_malformed)
+template <class M>
+void MLDSAMalformed()
 {
-    const unsigned char zero[MLDSA44_RND_BYTES] = {0};
-    const Bytes seed(MLDSA44_SEED_BYTES, 0x42), ctx;
-    CMLDSA44KeyPair kp;
+    const unsigned char zero[32] = {0};
+    const Bytes seed(32, 0x42), ctx;
+    typename M::KeyPair kp;
     BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
     const Bytes pk = kp.GetPubKey();
     unsigned int nDuplicate = 0, nPadding = 0;
@@ -125,37 +142,40 @@ BOOST_AUTO_TEST_CASE(mldsa44_verify_malformed)
         const Bytes msg(32, n);
         Bytes sig;
         BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig, NULL, 0, zero));
-        BOOST_REQUIRE(NewMLDSA(pk, msg, ctx, sig));
-        const size_t hint = 2336;
-        const unsigned int total = sig[hint + 83];
-        if (total >= 80) continue;
+        BOOST_REQUIRE(M::Verify(pk, msg, ctx, sig));
+        const size_t hint = M::SIG_BYTES - M::OMEGA - M::K;
+        const unsigned int total = sig[hint + M::OMEGA + M::K - 1];
+        if (total >= M::OMEGA) continue;
 
         Bytes padded = sig;
         padded[hint + total] = 1;
-        BOOST_CHECK(!NewMLDSA(pk, msg, ctx, padded));
+        BOOST_CHECK(!M::Verify(pk, msg, ctx, padded));
         nPadding++;
 
-        for (unsigned int poly = 0; poly < 4; poly++) {
-            const unsigned int lo = poly ? sig[hint + 80 + poly - 1] : 0, hi = sig[hint + 80 + poly];
+        for (unsigned int poly = 0; poly < M::K; poly++) {
+            const unsigned int lo = poly ? sig[hint + M::OMEGA + poly - 1] : 0, hi = sig[hint + M::OMEGA + poly];
             if (lo == hi) continue;
             Bytes dup = sig;
             for (unsigned int k = total; k > lo + 1; k--) dup[hint + k] = dup[hint + k - 1];
             dup[hint + lo + 1] = dup[hint + lo];
-            for (unsigned int q = poly; q < 4; q++) dup[hint + 80 + q]++;
-            BOOST_CHECK(!NewMLDSA(pk, msg, ctx, dup));
+            for (unsigned int q = poly; q < M::K; q++) dup[hint + M::OMEGA + q]++;
+            BOOST_CHECK(!M::Verify(pk, msg, ctx, dup));
             nDuplicate++;
         }
 
         Bytes shortSig(sig.begin(), sig.end() - 1), longSig = sig, shortKey(pk.begin(), pk.end() - 1);
         longSig.push_back(0);
-        BOOST_CHECK(!NewMLDSA(pk, msg, ctx, shortSig));
-        BOOST_CHECK(!NewMLDSA(pk, msg, ctx, longSig));
-        BOOST_CHECK(!NewMLDSA(shortKey, msg, ctx, sig));
-        BOOST_CHECK(!NewMLDSA(pk, msg, Bytes(256), sig));
+        BOOST_CHECK(!M::Verify(pk, msg, ctx, shortSig));
+        BOOST_CHECK(!M::Verify(pk, msg, ctx, longSig));
+        BOOST_CHECK(!M::Verify(shortKey, msg, ctx, sig));
+        BOOST_CHECK(!M::Verify(pk, msg, Bytes(256), sig));
     }
     BOOST_CHECK(nDuplicate > 0);
     BOOST_CHECK(nPadding > 0);
 }
+
+BOOST_AUTO_TEST_CASE(mldsa44_verify_malformed) { MLDSAMalformed<M44>(); }
+BOOST_AUTO_TEST_CASE(mldsa87_verify_malformed) { MLDSAMalformed<M87>(); }
 
 BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_verify_acvp)
 {
@@ -280,42 +300,46 @@ BOOST_AUTO_TEST_CASE(falcon512_verify_recorded)
 
 // No accepted signature has an accepted neighbour one bit away. A second encoding of a
 // signature would let anyone change a transaction's id without the key.
-BOOST_AUTO_TEST_CASE(mldsa44_every_signature_bit_is_bound)
+template <class M>
+void MLDSAEveryBit(unsigned char nKeys)
 {
-    const unsigned char zero[MLDSA44_RND_BYTES] = {0};
+    const unsigned char zero[32] = {0};
     const Bytes ctx;
     unsigned int nFlipped = 0, nAccepted = 0, nSwapped = 0;
-    for (unsigned char key = 0; key < 3; key++) {
-        const Bytes seed(MLDSA44_SEED_BYTES, (unsigned char)(0x60 + key)), msg(32, key);
-        CMLDSA44KeyPair kp;
+    for (unsigned char key = 0; key < nKeys; key++) {
+        const Bytes seed(32, (unsigned char)(0x60 + key)), msg(32, key);
+        typename M::KeyPair kp;
         BOOST_REQUIRE(kp.GenerateFromSeed(seed.data()));
         const Bytes pk = kp.GetPubKey();
         Bytes sig;
         BOOST_REQUIRE(kp.Sign(msg.data(), msg.size(), sig, NULL, 0, zero));
-        BOOST_REQUIRE(NewMLDSA(pk, msg, ctx, sig));
+        BOOST_REQUIRE(M::Verify(pk, msg, ctx, sig));
 
         for (size_t bit = 0; bit < sig.size() * 8; bit++) {
             sig[bit / 8] ^= 1 << (bit % 8);
-            nAccepted += NewMLDSA(pk, msg, ctx, sig);
+            nAccepted += M::Verify(pk, msg, ctx, sig);
             sig[bit / 8] ^= 1 << (bit % 8);
             nFlipped++;
         }
 
         // The same hint with two positions of one polynomial out of order.
-        const size_t hint = 2336;
-        for (unsigned int poly = 0; poly < 4; poly++) {
-            const unsigned int lo = poly ? sig[hint + 80 + poly - 1] : 0, hi = sig[hint + 80 + poly];
+        const size_t hint = M::SIG_BYTES - M::OMEGA - M::K;
+        for (unsigned int poly = 0; poly < M::K; poly++) {
+            const unsigned int lo = poly ? sig[hint + M::OMEGA + poly - 1] : 0, hi = sig[hint + M::OMEGA + poly];
             if (hi < lo + 2) continue;
             Bytes swapped = sig;
             std::swap(swapped[hint + lo], swapped[hint + lo + 1]);
-            BOOST_CHECK(!NewMLDSA(pk, msg, ctx, swapped));
+            BOOST_CHECK(!M::Verify(pk, msg, ctx, swapped));
             nSwapped++;
         }
     }
-    BOOST_CHECK_EQUAL(nFlipped, 3U * MLDSA44_SIG_BYTES * 8);
+    BOOST_CHECK_EQUAL(nFlipped, (unsigned int)nKeys * M::SIG_BYTES * 8);
     BOOST_CHECK_EQUAL(nAccepted, 0U);
     BOOST_CHECK(nSwapped > 0);
 }
+
+BOOST_AUTO_TEST_CASE(mldsa44_every_signature_bit_is_bound) { MLDSAEveryBit<M44>(3); }
+BOOST_AUTO_TEST_CASE(mldsa87_every_signature_bit_is_bound) { MLDSAEveryBit<M87>(1); }
 
 BOOST_AUTO_TEST_CASE(slhdsa_sha2_128s_every_signature_bit_is_bound)
 {

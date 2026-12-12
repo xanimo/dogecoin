@@ -76,6 +76,7 @@ JSON_TEST_FILES = \
   test/data/shrincs_spend.json \
   test/data/slhdsa_sha2_128s.json \
   test/data/mldsa44.json \
+  test/data/mldsa87.json \
   test/data/slhdsa_sha2_128s_siggen.json
 
 RAW_TEST_FILES =
