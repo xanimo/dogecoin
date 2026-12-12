@@ -115,6 +115,7 @@ testScripts = [
     'wallet-accounts.py',
     'segwit-version5-activation.py',
     'segwit-ladder-flags.py',
+    'segwit-activation-expiry.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
     'listtransactions.py',
