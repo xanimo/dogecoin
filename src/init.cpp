@@ -899,6 +899,9 @@ bool AppInitParameterInteraction()
 
     // also see: InitParameterInteraction()
 
+    if (!chainparams.MineBlocksOnDemand() && !chainparams.GetConsensus(0).HasCheckSigPQLockInFloor())
+        return InitError("OP_CHECKSIGPQVERIFY signalling is configured with a lock-in period shorter than the majority window.");
+
     // if using block pruning, then disallow txindex
     if (GetArg("-prune", 0)) {
         if (GetBoolArg("-txindex", DEFAULT_TXINDEX))
