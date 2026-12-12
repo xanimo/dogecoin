@@ -72,10 +72,10 @@ class CheckSigPQExpiryTest(BitcoinTestFramework):
         second = self.signal_from(1, EXPIRY - 1 - REQUIRED)
         assert_equal(self.nodes[1].getblockcount() + 1, EXPIRY)
 
-        # neither signals from here, the first enforces after the lock-in period and the second never
-        for node, tx in ((self.nodes[0], first), (self.nodes[1], second)):
+        # the first keeps the flag and enforces after the lock-in period, the second drops it and never does
+        for node, tx, version in ((self.nodes[0], first, 4 | FLAG), (self.nodes[1], second, 4)):
             hashes = node.generate(LOCK_IN - 1)
-            assert_equal(set(self.base_version(node, h) for h in hashes), set([4]))
+            assert_equal(set(self.base_version(node, h) for h in hashes), set([version]))
             assert "NOPx reserved for soft-fork upgrades" in self.refusal(node, tx)
             node.generate(1)
         assert "Key commitment reserved for soft-fork upgrades" in self.refusal(self.nodes[0], first)

@@ -1402,15 +1402,15 @@ BOOST_FIXTURE_TEST_CASE(miner_signals, TestChain240Setup)
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
     ForceSetArg("-signalchecksigpq", "1");
 
-    // the miner's own blocks reach the threshold, and it stops signalling there
+    // the miner's own blocks reach the threshold, and it keeps the flag
     for (int i = 1; i < nRequired - 1; i++)
         CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
     CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x44);
-    BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive.Tip(), Params()), 0);
+    BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive.Tip(), Params()), 0x40);
     CreateAndProcessBlock(noTxns, scriptCoinbase);
-    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
+    BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x44);
 
     // the opcode is enforced when the lock-in period ends
     const int nLockIn = Params().GetConsensus(0).nCheckSigPQLockIn;

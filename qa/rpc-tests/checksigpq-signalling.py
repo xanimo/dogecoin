@@ -71,11 +71,11 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
         assert_equal(set(self.base_version(signaller, h) for h in hashes), set([4 | FLAG]))
         assert "NOPx reserved for soft-fork upgrades" in self.refusal(signaller, tx)
 
-        # the block that meets it still signals, and the ones after do not
+        # the block that meets it signals, and so do the ones after
         last = signaller.generate(1)[0]
         assert_equal(self.base_version(signaller, last), 4 | FLAG)
         after = signaller.generate(2)
-        assert_equal(set(self.base_version(signaller, h) for h in after), set([4]))
+        assert_equal(set(self.base_version(signaller, h) for h in after), set([4 | FLAG]))
 
         # nothing is enforced until the lock-in period ends
         signaller.generate(LOCK_IN - 3)

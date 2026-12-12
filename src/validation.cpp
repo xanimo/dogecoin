@@ -3471,13 +3471,12 @@ int32_t CheckSigPQSignalFlag(const CBlockIndex* pindexPrev, const CChainParams& 
 {
     const Consensus::Params& base = chainparams.GetConsensus(0);
     const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
-    if (base.nCheckSigPQSignalFlag == 0 || nHeight < base.nCheckSigPQStartHeight)
+    if (base.nCheckSigPQSignalFlag == 0 || nHeight < base.nCheckSigPQStartHeight || chainparams.GetConsensus(nHeight).fCheckSigPQ)
         return 0;
-    if (base.nCheckSigPQExpiryHeight > 0 && nHeight >= base.nCheckSigPQExpiryHeight)
-        return 0;
+    // the flag is kept once locked in, so that a node without the rule goes on warning
     LOCK(cs_main);
-    const bool fDone = chainparams.GetConsensus(nHeight).fCheckSigPQ || IsCheckSigPQLatched(pindexPrev, chainparams);
-    return fDone ? 0 : base.nCheckSigPQSignalFlag;
+    const bool fExpired = base.nCheckSigPQExpiryHeight > 0 && nHeight >= base.nCheckSigPQExpiryHeight;
+    return (fExpired && !IsCheckSigPQLatched(pindexPrev, chainparams)) ? 0 : base.nCheckSigPQSignalFlag;
 }
 
 bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock)
