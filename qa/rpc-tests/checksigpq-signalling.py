@@ -9,7 +9,7 @@ from test_framework.mininode import CTransaction, FromHex, ToHex
 from test_framework.script import CScript, OP_NOP9
 
 START = 100      # nCheckSigPQStartHeight on regtest
-REQUIRED = 750   # nMajorityEnforceBlockUpgrade on regtest
+REQUIRED = 750   # nDeploymentThreshold on regtest
 LOCK_IN = 100    # nCheckSigPQLockIn on regtest
 FLAG = 0x40
 

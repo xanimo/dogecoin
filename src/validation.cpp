@@ -3718,12 +3718,12 @@ static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParam
             int nFound = 0;
             const CBlockIndex* pwalk = *it;
             // blocks below the start height are not counted
-            for (int i = 0; i < params.nMajorityWindow && nFound < params.nMajorityEnforceBlockUpgrade && pwalk != NULL && pwalk->nHeight >= base.nCheckSigPQStartHeight; i++) {
+            for (int i = 0; i < params.nMajorityWindow && nFound < params.nDeploymentThreshold && pwalk != NULL && pwalk->nHeight >= base.nCheckSigPQStartHeight; i++) {
                 if (pwalk->GetBaseVersion() & base.nCheckSigPQSignalFlag)
                     ++nFound;
                 pwalk = pwalk->pprev;
             }
-            fLatched = nFound >= params.nMajorityEnforceBlockUpgrade;
+            fLatched = nFound >= params.nDeploymentThreshold;
         }
         (*it)->fCheckSigPQLatched = fLatched;
         (*it)->fCheckSigPQLatchComputed = true;

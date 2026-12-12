@@ -45,6 +45,8 @@ struct Params {
     int nMajorityEnforceBlockUpgrade;
     int nMajorityRejectBlockOutdated;
     int nMajorityWindow;
+    /** Signalling blocks in nMajorityWindow at which a deployment locks in. */
+    int nDeploymentThreshold = 0;
     /** Block height and hash at which BIP34 becomes active */
     int BIP34Height;
     uint256 BIP34Hash;
@@ -134,7 +136,7 @@ struct Params {
     bool fCheckSigPQShrincs = false;
     /**
      * OP_CHECKSIGPQVERIFY also activates once blocks with this flag set in
-     * the base version reach nMajorityEnforceBlockUpgrade of nMajorityWindow,
+     * the base version reach nDeploymentThreshold of nMajorityWindow,
      * at or after the start height, and stays active on every descendant.
      * The flag is tested on its own, so it says nothing about any other rule,
      * and it sits below the AuxPoW flag and chain ID. 0 means signalling is
@@ -146,6 +148,8 @@ struct Params {
     int nCheckSigPQExpiryHeight = 0;
     /** Blocks between signalling meeting the threshold and the opcode being enforced. */
     int nCheckSigPQLockIn = 0;
+    /** A configured flag gives at least one window of notice. Regtest is exempt. */
+    bool HasCheckSigPQLockInFloor() const { return nCheckSigPQSignalFlag == 0 || nCheckSigPQLockIn >= nMajorityWindow; }
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use

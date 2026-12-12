@@ -1385,7 +1385,7 @@ BOOST_FIXTURE_TEST_CASE(miner_signals, TestChain240Setup)
     // off by height, so only signalling can enable it
     UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
     const Consensus::Params& params = Params().GetConsensus(chainActive.Height());
-    const int nRequired = params.nMajorityEnforceBlockUpgrade;
+    const int nRequired = params.nDeploymentThreshold;
     const int nStart = Params().GetConsensus(0).nCheckSigPQStartHeight;
     CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
     const std::vector<CMutableTransaction> noTxns;
@@ -1431,7 +1431,7 @@ BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
     // off by height, so only signalling can enable it
     UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
     const Consensus::Params& params = Params().GetConsensus(chainActive.Height());
-    const int nRequired = params.nMajorityEnforceBlockUpgrade;
+    const int nRequired = params.nDeploymentThreshold;
     BOOST_REQUIRE_EQUAL(Params().GetConsensus(0).nCheckSigPQSignalFlag, 0x40);
     BOOST_REQUIRE(nRequired < params.nMajorityWindow);
 
@@ -1476,6 +1476,21 @@ BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
     BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
     UpdateRegtestCheckSigPQHeight(0);
+}
+
+BOOST_AUTO_TEST_CASE(lock_in_floor)
+{
+    Consensus::Params params = Params(CBaseChainParams::MAIN).GetConsensus(0);
+    BOOST_CHECK_EQUAL(params.nDeploymentThreshold, 1900);
+    // the flag is not configured on mainnet
+    BOOST_CHECK(params.HasCheckSigPQLockInFloor());
+
+    params.nCheckSigPQSignalFlag = 0x40;
+    BOOST_CHECK(!params.HasCheckSigPQLockInFloor());
+    params.nCheckSigPQLockIn = params.nMajorityWindow - 1;
+    BOOST_CHECK(!params.HasCheckSigPQLockInFloor());
+    params.nCheckSigPQLockIn = params.nMajorityWindow;
+    BOOST_CHECK(params.HasCheckSigPQLockInFloor());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
