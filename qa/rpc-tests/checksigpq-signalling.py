@@ -10,6 +10,7 @@ from test_framework.script import CScript, OP_NOP9
 
 START = 100      # nCheckSigPQStartHeight on regtest
 REQUIRED = 750   # nMajorityEnforceBlockUpgrade on regtest
+LOCK_IN = 100    # nCheckSigPQLockIn on regtest
 FLAG = 0x40
 
 
@@ -76,7 +77,12 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
         after = signaller.generate(2)
         assert_equal(set(self.base_version(signaller, h) for h in after), set([4]))
 
-        # and the opcode is enforced on both nodes
+        # nothing is enforced until the lock-in period ends
+        signaller.generate(LOCK_IN - 3)
+        assert "NOPx reserved for soft-fork upgrades" in self.refusal(signaller, tx)
+        signaller.generate(1)
+
+        # and then the opcode is enforced on both nodes
         self.sync_all()
         for node in self.nodes:
             assert "Key commitment reserved for soft-fork upgrades" in self.refusal(node, tx)

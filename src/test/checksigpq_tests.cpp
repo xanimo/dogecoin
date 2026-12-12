@@ -1402,16 +1402,24 @@ BOOST_FIXTURE_TEST_CASE(miner_signals, TestChain240Setup)
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
     ForceSetArg("-signalchecksigpq", "1");
 
-    // the miner's own blocks reach the threshold, and it stops signalling once the opcode is enforced
+    // the miner's own blocks reach the threshold, and it stops signalling there
     for (int i = 1; i < nRequired - 1; i++)
         CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
     CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x44);
-    BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
     BOOST_CHECK_EQUAL(CheckSigPQSignalFlag(chainActive.Tip(), Params()), 0);
     CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
+
+    // the opcode is enforced when the lock-in period ends
+    const int nLockIn = Params().GetConsensus(0).nCheckSigPQLockIn;
+    BOOST_REQUIRE(nLockIn > 2);
+    for (int i = 0; i < nLockIn - 2; i++)
+        CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
+    CreateAndProcessBlock(noTxns, scriptCoinbase);
+    BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
     // and does not signal where it is enforced by height
     UpdateRegtestCheckSigPQHeight(0);
@@ -1448,19 +1456,23 @@ BOOST_FIXTURE_TEST_CASE(version_signalling, TestChain240Setup)
     BOOST_CHECK_EQUAL(chainActive.Height(), nBefore + nRequired - 1);
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
-    // the block that meets it enables the rule for the next one, with other flags set too
+    // the block that meets it locks the rule in, with other flags set too
     ForceSetArg("-blockversion", "116"); // 0x74
     CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 0x74);
+
+    // and the rule applies a lock-in period later, without further signalling
+    ForceSetArg("-blockversion", "4");
+    for (int i = 0; i < Params().GetConsensus(0).nCheckSigPQLockIn; i++)
+        CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
     BOOST_CHECK(!IsCheckSigPQEnabled(chainActive.Tip()->pprev, Params()));
 
     // and it stays on when the window no longer meets the threshold
-    ForceSetArg("-blockversion", "4");
     for (int i = 0; i < params.nMajorityWindow - nRequired + 10; i++)
         CreateAndProcessBlock(noTxns, scriptCoinbase);
     BOOST_CHECK_EQUAL(chainActive.Tip()->GetBaseVersion(), 4);
-    BOOST_CHECK_EQUAL(chainActive.Height(), 243 + params.nMajorityWindow + 10);
+    BOOST_CHECK_EQUAL(chainActive.Height(), 243 + params.nMajorityWindow + 10 + Params().GetConsensus(0).nCheckSigPQLockIn);
     BOOST_CHECK(IsCheckSigPQEnabled(chainActive.Tip(), Params()));
 
     UpdateRegtestCheckSigPQHeight(0);

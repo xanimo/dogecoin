@@ -454,6 +454,7 @@ public:
         consensus.nCheckSigPQStartHeight = 100;
         consensus.nCheckSigPQSignalFlag = 0x40;
         consensus.nCheckSigPQExpiryHeight = 2000;
+        consensus.nCheckSigPQLockIn = 100;
 
         // Dogecoin parameters
         consensus.fSimplifiedRewards = true;

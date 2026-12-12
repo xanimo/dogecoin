@@ -100,6 +100,8 @@ struct Params {
     int nCheckSigPQSignalFlag = 0;
     /** Signalling cannot activate it for a block at or above this height. 0 is no expiry. */
     int nCheckSigPQExpiryHeight = 0;
+    /** Blocks between signalling meeting the threshold and the opcode being enforced. */
+    int nCheckSigPQLockIn = 0;
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use

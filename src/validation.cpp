@@ -3442,7 +3442,8 @@ static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParam
             const Consensus::Params& params = chainparams.GetConsensus((*it)->nHeight);
             int nFound = 0;
             const CBlockIndex* pwalk = *it;
-            for (int i = 0; i < params.nMajorityWindow && nFound < params.nMajorityEnforceBlockUpgrade && pwalk != NULL; i++) {
+            // blocks below the start height are not counted
+            for (int i = 0; i < params.nMajorityWindow && nFound < params.nMajorityEnforceBlockUpgrade && pwalk != NULL && pwalk->nHeight >= base.nCheckSigPQStartHeight; i++) {
                 if (pwalk->GetBaseVersion() & base.nCheckSigPQSignalFlag)
                     ++nFound;
                 pwalk = pwalk->pprev;
@@ -3459,7 +3460,11 @@ bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chai
 {
     LOCK(cs_main);
     const int nHeight = pindexPrev == NULL ? 0 : pindexPrev->nHeight + 1;
-    return chainparams.GetConsensus(nHeight).fCheckSigPQ || IsCheckSigPQLatched(pindexPrev, chainparams);
+    if (chainparams.GetConsensus(nHeight).fCheckSigPQ)
+        return true;
+    // enforced nCheckSigPQLockIn blocks after the threshold is met
+    const CBlockIndex* pindexLock = pindexPrev == NULL ? NULL : pindexPrev->GetAncestor(pindexPrev->nHeight - chainparams.GetConsensus(0).nCheckSigPQLockIn);
+    return pindexLock != NULL && IsCheckSigPQLatched(pindexLock, chainparams);
 }
 
 int32_t CheckSigPQSignalFlag(const CBlockIndex* pindexPrev, const CChainParams& chainparams)
@@ -3470,7 +3475,9 @@ int32_t CheckSigPQSignalFlag(const CBlockIndex* pindexPrev, const CChainParams& 
         return 0;
     if (base.nCheckSigPQExpiryHeight > 0 && nHeight >= base.nCheckSigPQExpiryHeight)
         return 0;
-    return IsCheckSigPQEnabled(pindexPrev, chainparams) ? 0 : base.nCheckSigPQSignalFlag;
+    LOCK(cs_main);
+    const bool fDone = chainparams.GetConsensus(nHeight).fCheckSigPQ || IsCheckSigPQLatched(pindexPrev, chainparams);
+    return fDone ? 0 : base.nCheckSigPQSignalFlag;
 }
 
 bool ProcessNewBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool *fNewBlock)
