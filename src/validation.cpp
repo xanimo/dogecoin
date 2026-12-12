@@ -3252,18 +3252,21 @@ bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& param
     return IsMWEBLatched(pindexLock, params);
 }
 
-int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params, bool fSignalMweb)
 {
     LOCK(cs_main);
     int32_t nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
     const int nHeight = pindexPrev->nHeight + 1;
-    if (params.IsSegwitConfigured() && nHeight >= params.nSegwitStartHeight &&
-        (params.nSegwitExpiryHeight == 0 || nHeight < params.nSegwitExpiryHeight) &&
-        !IsSegwitLatched(pindexPrev, params))
+    // a version that has locked in is kept, so that a node without the rules goes on warning
+    const bool fSegwitOpen = nHeight >= params.nSegwitStartHeight &&
+        (params.nSegwitExpiryHeight == 0 || nHeight < params.nSegwitExpiryHeight);
+    const bool fSegwit = params.IsSegwitConfigured() && (fSegwitOpen || IsSegwitLatched(pindexPrev, params));
+    if (fSegwit)
         nVersion = std::max(nVersion, (int32_t)params.nSegwitEnforceVersion);
-    if (params.IsMwebConfigured() && nHeight >= params.nMwebStartHeight &&
-        (params.nMwebExpiryHeight == 0 || nHeight < params.nMwebExpiryHeight) &&
-        !IsMWEBLatched(pindexPrev, params))
+    // MWEB cannot lock in once SegWit has expired without doing so
+    const bool fMwebOpen = fSignalMweb && fSegwit && nHeight >= params.nMwebStartHeight &&
+        (params.nMwebExpiryHeight == 0 || nHeight < params.nMwebExpiryHeight);
+    if (params.IsMwebConfigured() && (fMwebOpen || IsMWEBLatched(pindexPrev, params)))
         nVersion = std::max(nVersion, (int32_t)params.nMwebEnforceVersion);
     return nVersion;
 }
