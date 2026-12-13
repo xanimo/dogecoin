@@ -662,6 +662,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         }
     }
 
+    if (!MWEB::Node::CheckInputsUnspent(tx, state))
+        return false;
     if (!CheckTransaction(tx, state))
         return false; // state filled in by CheckTransaction
 
