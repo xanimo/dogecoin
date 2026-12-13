@@ -154,6 +154,9 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         print("AuxPoW untouched: nVersion bits 16-31 = 0x%04x (chain ID intact); "
               "v5 blocks accepted and synced to peer OK" % chain_id)
 
+        # 5b. Version 5 is a version the node knows.
+        assert "Unknown block versions" not in node.getmininginfo()['errors']
+
         # 6. Activation is LATCHED: it must not revert when signalling stops.
         #    IsSuperMajority() is a rolling-window predicate, so re-deriving it
         #    per block would deactivate SegWit here. Restart the miner on
