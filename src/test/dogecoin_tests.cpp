@@ -861,6 +861,15 @@ BOOST_AUTO_TEST_CASE(mweb_stealth_payment)
     // Recipient holds the one-time private key that can spend the output.
     const mw::SecretKey spend = mw::wallet::Stealth::RecoverSpendKey(sent.output, scanKey, spendKey);
     BOOST_CHECK(mw::Keys::PublicKeyFrom(spend) == sent.output.GetReceiverPubKey());
+
+    // The shared secret alone opens the output, and no other secret does.
+    const mw::SecretKey shared = mw::Keys::ECDH(scanKey, sent.output.GetSenderPubKey());
+    BOOST_CHECK(mw::wallet::Stealth::VerifyFull(sent.output, shared));
+    BOOST_CHECK(!mw::wallet::Stealth::VerifyFull(sent.output, sk(0x66)));
+
+    // The blind is a hash of the shared secret and not the secret itself.
+    const mw::BlindingFactor raw(std::vector<uint8_t>(shared.data(), shared.data() + mw::SecretKey::SIZE));
+    BOOST_CHECK(!(mw::Pedersen::Commit(500, raw) == sent.output.GetCommitment()));
 }
 
 // MWEB: the full wallet lifecycle -- a coin received via a stealth payment can

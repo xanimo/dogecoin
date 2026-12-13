@@ -282,7 +282,7 @@ BOOST_AUTO_TEST_CASE(a_body_with_no_kernel_stealth_excess_can_be_readdressed)
     const bool ownerSeesIt = mw::wallet::Stealth::IsMine(moved, k.scan, k.addr.spend);
 
     // with the address as well, the shared secret and so the blind
-    const mw::BlindingFactor blind(mw::Keys::ECDH(leaked, k.addr.scan).vec());
+    const mw::BlindingFactor blind = mw::wallet::Stealth::BlindOf(mw::Keys::ECDH(leaked, k.addr.scan));
     const bool opened = (mw::Pedersen::Commit(value, blind) == out.GetCommitment());
 
     mw::MWEBState seed;

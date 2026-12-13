@@ -99,6 +99,23 @@ public:
         return ToBlind(Keys::ECDH(scanKey, output.GetSenderPubKey()));
     }
 
+    // The blind a shared secret gives.
+    static BlindingFactor BlindOf(const SecretKey& shared) { return ToBlind(shared); }
+
+    /* Full verification: the shared secret alone reproduces the commitment
+       from the masked value. Holds against a solver of discrete logarithms. */
+    static bool VerifyFull(const Output& output, const SecretKey& shared, uint64_t& value)
+    {
+        if (!output.GetOutputMessage().HasStandardFields()) return false;
+        value = output.GetOutputMessage().GetMaskedValue() ^ ValueMask(shared);
+        return Pedersen::Commit(value, ToBlind(shared)) == output.GetCommitment();
+    }
+    static bool VerifyFull(const Output& output, const SecretKey& shared)
+    {
+        uint64_t value;
+        return VerifyFull(output, shared, value);
+    }
+
     // Recipient: the private key that authorizes spending this output
     // (spendKey + tweak), whose public key is the output's one-time key.
     static SecretKey RecoverSpendKey(const Output& output, const SecretKey& scanKey, const SecretKey& spendKey)
@@ -108,9 +125,15 @@ public:
     }
 
 private:
-    static BlindingFactor ToBlind(const SecretKey& s)
+    /* Hashed, so the commitment and the masked value bind the amount to the
+       shared secret without the discrete logarithm (ePrint 2026/2173, Lemma 5). */
+    static BlindingFactor ToBlind(const SecretKey& shared)
     {
-        return BlindingFactor(std::vector<uint8_t>(s.data(), s.data() + SecretKey::SIZE));
+        CHashWriter ss(SER_GETHASH, 0);
+        ss.write(reinterpret_cast<const char*>(shared.data()), SecretKey::SIZE);
+        ss << static_cast<uint8_t>('B');
+        const uint256 h = ss.GetHash();
+        return BlindingFactor(std::vector<uint8_t>(h.begin(), h.end()));
     }
 
     // Domain-separated scalar derived from the shared secret, used to offset the
