@@ -2205,7 +2205,9 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
         for (int i = 0; i < 100 && pindex != NULL; i++)
         {
             int32_t nExpectedVersion = ComputeBlockVersion(pindex->pprev, chainParams.GetConsensus(pindex->nHeight));
-            if (pindex->GetBaseVersion() > VERSIONBITS_LAST_OLD_BLOCK_VERSION && (pindex->GetBaseVersion() & ~nExpectedVersion) != 0)
+            // the version that enforces SegWit is one this node knows
+            const int32_t nKnown = std::max<int32_t>(VERSIONBITS_LAST_OLD_BLOCK_VERSION, chainParams.GetConsensus(pindex->nHeight).nSegwitEnforceVersion);
+            if (pindex->GetBaseVersion() > nKnown && (pindex->GetBaseVersion() & ~nExpectedVersion) != 0)
                 ++nUpgraded;
             pindex = pindex->pprev;
         }
