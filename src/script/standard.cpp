@@ -34,6 +34,7 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_WITNESS_V0_KEYHASH: return "witness_v0_keyhash";
     case TX_WITNESS_V0_SCRIPTHASH: return "witness_v0_scripthash";
     case TX_PQ: return "pq";
+    case TX_PQ_PUBKEYHASH: return "pq_pubkeyhash";
     }
     return NULL;
 }
@@ -77,6 +78,16 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, vector<vector<unsi
             typeRet = TX_PQ;
             vSolutionsRet.push_back(vchCommit);
             return true;
+        }
+        // the same script with OP_1 replaced by DUP HASH160 <20 bytes> EQUALVERIFY CHECKSIG
+        if (!script.empty() && scriptPubKey.size() == script.size() + 24) {
+            const std::vector<unsigned char> vchKeyID(scriptPubKey.end() - 22, scriptPubKey.end() - 2);
+            if (scriptPubKey == GetScriptForPQ(vchCommit, CKeyID(uint160(vchKeyID)))) {
+                typeRet = TX_PQ_PUBKEYHASH;
+                vSolutionsRet.push_back(vchCommit);
+                vSolutionsRet.push_back(vchKeyID);
+                return true;
+            }
         }
     }
 
@@ -366,4 +377,13 @@ CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit)
     if (nItems)
         script << OP_DROP;
     return script << OP_1;
+}
+
+CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit, const CKeyID& keyID)
+{
+    CScript script = GetScriptForPQ(vchCommit);
+    if (script.empty())
+        return script;
+    script.pop_back();
+    return script << OP_DUP << OP_HASH160 << ToByteVector(keyID) << OP_EQUALVERIFY << OP_CHECKSIG;
 }

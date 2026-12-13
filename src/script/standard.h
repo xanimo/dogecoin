@@ -54,6 +54,7 @@ enum txnouttype
     TX_WITNESS_V0_SCRIPTHASH,
     TX_WITNESS_V0_KEYHASH,
     TX_PQ, // the script GetScriptForPQ makes, in the output itself
+    TX_PQ_PUBKEYHASH, // the same with a pay-to-pubkey-hash tail, which needs an ECDSA signature too
 };
 
 class CNoDestination {
@@ -84,5 +85,7 @@ CScript GetScriptForWitness(const CScript& redeemscript);
 /** The redeem script that locks to a post-quantum key: its commitment, OP_CHECKSIGPQVERIFY, the
  *  drops for the items the check leaves, and OP_1. Empty for a commitment that names no algorithm. */
 CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit);
+/** The script for a commitment, ending in a check of an ECDSA signature for keyID in place of OP_1. */
+CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit, const CKeyID& keyID);
 
 #endif // BITCOIN_SCRIPT_STANDARD_H

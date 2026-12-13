@@ -939,12 +939,12 @@ UniValue sendrawtransaction(const JSONRPCRequest& request)
 }
 
 // Redeem script for an output locked to a post-quantum key
-static CScript PQRedeemScript(unsigned char alg, const std::vector<unsigned char>& pubkey)
+static CScript PQRedeemScript(unsigned char alg, const std::vector<unsigned char>& pubkey, const CPubKey* ecpubkey = NULL)
 {
     std::vector<unsigned char> commit(33);
     commit[0] = alg;
     CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
-    return GetScriptForPQ(commit);
+    return ecpubkey ? GetScriptForPQ(commit, ecpubkey->GetID()) : GetScriptForPQ(commit);
 }
 
 static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
@@ -977,13 +977,14 @@ static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
 
 UniValue pqkeygen(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 1)
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
         throw runtime_error(
-            "pqkeygen \"algorithm\"\n"
+            "pqkeygen \"algorithm\" ( \"ecpubkey\" )\n"
             "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
             "\nArguments:\n"
             "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs. A shrincs key has\n"
             "                                    no stateful leaves, and signs with the stateless path only.\n"
+            "2. \"ecpubkey\"     (string, optional) a hex ECDSA public key. The script then needs a signature for it too.\n"
             "\nResult:\n"
             "{\n"
             "  \"pubkey\": \"hex\",\n"
@@ -1025,6 +1026,12 @@ UniValue pqkeygen(const JSONRPCRequest& request)
         pubkey = key.GetPubKey(); seckey = key.GetSecKey();
     }
     CScript redeemScript = PQRedeemScript(alg, pubkey);
+    if (request.params.size() > 1) {
+        const CPubKey ecpubkey(ParseHexV(request.params[1], "ecpubkey"));
+        if (!ecpubkey.IsFullyValid())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid ecpubkey");
+        redeemScript = PQRedeemScript(alg, pubkey, &ecpubkey);
+    }
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("pubkey", HexStr(pubkey));
@@ -1038,12 +1045,13 @@ UniValue pqkeygen(const JSONRPCRequest& request)
 
 UniValue pqsignrawtransaction(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 5)
+    if (request.fHelp || request.params.size() < 5 || request.params.size() > 6)
         throw runtime_error(
-            "pqsignrawtransaction \"hexstring\" n \"algorithm\" \"pubkey\" \"seckey\"\n"
+            "pqsignrawtransaction \"hexstring\" n \"algorithm\" \"pubkey\" \"seckey\" ( \"ecprivkey\" )\n"
             "\nSign input n of a transaction that spends an output from pqkeygen, bare or P2SH, with SIGHASH_ALL. Every output the\n"
             "transaction spends has to be unspent in the chain or the mempool, since the signature commits to all\n"
-            "their amounts and scripts. Regtest only.\n"
+            "their amounts and scripts. With ecprivkey, a private key as dumpprivkey gives it, the output is the one pqkeygen\n"
+            "made for that key and the scriptSig carries its ECDSA signature as well. Regtest only.\n"
             "\nResult:\n"
             "\"hex\"    (string) the transaction with the scriptSig of input n set\n");
     if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
@@ -1072,8 +1080,17 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
         }
     }
 
-    CScript redeemScript = PQRedeemScript(alg, pubkey);
+    CKey eckey;
+    if (request.params.size() > 5) {
+        CBitcoinSecret secret;
+        if (!secret.SetString(request.params[5].get_str()))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "invalid ecprivkey");
+        eckey = secret.GetKey();
+    }
+    const CPubKey ecpubkey = eckey.IsValid() ? eckey.GetPubKey() : CPubKey();
+    CScript redeemScript = PQRedeemScript(alg, pubkey, eckey.IsValid() ? &ecpubkey : NULL);
     const bool fBare = spent[nIn].scriptPubKey == redeemScript;
+    const CAmount nAmount = spent[nIn].nValue;
     const CTransaction tx(mtx);
     PrecomputedTransactionData txdata(tx);
     txdata.InitPQ(tx, std::move(spent));
@@ -1127,6 +1144,14 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
     sig.push_back(SIGHASH_ALL);
 
     CScript scriptSig;
+    if (eckey.IsValid()) {
+        // the ECDSA signature is over the legacy digest of the same script, and is taken last
+        std::vector<unsigned char> ecsig;
+        if (!eckey.Sign(SignatureHash(redeemScript, mtx, nIn, SIGHASH_ALL, nAmount, SIGVERSION_BASE), ecsig))
+            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+        ecsig.push_back(SIGHASH_ALL);
+        scriptSig << ecsig << ToByteVector(ecpubkey);
+    }
     PushSplit(scriptSig, sig);
     if (alg == PQ_ALG_SHRINCS) {
         // a shorter signature than the longest leaves empty pushes
@@ -1151,8 +1176,8 @@ static const CRPCCommand commands[] =
     { "rawtransactions",    "sendrawtransaction",     &sendrawtransaction,     false, {"hexstring","allowhighfees"} },
     { "rawtransactions",    "signrawtransaction",     &signrawtransaction,     false, {"hexstring","prevtxs","privkeys","sighashtype"} }, /* uses wallet if enabled */
 
-    { "hidden",             "pqkeygen",               &pqkeygen,               true,  {"algorithm"} },
-    { "hidden",             "pqsignrawtransaction",   &pqsignrawtransaction,   true,  {"hexstring","n","algorithm","pubkey","seckey"} },
+    { "hidden",             "pqkeygen",               &pqkeygen,               true,  {"algorithm","ecpubkey"} },
+    { "hidden",             "pqsignrawtransaction",   &pqsignrawtransaction,   true,  {"hexstring","n","algorithm","pubkey","seckey","ecprivkey"} },
 
     { "blockchain",         "gettxoutproof",          &gettxoutproof,          true,  {"txids", "blockhash"} },
     { "blockchain",         "verifytxoutproof",       &verifytxoutproof,       true,  {"proof"} },

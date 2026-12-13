@@ -146,6 +146,7 @@ testScripts = [
     'proxy_test.py',
     'signrawtransactions.py',
     'checksigpq.py',
+    'checksigpq-hybrid.py',
     'checksigpq-activation.py',
     'checksigpq-signalling.py',
     'checksigpq-expiry.py',

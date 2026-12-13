@@ -55,7 +55,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
         return false;
 
     // Before the opcode is enforced, and for Falcon-512 or SHRINCS where it is not accepted, anyone can spend the output.
-    else if (whichType == TX_PQ && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512) || (!pqShrincs && vSolutions[0][0] == PQ_ALG_SHRINCS)))
+    else if ((whichType == TX_PQ || whichType == TX_PQ_PUBKEYHASH) && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512) || (!pqShrincs && vSolutions[0][0] == PQ_ALG_SHRINCS)))
         return false;
 
     return whichType != TX_NONSTANDARD;
@@ -167,7 +167,7 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             return false;
 
         // Only a post-quantum spend has a scriptSig over the usual limit: of a bare output, or of the redeem script.
-        if (tx.vin[i].scriptSig.size() > 1650 && whichType != TX_PQ && !(whichType == TX_SCRIPTHASH && IsPQSpend(tx.vin[i].scriptSig)))
+        if (tx.vin[i].scriptSig.size() > 1650 && whichType != TX_PQ && whichType != TX_PQ_PUBKEYHASH && !(whichType == TX_SCRIPTHASH && IsPQSpend(tx.vin[i].scriptSig)))
             return false;
 
         if (whichType == TX_SCRIPTHASH)

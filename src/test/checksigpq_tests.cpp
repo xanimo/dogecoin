@@ -882,6 +882,13 @@ BOOST_AUTO_TEST_CASE(ecdsa_with_mldsa)
     s.scriptPubKey = script;
     BOOST_CHECK_EQUAL(script.size(), 65U);
 
+    // it is the standard script for the commitment and the key, and standard once the opcode is enforced
+    BOOST_CHECK(script == GetScriptForPQ(commit, ecpub.GetID()));
+    txnouttype type;
+    BOOST_CHECK(IsStandard(script, type, false, true, false, false));
+    BOOST_CHECK_EQUAL(type, TX_PQ_PUBKEYHASH);
+    BOOST_CHECK(!IsStandard(script, type, false, false, false, false));
+
     const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
     const uint256 hash = s.Hash(script);
     valtype sigPQ;
