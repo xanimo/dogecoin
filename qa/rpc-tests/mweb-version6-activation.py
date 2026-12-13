@@ -115,6 +115,9 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         print("base-version-6 blocks mine (nVersion=0x%08x, base=%d), chain ID 0x%04x intact OK"
               % (tip_ver & 0xffffffff, tip_ver % 256, (tip_ver >> 16) & 0xffff))
 
+        # 4b. Version 6 is a version the node knows.
+        assert "Unknown block versions" not in node.getmininginfo()['errors']
+
         # 5. Peg-in end to end: the wallet builds/funds/signs a peg-in, it is
         #    accepted to the mempool (only possible with MWEB active), and it
         #    confirms in a block of [coinbase, peg-in, HogEx].
