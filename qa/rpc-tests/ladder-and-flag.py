@@ -7,6 +7,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 from test_framework.mininode import CTransaction, CTxOut, COIN, FromHex, ToHex
 from test_framework.script import CScript, OP_NOP9
+from test_framework import scrypt_auxpow
 
 START = 100      # start height of all three on regtest
 REQUIRED = 750   # nDeploymentThreshold on regtest
@@ -73,8 +74,8 @@ class LadderAndFlagTest(BitcoinTestFramework):
         assert spend in block['tx']
         assert_equal(len(block['tx']), 3)
 
-    def spend_witness(self, node):
-        # a P2SH-P2WPKH output, whose spend is mined by the node's own block
+    def witness_spend(self, node):
+        # a P2SH-P2WPKH output and its spend, left in the pool
         address = node.addwitnessaddress(node.getnewaddress())
         txid = node.sendtoaddress(address, 100)
         node.generate(1)
@@ -84,7 +85,10 @@ class LadderAndFlagTest(BitcoinTestFramework):
         signed = node.signrawtransaction(raw)
         assert signed['complete']
         assert len(FromHex(CTransaction(), signed['hex']).wit.vtxinwit) > 0
-        spend = node.sendrawtransaction(signed['hex'])
+        return node.sendrawtransaction(signed['hex'])
+
+    def mine_witness(self, node):
+        spend = self.witness_spend(node)
         # a template has it for a client that knows the rule, and not for one that does not
         connect_nodes(node, 1)  # a template is refused without a peer
         with_rule = node.getblocktemplate({'rules': ['segwit']})
@@ -92,6 +96,14 @@ class LadderAndFlagTest(BitcoinTestFramework):
         assert 'default_witness_commitment' in with_rule
         assert spend not in [t['txid'] for t in node.getblocktemplate()['transactions']]
         assert spend in node.getblock(node.generate(1)[0])['tx']
+
+        # and a block made for a merged miner has it
+        spend = self.witness_spend(node)
+        aux = node.createauxblock(node.getnewaddress())
+        apow = scrypt_auxpow.computeAuxpowWithChainId(aux['hash'], scrypt_auxpow.reverseHex(aux['target']), "98", True)
+        assert node.submitauxblock(aux['hash'], apow)
+        assert_equal(node.getbestblockhash(), aux['hash'])
+        assert spend in node.getblock(aux['hash'])['tx']
 
     def mweb_active(self, node):
         # an empty block carries a HogEx once MWEB is active
@@ -124,7 +136,7 @@ class LadderAndFlagTest(BitcoinTestFramework):
         # every version in these chains is one the nodes know
         for node in self.nodes:
             assert "Unknown block versions" not in node.getmininginfo()['errors']
-        self.spend_witness(both)
+        self.mine_witness(both)
 
 
 if __name__ == '__main__':
