@@ -1687,15 +1687,15 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         return false;
     if (flags & SCRIPT_VERIFY_P2SH)
         stackCopy = stack;
-    if (!EvalScript(stack, scriptPubKey, flags, checker, SIGVERSION_BASE, serror))
+    // An ECDSA signature beside OP_CHECKSIGPQVERIFY has a low S, so negating S does not change the id.
+    bool fPQ = (flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(scriptPubKey);
+    if (!EvalScript(stack, scriptPubKey, fPQ ? flags | SCRIPT_VERIFY_LOW_S : flags, checker, SIGVERSION_BASE, serror))
         // serror is set
         return false;
     if (stack.empty())
         return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
     if (CastToBool(stack.back()) == false)
         return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
-
-    bool fPQ = (flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(scriptPubKey);
 
     // Bare witness programs
     int witnessversion;
@@ -1735,7 +1735,8 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         CScript pubKey2(pubKeySerialized.begin(), pubKeySerialized.end());
         popstack(stack);
 
-        if (!EvalScript(stack, pubKey2, flags, checker, SIGVERSION_BASE, serror))
+        const bool fPQRedeem = (flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(pubKey2);
+        if (!EvalScript(stack, pubKey2, fPQRedeem ? flags | SCRIPT_VERIFY_LOW_S : flags, checker, SIGVERSION_BASE, serror))
             // serror is set
             return false;
         if (stack.empty())
@@ -1743,7 +1744,7 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         if (!CastToBool(stack.back()))
             return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
 
-        fPQ = fPQ || ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(pubKey2));
+        fPQ = fPQ || fPQRedeem;
 
         // P2SH witness program
         if (flags & SCRIPT_VERIFY_WITNESS) {

@@ -823,6 +823,123 @@ BOOST_AUTO_TEST_CASE(two_checks)
     }
 }
 
+static void NegateS(std::vector<unsigned char>& vchSig) {
+    // Parse the signature.
+    std::vector<unsigned char> r, s;
+    r = std::vector<unsigned char>(vchSig.begin() + 4, vchSig.begin() + 4 + vchSig[3]);
+    s = std::vector<unsigned char>(vchSig.begin() + 6 + vchSig[3], vchSig.begin() + 6 + vchSig[3] + vchSig[5 + vchSig[3]]);
+
+    // Really ugly to implement mod-n negation here, but it would be feature creep to expose such functionality from libsecp256k1.
+    static const unsigned char order[33] = {
+        0x00,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE,
+        0xBA, 0xAE, 0xDC, 0xE6, 0xAF, 0x48, 0xA0, 0x3B,
+        0xBF, 0xD2, 0x5E, 0x8C, 0xD0, 0x36, 0x41, 0x41
+    };
+    while (s.size() < 33) {
+        s.insert(s.begin(), 0x00);
+    }
+    int carry = 0;
+    for (int p = 32; p >= 1; p--) {
+        int n = (int)order[p] - s[p] - carry;
+        s[p] = (n + 256) & 0xFF;
+        carry = (n < 0);
+    }
+    assert(carry == 0);
+    if (s.size() > 1 && s[0] == 0 && s[1] < 0x80) {
+        s.erase(s.begin());
+    }
+
+    // Reconstruct the signature.
+    vchSig.clear();
+    vchSig.push_back(0x30);
+    vchSig.push_back(4 + r.size() + s.size());
+    vchSig.push_back(0x02);
+    vchSig.push_back(r.size());
+    vchSig.insert(vchSig.end(), r.begin(), r.end());
+    vchSig.push_back(0x02);
+    vchSig.push_back(s.size());
+    vchSig.insert(vchSig.end(), s.begin(), s.end());
+}
+
+BOOST_AUTO_TEST_CASE(ecdsa_with_mldsa)
+{
+    // one bare script that needs an ML-DSA-44 signature and an ECDSA one
+    PQSpend s;
+    CMLDSA44KeyPair mldsa;
+    BOOST_REQUIRE(mldsa.Generate());
+    CKey ec;
+    ec.MakeNewKey(true);
+    const CPubKey ecpub = ec.GetPubKey();
+
+    valtype commit(33);
+    commit[0] = PQ_ALG_MLDSA44;
+    CSHA256().Write(mldsa.GetPubKey().data(), mldsa.GetPubKey().size()).Finalize(&commit[1]);
+    CScript script;
+    script << commit << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_2DROP << OP_2DROP << OP_DROP
+           << OP_DUP << OP_HASH160 << ToByteVector(ecpub.GetID()) << OP_EQUALVERIFY << OP_CHECKSIG;
+    s.scriptPubKey = script;
+    BOOST_CHECK_EQUAL(script.size(), 65U);
+
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
+    const uint256 hash = s.Hash(script);
+    valtype sigPQ;
+    BOOST_REQUIRE(mldsa.Sign(hash.begin(), 32, sigPQ, ctx, PQ_SIG_CONTEXT.size()));
+    sigPQ.push_back(SIGHASH_ALL);
+    valtype sigEC;
+    BOOST_REQUIRE(ec.Sign(SignatureHash(script, s.tx, 0, SIGHASH_ALL, s.amount, SIGVERSION_BASE), sigEC));
+    valtype sigECHigh = sigEC;
+    NegateS(sigECHigh);
+    sigEC.push_back(SIGHASH_ALL);
+    sigECHigh.push_back(SIGHASH_ALL);
+
+    auto ScriptSig = [&](const valtype& ecsig, const valtype& pqsig) {
+        CScript scriptSig;
+        scriptSig << ecsig << ToByteVector(ecpub);
+        const valtype pqpub = mldsa.GetPubKey();
+        for (const valtype* data : {&pqsig, &pqpub})
+            for (size_t pos = 0; pos < data->size(); pos += MAX_SCRIPT_ELEMENT_SIZE)
+                scriptSig << valtype(data->begin() + pos, data->begin() + std::min(data->size(), pos + MAX_SCRIPT_ELEMENT_SIZE));
+        return scriptSig;
+    };
+    const CScript scriptSig = ScriptSig(sigEC, sigPQ);
+    BOOST_CHECK_EQUAL(scriptSig.size(), 3757U + sigEC.size() + 35);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(scriptSig, PQ_FLAGS | STANDARD_SCRIPT_VERIFY_FLAGS), SCRIPT_ERR_OK);
+
+    // each signature is needed
+    valtype bad = sigPQ;
+    bad[100] ^= 1;
+    BOOST_CHECK_EQUAL(s.Run(ScriptSig(sigEC, bad)), SCRIPT_ERR_PQ_SIG);
+    bad = sigEC;
+    bad[10] ^= 1;
+    BOOST_CHECK(s.Run(ScriptSig(bad, sigPQ)) != SCRIPT_ERR_OK);
+
+    // negating S gives a signature that is valid for the key and is refused here
+    BOOST_CHECK_EQUAL(s.Run(ScriptSig(sigECHigh, sigPQ)), SCRIPT_ERR_SIG_HIGH_S);
+    BOOST_CHECK_EQUAL(s.Run(ScriptSig(sigECHigh, sigPQ), PQ_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ), SCRIPT_ERR_OK);
+
+    // and behind a script hash
+    s.scriptPubKey = GetScriptForDestination(CScriptID(script));
+    // the post-quantum digest covers the output being spent, so that signature is made again
+    const uint256 hashP2SH = s.Hash(script);
+    valtype sigPQ2;
+    BOOST_REQUIRE(mldsa.Sign(hashP2SH.begin(), 32, sigPQ2, ctx, PQ_SIG_CONTEXT.size()));
+    sigPQ2.push_back(SIGHASH_ALL);
+    auto P2SH = [&](const valtype& ecsig) { return ScriptSig(ecsig, sigPQ2) << valtype(script.begin(), script.end()); };
+    BOOST_CHECK_EQUAL(s.Run(P2SH(sigEC)), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(s.Run(P2SH(sigECHigh)), SCRIPT_ERR_SIG_HIGH_S);
+
+    // a script without the opcode is as before
+    s.scriptPubKey = GetScriptForDestination(ecpub.GetID());
+    valtype sigPlain;
+    BOOST_REQUIRE(ec.Sign(SignatureHash(s.scriptPubKey, s.tx, 0, SIGHASH_ALL, s.amount, SIGVERSION_BASE), sigPlain));
+    NegateS(sigPlain);
+    sigPlain.push_back(SIGHASH_ALL);
+    BOOST_CHECK_EQUAL(s.Run(CScript() << sigPlain << ToByteVector(ecpub)), SCRIPT_ERR_OK);
+}
+
 BOOST_AUTO_TEST_CASE(standardness)
 {
     PQSpend s;
