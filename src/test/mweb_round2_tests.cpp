@@ -482,7 +482,7 @@ BOOST_AUTO_TEST_CASE(the_mempool_applies_the_connect_rule_to_an_input)
     const mw::Transaction good = mw::wallet::TxBuilder::Build(
         {mine}, {}, FEE, 0, {mw::PegOutCoin(value - FEE, owner)}, RandomOffset());
     CValidationState stGood;
-    const bool goodAccepted = MWEB::Node::CheckTransaction(Carrying(good, pegin), stGood);
+    const bool goodAccepted = MWEB::Node::CheckInputsUnspent(Carrying(good, pegin), stGood) && MWEB::Node::CheckTransaction(Carrying(good, pegin), stGood);
 
     // an input naming an output nobody created
     mw::wallet::Coin absent = mine;
@@ -490,7 +490,7 @@ BOOST_AUTO_TEST_CASE(the_mempool_applies_the_connect_rule_to_an_input)
     const mw::Transaction missing = mw::wallet::TxBuilder::Build(
         {absent}, {}, FEE, 0, {mw::PegOutCoin(value - FEE, owner)}, RandomOffset());
     CValidationState stMissing;
-    const bool missingAccepted = MWEB::Node::CheckTransaction(Carrying(missing, pegin), stMissing);
+    const bool missingAccepted = MWEB::Node::CheckInputsUnspent(Carrying(missing, pegin), stMissing);
 
     // an input naming the real output but carrying another key, which is what connect refuses
     mw::wallet::Coin wrongKey = mine;
@@ -498,7 +498,7 @@ BOOST_AUTO_TEST_CASE(the_mempool_applies_the_connect_rule_to_an_input)
     const mw::Transaction mismatched = mw::wallet::TxBuilder::Build(
         {wrongKey}, {}, FEE, 0, {mw::PegOutCoin(value - FEE, owner)}, RandomOffset());
     CValidationState stMismatch;
-    const bool mismatchAccepted = MWEB::Node::CheckTransaction(Carrying(mismatched, pegin), stMismatch);
+    const bool mismatchAccepted = MWEB::Node::CheckInputsUnspent(Carrying(mismatched, pegin), stMismatch);
 
     printf("[mempool input] the owner's own spend: accepted %d\n", goodAccepted);
     printf("[mempool input] an output nobody created: accepted %d, reason '%s'\n",
@@ -515,6 +515,10 @@ BOOST_AUTO_TEST_CASE(the_mempool_applies_the_connect_rule_to_an_input)
     BOOST_CHECK_EQUAL(stMissing.GetRejectReason(), "bad-mweb-missing-input");
     BOOST_CHECK(!mismatchAccepted);
     BOOST_CHECK_EQUAL(stMismatch.GetRejectReason(), "bad-mweb-input-mismatch");
+
+    // the check a wallet runs on what it stored does not ask the state
+    CValidationState stLoad;
+    BOOST_CHECK(MWEB::Node::CheckTransaction(Carrying(missing, pegin), stLoad));
 }
 
 // 75b001555 refuses a block that re-creates an output id. the refusal used to run UndoBlock with

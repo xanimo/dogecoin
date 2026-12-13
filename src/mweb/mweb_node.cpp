@@ -328,7 +328,7 @@ bool Node::ValidateMWEBBlock(const CBlock& block)
     return true;
 }
 
-bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
+bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
 {
     // Every MWEB input must spend an output that exists and is still unspent.
     // Nothing else on the mempool path consults MWEB state, so without this a
@@ -350,7 +350,11 @@ bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
             }
         }
     }
+    return true;
+}
 
+bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
+{
     // Verify pegin amounts match
     if (tx.HasMWEBTx()) {
         std::vector<mw::PegInCoin> pegins = tx.mweb_tx.GetPegIns();

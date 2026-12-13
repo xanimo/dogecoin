@@ -50,6 +50,8 @@ public:
 
     /// Validates an MWEB transaction.
     static bool CheckTransaction(const CTransaction& tx, CValidationState& state);
+    /// The part that reads the state, for the mempool. A wallet loads transactions whose inputs are spent.
+    static bool CheckInputsUnspent(const CTransaction& tx, CValidationState& state);
 
     /// Validates the MWEB extension block itself against the canonical block:
     /// the peg-in outputs in the block's transactions and the peg-out outputs in
