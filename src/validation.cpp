@@ -2356,7 +2356,9 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
         for (int i = 0; i < 100 && pindex != NULL; i++)
         {
             int32_t nExpectedVersion = ComputeBlockVersion(pindex->pprev, chainParams.GetConsensus(pindex->nHeight));
-            if (pindex->GetBaseVersion() > VERSIONBITS_LAST_OLD_BLOCK_VERSION && (pindex->GetBaseVersion() & ~nExpectedVersion) != 0)
+            // the signal flag is a version this node knows
+            const int32_t nBase = pindex->GetBaseVersion() & ~chainParams.GetConsensus(0).nCheckSigPQSignalFlag;
+            if (nBase > VERSIONBITS_LAST_OLD_BLOCK_VERSION && (nBase & ~nExpectedVersion) != 0)
                 ++nUpgraded;
             pindex = pindex->pprev;
         }

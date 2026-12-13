@@ -68,6 +68,8 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
 
         # one short of the threshold
         hashes += signaller.generate(REQUIRED - 3)
+        # more than half of the last 100 blocks carry the flag, which this node knows
+        assert "Unknown block versions" not in signaller.getmininginfo()['errors']
         assert_equal(set(self.base_version(signaller, h) for h in hashes), set([4 | FLAG]))
         assert "NOPx reserved for soft-fork upgrades" in self.refusal(signaller, tx)
 
