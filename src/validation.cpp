@@ -2356,9 +2356,15 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
         for (int i = 0; i < 100 && pindex != NULL; i++)
         {
             int32_t nExpectedVersion = ComputeBlockVersion(pindex->pprev, chainParams.GetConsensus(pindex->nHeight));
-            // the signal flag is a version this node knows
+            // the signal flag and the ladder's versions are ones this node knows
+            const Consensus::Params& params = chainParams.GetConsensus(pindex->nHeight);
             const int32_t nBase = pindex->GetBaseVersion() & ~chainParams.GetConsensus(0).nCheckSigPQSignalFlag;
-            if (nBase > VERSIONBITS_LAST_OLD_BLOCK_VERSION && (nBase & ~nExpectedVersion) != 0)
+            int32_t nKnown = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
+            if (params.IsSegwitConfigured())
+                nKnown = std::max(nKnown, (int32_t)params.nSegwitEnforceVersion);
+            if (params.IsMwebConfigured())
+                nKnown = std::max(nKnown, (int32_t)params.nMwebEnforceVersion);
+            if (nBase > nKnown && (nBase & ~nExpectedVersion) != 0)
                 ++nUpgraded;
             pindex = pindex->pprev;
         }

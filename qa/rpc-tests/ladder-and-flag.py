@@ -101,6 +101,9 @@ class LadderAndFlagTest(BitcoinTestFramework):
         # and the rung alone is not the flag
         assert self.mweb_active(rung)
         assert NOP in self.refusal(rung, txs[2])
+        # every version in these chains is one the nodes know
+        for node in self.nodes:
+            assert "Unknown block versions" not in node.getmininginfo()['errors']
 
 
 if __name__ == '__main__':
