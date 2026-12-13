@@ -73,6 +73,26 @@ class LadderAndFlagTest(BitcoinTestFramework):
         assert spend in block['tx']
         assert_equal(len(block['tx']), 3)
 
+    def spend_witness(self, node):
+        # a P2SH-P2WPKH output, whose spend is mined by the node's own block
+        address = node.addwitnessaddress(node.getnewaddress())
+        txid = node.sendtoaddress(address, 100)
+        node.generate(1)
+        vout = [o['n'] for o in node.getrawtransaction(txid, 1)['vout']
+                if o['scriptPubKey'].get('addresses') == [address]][0]
+        raw = node.createrawtransaction([{'txid': txid, 'vout': vout}], {node.getnewaddress(): 99})
+        signed = node.signrawtransaction(raw)
+        assert signed['complete']
+        assert len(FromHex(CTransaction(), signed['hex']).wit.vtxinwit) > 0
+        spend = node.sendrawtransaction(signed['hex'])
+        # a template has it for a client that knows the rule, and not for one that does not
+        connect_nodes(node, 1)  # a template is refused without a peer
+        with_rule = node.getblocktemplate({'rules': ['segwit']})
+        assert spend in [t['txid'] for t in with_rule['transactions']]
+        assert 'default_witness_commitment' in with_rule
+        assert spend not in [t['txid'] for t in node.getblocktemplate()['transactions']]
+        assert spend in node.getblock(node.generate(1)[0])['tx']
+
     def mweb_active(self, node):
         # an empty block carries a HogEx once MWEB is active
         return len(node.getblock(node.getbestblockhash())["tx"]) >= 2
@@ -104,6 +124,7 @@ class LadderAndFlagTest(BitcoinTestFramework):
         # every version in these chains is one the nodes know
         for node in self.nodes:
             assert "Unknown block versions" not in node.getmininginfo()['errors']
+        self.spend_witness(both)
 
 
 if __name__ == '__main__':

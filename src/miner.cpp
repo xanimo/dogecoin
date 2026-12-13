@@ -184,7 +184,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // Initialize MWEB miner if MWEB is active. Once MWEB is consensus-active every
     // block must carry an extension block, so this is gated on the consensus
     // predicates only -- not fIncludeWitness, which folds in the fMineWitnessTx
-    // mining policy (generate hardcodes it false). MWEB requires SegWit to be
+    // mining policy (false for a template client without the rule). MWEB requires SegWit to be
     // active, so both predicates are checked.
     bool fIncludeMWEB = IsMWEBEnabled(pindexPrev, consensus) && IsWitnessEnabled(pindexPrev, consensus);
     if (fIncludeMWEB) {
