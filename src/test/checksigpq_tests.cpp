@@ -889,6 +889,12 @@ BOOST_AUTO_TEST_CASE(ecdsa_with_mldsa)
     BOOST_CHECK_EQUAL(type, TX_PQ_PUBKEYHASH);
     BOOST_CHECK(!IsStandard(script, type, false, false, false, false));
 
+    // as a redeem script its spend has the scriptSig allowance, and one with another tail does not
+    valtype raw(script.begin(), script.end());
+    BOOST_CHECK(IsPQSpend(CScript() << raw));
+    raw.back() = OP_NOP;
+    BOOST_CHECK(!IsPQSpend(CScript() << raw));
+
     const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
     const uint256 hash = s.Hash(script);
     valtype sigPQ;

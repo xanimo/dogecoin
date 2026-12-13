@@ -31,7 +31,7 @@ class CheckSigPQHybridTest(BitcoinTestFramework):
             return e.error['message']
         return None
 
-    def spend(self, alg):
+    def spend(self, alg, p2sh):
         node = self.nodes[0]
         address = node.getnewaddress()
         ecpub = node.validateaddress(address)['pubkey']
@@ -39,13 +39,16 @@ class CheckSigPQHybridTest(BitcoinTestFramework):
         assert key['scriptPubKey'] != node.pqkeygen(alg)['scriptPubKey']
         assert_equal(node.decodescript(key['scriptPubKey'])['type'], 'pq_pubkeyhash')
 
+        script = key['scriptPubKey']
+        if p2sh:
+            script = node.validateaddress(key['address'])['scriptPubKey']
         tx = CTransaction()
-        tx.vout.append(CTxOut(100 * COIN, hex_str_to_bytes(key['scriptPubKey'])))
+        tx.vout.append(CTxOut(100 * COIN, hex_str_to_bytes(script)))
         txid = node.sendrawtransaction(node.signrawtransaction(node.fundrawtransaction(ToHex(tx))['hex'])['hex'])
         self.sync_all()
         assert txid in self.nodes[1].getrawmempool()
         node.generate(1)
-        vout = [o['n'] for o in node.getrawtransaction(txid, 1)['vout'] if o['scriptPubKey']['hex'] == key['scriptPubKey']][0]
+        vout = [o['n'] for o in node.getrawtransaction(txid, 1)['vout'] if o['scriptPubKey']['hex'] == script][0]
 
         raw = node.createrawtransaction([{'txid': txid, 'vout': vout}], {node.getnewaddress(): 99})
         args = [raw, 0, alg, key['pubkey'], key['seckey']]
@@ -73,13 +76,14 @@ class CheckSigPQHybridTest(BitcoinTestFramework):
         self.nodes[1].generate(1)
         self.sync_all()
         assert_equal(node.getrawtransaction(spend, 1)['confirmations'], 1)
-        return len(key['scriptPubKey']) // 2, len(signed) // 2
+        return len(script) // 2, len(signed) // 2
 
     def run_test(self):
         self.nodes[0].generate(70)
         self.sync_all()
         for alg in ['mldsa44', 'mldsa87', 'slhdsa128s', 'falcon512']:
-            print("%s with ECDSA: script %d bytes, spend %d bytes" % ((alg,) + self.spend(alg)))
+            print("%s with ECDSA: script %d bytes, spend %d bytes" % ((alg,) + self.spend(alg, False)))
+            print("%s with ECDSA in P2SH: script %d bytes, spend %d bytes" % ((alg,) + self.spend(alg, True)))
 
 
 if __name__ == '__main__':

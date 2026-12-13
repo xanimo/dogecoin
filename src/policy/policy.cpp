@@ -8,6 +8,7 @@
 
 #include "policy/policy.h"
 
+#include "pubkey.h"
 #include "validation.h"
 #include "tinyformat.h"
 #include "util.h"
@@ -63,7 +64,7 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
 
 bool IsPQSpend(const CScript& scriptSig, bool fFalcon, bool fShrincs)
 {
-    // push only, ending in exactly the redeem script GetScriptForPQ makes for its commitment
+    // push only, ending in exactly a redeem script GetScriptForPQ makes for its commitment
     if (!scriptSig.IsPushOnly())
         return false;
     CScript::const_iterator pc = scriptSig.begin();
@@ -79,8 +80,15 @@ bool IsPQSpend(const CScript& scriptSig, bool fFalcon, bool fShrincs)
         return false;
     if (!fShrincs && data[1] == PQ_ALG_SHRINCS)
         return false;
-    const CScript redeem = GetScriptForPQ(std::vector<unsigned char>(data.begin() + 1, data.begin() + 34));
-    return !redeem.empty() && CScript(data.begin(), data.end()) == redeem;
+    const std::vector<unsigned char> vchCommit(data.begin() + 1, data.begin() + 34);
+    const CScript script(data.begin(), data.end());
+    const CScript redeem = GetScriptForPQ(vchCommit);
+    if (redeem.empty())
+        return false;
+    // or the one with a pay-to-pubkey-hash tail
+    if (script.size() == redeem.size() + 24)
+        return script == GetScriptForPQ(vchCommit, CKeyID(uint160(std::vector<unsigned char>(data.end() - 22, data.end() - 2))));
+    return script == redeem;
 }
 
 bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs)
