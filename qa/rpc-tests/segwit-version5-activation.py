@@ -52,6 +52,8 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
+from test_framework.mininode import CTransaction, FromHex
+from test_framework import scrypt_auxpow
 
 SEGWIT_START_HEIGHT = 100
 LOCK_IN             = 100   # nDeploymentLockIn (regtest)
@@ -87,6 +89,19 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
             return self.nodes[0].getblocktemplate({"rules": ["segwit"]})
         except JSONRPCException:
             return self.nodes[0].getblocktemplate()
+
+    def witness_spend(self, node):
+        # a P2SH-P2WPKH output and its spend, left in the pool
+        address = node.addwitnessaddress(node.getnewaddress())
+        txid = node.sendtoaddress(address, 100)
+        node.generate(1)
+        vout = [o['n'] for o in node.getrawtransaction(txid, 1)['vout']
+                if o['scriptPubKey'].get('addresses') == [address]][0]
+        raw = node.createrawtransaction([{'txid': txid, 'vout': vout}], {node.getnewaddress(): 99})
+        signed = node.signrawtransaction(raw)
+        assert signed['complete']
+        assert len(FromHex(CTransaction(), signed['hex']).wit.vtxinwit) > 0
+        return node.sendrawtransaction(signed['hex'])
 
     def assert_segwit_inactive(self, where):
         # fPreSegWit = !IsWitnessEnabled(): pre-activation the template is
@@ -154,8 +169,24 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         print("AuxPoW untouched: nVersion bits 16-31 = 0x%04x (chain ID intact); "
               "v5 blocks accepted and synced to peer OK" % chain_id)
 
-        # 5b. Version 5 is a version the node knows.
+        # 5b. Version 5 is a version the node knows, and a witness spend is mined:
+        #     by generate, in a template for a client that knows the rule and not
+        #     in one for a client that does not, and in a block made for a merged miner.
         assert "Unknown block versions" not in node.getmininginfo()['errors']
+        spend = self.witness_spend(node)
+        with_rule = node.getblocktemplate({'rules': ['segwit']})
+        assert spend in [t['txid'] for t in with_rule['transactions']]
+        assert 'default_witness_commitment' in with_rule
+        assert spend not in [t['txid'] for t in node.getblocktemplate()['transactions']]
+        assert spend in node.getblock(node.generate(1)[0])['tx']
+        spend = self.witness_spend(node)
+        aux = node.createauxblock(node.getnewaddress())
+        apow = scrypt_auxpow.computeAuxpowWithChainId(aux['hash'], scrypt_auxpow.reverseHex(aux['target']), "98", True)
+        assert node.submitauxblock(aux['hash'], apow)
+        assert spend in node.getblock(aux['hash'])['tx']
+        self.sync_all()
+        height = node.getblockcount()
+        print("height %d: no unknown-version warning, witness spends mined OK" % height)
 
         # 6. Activation is LATCHED: it must not revert when signalling stops.
         #    IsSuperMajority() is a rolling-window predicate, so re-deriving it
