@@ -558,6 +558,18 @@ BOOST_AUTO_TEST_CASE(sigops)
     valtype unknown(commit);
     unknown[0] = 0x06;
     BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_SPHINCS128S_SIGOPS);
+
+    // in a P2WSH witness script, counted only where the opcode is enabled
+    mldsa[0] = PQ_ALG_MLDSA44;
+    const CScript witnessScript = CScript() << mldsa << OP_CHECKSIGPQVERIFY << OP_1;
+    uint256 program;
+    CSHA256().Write(&witnessScript[0], witnessScript.size()).Finalize(program.begin());
+    const CScript p2wsh = CScript() << OP_0 << ToByteVector(program);
+    CScriptWitness witness;
+    witness.stack.push_back(ToByteVector(witnessScript));
+    const unsigned int base = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS;
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), p2wsh, &witness, base), 0U);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), p2wsh, &witness, base | SCRIPT_VERIFY_CHECKSIGPQ), PQ_MLDSA44_SIGOPS);
 }
 
 BOOST_AUTO_TEST_CASE(sphincs)
