@@ -1248,6 +1248,106 @@ BOOST_FIXTURE_TEST_CASE(mined_spend, TestChain240Setup)
     fRequireStandard = fRequireStandardWas;
 }
 
+// CheckInputs gathers the spent outputs for every place the opcode can run from, and not otherwise
+BOOST_FIXTURE_TEST_CASE(checkinputs_gathers_where_the_opcode_runs, TestChain240Setup)
+{
+    LOCK(cs_main);
+    const unsigned int flags = PQ_FLAGS | SCRIPT_VERIFY_WITNESS;
+    enum { REDEEM, OUTPUT, SCRIPTSIG, WITNESS, WITNESS_P2SH, ECDSA, ECDSA_THEN_REDEEM, PLACES };
+
+    CCoinsViewCache view(pcoinsTip);
+    for (int where = 0; where < PLACES; where++) {
+        PQSpend s;
+        const valtype pk = s.key.GetPubKey();
+        const CScript script = s.redeemScript;
+        const valtype commit(script.begin() + 1, script.begin() + 34);
+        const CScript keyScript = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        uint256 program;
+        CSHA256().Write(&script[0], script.size()).Finalize(program.begin());
+        const CScript v0 = CScript() << OP_0 << ToByteVector(program);
+
+        CScript spk, code = script;
+        switch (where) {
+        case REDEEM: case ECDSA_THEN_REDEEM: spk = GetScriptForDestination(CScriptID(script)); break;
+        case OUTPUT: spk = script; break;
+        case SCRIPTSIG:
+            spk = CScript() << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
+            code = CScript() << commit << OP_CHECKSIGPQVERIFY;
+            break;
+        case WITNESS: spk = v0; break;
+        case WITNESS_P2SH: spk = GetScriptForDestination(CScriptID(v0)); break;
+        case ECDSA: spk = keyScript; break;
+        }
+
+        // the outputs spent: the one under test last, after an ECDSA one in the two-input case
+        CMutableTransaction prev;
+        prev.nVersion = 1;
+        prev.nLockTime = where;
+        prev.vout.push_back(CTxOut(10 * COIN, keyScript));
+        prev.vout.push_back(CTxOut(10 * COIN, spk));
+        view.ModifyCoins(prev.GetHash())->FromTx(prev, 1);
+
+        const unsigned int pqIn = where == ECDSA_THEN_REDEEM ? 1 : 0;
+        s.tx.vin.resize(pqIn + 1);
+        s.tx.vin[0].prevout = COutPoint(prev.GetHash(), where == ECDSA_THEN_REDEEM ? 0 : 1);
+        s.tx.vin[pqIn].prevout = COutPoint(prev.GetHash(), 1);
+
+        valtype sig;
+        if (where != ECDSA) {
+            const CTransaction ctx(s.tx);
+            PrecomputedTransactionData txdata(ctx);
+            std::vector<CTxOut> spent;
+            for (const CTxIn& in : s.tx.vin)
+                spent.push_back(prev.vout[in.prevout.n]);
+            txdata.InitPQ(ctx, std::move(spent));
+            uint256 hash;
+            BOOST_REQUIRE(PQSignatureHash(hash, code, ctx, pqIn, SIGHASH_ALL, txdata));
+            const valtype msg = PQFalconMessage(hash);
+            do {
+                BOOST_REQUIRE(s.key.Sign(msg.data(), msg.size(), sig));
+            } while (sig.size() > PQ_FALCON512_SIG_SIZE);
+            sig.resize(PQ_FALCON512_SIG_SIZE, 0);
+            sig.push_back((unsigned char)SIGHASH_ALL);
+        }
+
+        for (int altered = 0; altered < 2; altered++) {
+            CMutableTransaction tx(s.tx);
+            if (where == ECDSA || where == ECDSA_THEN_REDEEM) {
+                valtype vchSig;
+                BOOST_REQUIRE(coinbaseKey.Sign(SignatureHash(keyScript, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE), vchSig));
+                vchSig.push_back((unsigned char)SIGHASH_ALL);
+                tx.vin[0].scriptSig = CScript() << vchSig;
+            }
+            if (where != ECDSA) {
+                valtype sg(sig);
+                sg[100] ^= altered;
+                const size_t cut = MAX_SCRIPT_ELEMENT_SIZE;
+                const valtype s1(sg.begin(), sg.begin() + cut), s2(sg.begin() + cut, sg.end());
+                const valtype k1(pk.begin(), pk.begin() + cut), k2(pk.begin() + cut, pk.end());
+                const CScript pushes = CScript() << s1 << s2 << k1 << k2;
+                CTxIn& in = tx.vin[pqIn];
+                switch (where) {
+                case REDEEM: case ECDSA_THEN_REDEEM: in.scriptSig = pushes + (CScript() << ToByteVector(script)); break;
+                case OUTPUT: in.scriptSig = pushes; break;
+                case SCRIPTSIG: in.scriptSig = pushes + code; break;
+                case WITNESS_P2SH: in.scriptSig = CScript() << ToByteVector(v0); // fall through
+                case WITNESS:
+                    in.scriptWitness.stack = {s1, s2, k1, k2, ToByteVector(script)};
+                    break;
+                }
+            }
+
+            const CTransaction ctx(tx);
+            PrecomputedTransactionData txdata(ctx);
+            CValidationState state;
+            const bool ok = CheckInputs(ctx, state, view, true, flags, false, txdata, NULL);
+            // a signature in the scriptSig is inside the script it would sign, so none passes there
+            BOOST_CHECK_MESSAGE(ok == (where == ECDSA || (altered == 0 && where != SCRIPTSIG)), "place " << where << " altered " << altered << ": " << state.GetRejectReason());
+            BOOST_CHECK_MESSAGE(txdata.m_pq_ready == (where != ECDSA), "place " << where << " gathered " << txdata.m_pq_ready);
+        }
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
 {
     CScript scriptCoinbase = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
