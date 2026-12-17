@@ -168,7 +168,8 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
             n++;
         else if (fCountPQ && opcode == OP_CHECKSIGPQVERIFY) {
             // the push just before is what the check reads as its commitment
-            const bool fCommit = lastOpcode <= OP_PUSHDATA4 && lastData.size() == 33;
+            const bool fPush = lastOpcode <= OP_PUSHDATA4;
+            const bool fCommit = fPush && lastData.size() == 33;
             if (fCommit && lastData[0] == PQ_ALG_FALCON512)
                 n += 1;
             else if (fCommit && lastData[0] == PQ_ALG_MLDSA44)
@@ -177,8 +178,12 @@ unsigned int CScript::GetSigOpCount(bool fAccurate, bool fCountPQ) const
                 n += PQ_SHRINCS_SIGOPS;
             else if (fCommit && lastData[0] == PQ_ALG_MLDSA87)
                 n += PQ_MLDSA87_SIGOPS;
-            else
+            else if (fCommit && lastData[0] == PQ_ALG_SPHINCS128S)
                 n += PQ_SPHINCS128S_SIGOPS;
+            else if (!fPush)
+                n += PQ_SPHINCS128S_SIGOPS;
+            // else the push names no algorithm and the check verifies nothing. A soft fork that
+            // defines it can give it any weight, since counting more is stricter.
         }
         else if (opcode == OP_CHECKMULTISIG || opcode == OP_CHECKMULTISIGVERIFY)
         {
