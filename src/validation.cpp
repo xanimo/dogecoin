@@ -1481,6 +1481,49 @@ bool CheckTxInputs(const CChainParams& params, const CTransaction& tx, CValidati
 }
 }// namespace Consensus
 
+static bool HasPQOp(const CScript& script)
+{
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    while (script.GetOp(pc, opcode))
+        if (opcode == OP_CHECKSIGPQVERIFY)
+            return true;
+    return false;
+}
+
+static CScript LastPush(const CScript& script)
+{
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data, last;
+    while (script.GetOp(pc, opcode, data))
+        last = data;
+    return CScript(last.begin(), last.end());
+}
+
+/** Whether any script this transaction runs holds OP_CHECKSIGPQVERIFY. A false "no" would reject a valid spend. */
+static bool MayRunPQ(const CTransaction& tx, const CCoinsViewCache& inputs)
+{
+    for (const CTxIn& txin : tx.vin) {
+        const CScript& spk = inputs.GetOutputFor(txin).scriptPubKey;
+        if (HasPQOp(spk) || HasPQOp(txin.scriptSig))
+            return true;
+        CScript program = spk;
+        if (spk.IsPayToScriptHash()) {
+            program = LastPush(txin.scriptSig);
+            if (HasPQOp(program))
+                return true;
+        }
+        int version;
+        std::vector<unsigned char> hash;
+        const std::vector<std::vector<unsigned char> >& stack = txin.scriptWitness.stack;
+        if (!stack.empty() && program.IsWitnessProgram(version, hash) && hash.size() == 32 &&
+            HasPQOp(CScript(stack.back().begin(), stack.back().end())))
+            return true;
+    }
+    return false;
+}
+
 bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsViewCache &inputs, bool fScriptChecks, unsigned int flags, bool cacheStore, PrecomputedTransactionData& txdata, std::vector<CScriptCheck> *pvChecks)
 {
     if (!tx.IsCoinBase())
@@ -1503,7 +1546,7 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
         if (fScriptChecks) {
             // The post-quantum digest commits to every spent output, so they are gathered once
             // here, ahead of any check handed to the script threads.
-            if ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && !txdata.m_pq_ready) {
+            if ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && !txdata.m_pq_ready && MayRunPQ(tx, inputs)) {
                 std::vector<CTxOut> spent;
                 spent.reserve(tx.vin.size());
                 for (const CTxIn& txin : tx.vin)

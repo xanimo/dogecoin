@@ -137,6 +137,7 @@ struct PrecomputedTransactionData
     // them and over the transaction, as BIP341 takes them. Set only where OP_CHECKSIGPQVERIFY
     // is enforced, since it needs the coins.
     bool m_pq_ready;
+    bool m_segwit_ready;
     std::vector<CTxOut> m_spent_outputs;
     uint256 m_prevouts_single, m_amounts_single, m_spks_single, m_sequences_single, m_outputs_single;
 
