@@ -20,6 +20,9 @@
 #include "validation.h"
 #include "net.h"
 #include "policy/policy.h"
+#include "pqkeys.h"
+#include "script/interpreter.h"
+#include "support/cleanse.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "script/script.h"
@@ -2050,6 +2053,108 @@ bool CWallet::SetHDChain(const CHDChain& chain, bool memonly)
     return true;
 }
 
+bool CWallet::LoadPQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record)
+{
+    AssertLockHeld(cs_wallet);
+    if (commit.size() != 33 || commit[0] != record.alg || PQCommitment(record.alg, record.pubkey) != commit)
+        return false;
+    mapPQKeys[commit] = record;
+    return true;
+}
+
+bool CWallet::HavePQCommitment(const std::vector<unsigned char>& commit) const
+{
+    LOCK(cs_wallet);
+    return mapPQKeys.count(commit) != 0;
+}
+
+bool CWallet::IsMinePQ(const CScript& scriptPubKey, std::vector<unsigned char>& commit) const
+{
+    txnouttype type;
+    std::vector<std::vector<unsigned char> > vSolutions;
+    if (!Solver(scriptPubKey, type, vSolutions) || type != TX_PQ)
+        return false;
+    commit = vSolutions[0];
+    return HavePQCommitment(commit);
+}
+
+// The key of an algorithm at an index: m/alg'/index' from the HD master key, under the post-quantum derivation.
+static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey)
+{
+    CKey key;
+    if (masterKeyID.IsNull() || !wallet.GetKey(masterKeyID, key))
+        return false;
+    CPQExtKey master, account, node;
+    if (!PQHDMaster(key.begin(), key.size(), master) || !PQHDChild(master, alg, account) || !PQHDChild(account, index, node))
+        return false;
+    unsigned char seed[PQ_KEYGEN_SEED_SIZE];
+    PQHDKeySeed(node, alg, seed);
+    const bool fMade = PQKeyFromSeed(alg, seed, pubkey, seckey);
+    memory_cleanse(seed, sizeof(seed));
+    return fMade;
+}
+
+bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit)
+{
+    LOCK(cs_wallet);
+    CPQKeyRecord record;
+    record.alg = alg;
+    record.masterKeyID = hdChain.masterKeyID;
+    // the next index of this algorithm under this master key
+    for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys)
+        if (item.second.alg == alg && item.second.masterKeyID == record.masterKeyID && item.second.index >= record.index)
+            record.index = item.second.index + 1;
+    if (record.index >> 31)
+        return false;
+    std::vector<unsigned char> seckey;
+    if (!DerivePQKey(*this, record.masterKeyID, alg, record.index, record.pubkey, seckey))
+        return false;
+    memory_cleanse(seckey.data(), seckey.size());
+    commit = PQCommitment(alg, record.pubkey);
+    if (!CWalletDB(strWalletFile).WritePQKey(commit, record))
+        return false;
+    mapPQKeys[commit] = record;
+    return true;
+}
+
+bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const
+{
+    LOCK(cs_wallet);
+    std::map<std::vector<unsigned char>, CPQKeyRecord>::const_iterator it = mapPQKeys.find(commit);
+    if (it == mapPQKeys.end())
+        return false;
+    // the derived key must be the one that was given out
+    return DerivePQKey(*this, it->second.masterKeyID, it->second.alg, it->second.index, pubkey, seckey) && pubkey == it->second.pubkey;
+}
+
+bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent) const
+{
+    if (spent.size() != tx.vin.size())
+        return false;
+    const CTransaction txConst(tx);
+    PrecomputedTransactionData txdata(txConst);
+    bool fReady = false;
+    for (unsigned int nIn = 0; nIn < tx.vin.size(); nIn++) {
+        std::vector<unsigned char> commit, pubkey, seckey, sig;
+        if (!IsMinePQ(spent[nIn].scriptPubKey, commit))
+            continue;
+        if (!fReady) {
+            txdata.InitPQ(txConst, std::vector<CTxOut>(spent));
+            fReady = true;
+        }
+        uint256 hash;
+        if (!GetPQKey(commit, pubkey, seckey) || !PQSignatureHash(hash, spent[nIn].scriptPubKey, txConst, nIn, SIGHASH_ALL, txdata))
+            return false;
+        const bool fSigned = PQSignHash(commit[0], pubkey, seckey, hash, sig);
+        memory_cleanse(seckey.data(), seckey.size());
+        if (!fSigned)
+            return false;
+        sig.push_back(SIGHASH_ALL);
+        tx.vin[nIn].scriptSig = PQSpendScriptSig(commit[0], sig, pubkey);
+    }
+    return true;
+}
+
 bool CWallet::IsHDEnabled()
 {
     return !hdChain.masterKeyID.IsNull();
@@ -3405,10 +3510,19 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
         {
             CTransaction txNewConst(txNew);
             int nIn = 0;
+            std::vector<CTxOut> vSpent;
             for (const auto& coin : setCoins)
             {
                 const CScript& scriptPubKey = coin.first->tx->vout[coin.second].scriptPubKey;
                 SignatureData sigdata;
+                vSpent.push_back(coin.first->tx->vout[coin.second]);
+
+                std::vector<unsigned char> vchPQCommit;
+                if (IsMinePQ(scriptPubKey, vchPQCommit)) {
+                    // signed below, over every spent output
+                    nIn++;
+                    continue;
+                }
 
                 if (!ProduceSignature(TransactionSignatureCreator(this, &txNewConst, nIn, coin.first->tx->vout[coin.second].nValue, SIGHASH_ALL), scriptPubKey, sigdata))
                 {
@@ -3419,6 +3533,11 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                 }
 
                 nIn++;
+            }
+            if (!SignPQInputs(txNew, vSpent))
+            {
+                strFailReason = _("Signing transaction failed");
+                return false;
             }
         }
 

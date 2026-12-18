@@ -62,7 +62,10 @@ isminetype IsMine(const CKeyStore &keystore, const CScript& scriptPubKey, bool& 
     {
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
+        break;
     case TX_PQ:
+        if (keystore.HavePQCommitment(vSolutions[0]))
+            return ISMINE_SPENDABLE;
         break;
     case TX_PUBKEY:
         keyID = CPubKey(vSolutions[0]).GetID();

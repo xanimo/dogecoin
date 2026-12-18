@@ -45,6 +45,13 @@ std::string EncodePQAddress(const std::string& hrp, const std::vector<unsigned c
 bool DecodePQAddress(const std::string& hrp, const std::string& str, std::vector<unsigned char>& commit);
 
 class CScript;
+class uint256;
+/** Sign a post-quantum digest. The signature is of the algorithm's size, without the hash type. */
+bool PQSignHash(unsigned char alg, const std::vector<unsigned char>& pubkey, const std::vector<unsigned char>& seckey, const uint256& hash, std::vector<unsigned char>& sig);
+/** The pushes that spend an output: the signature with its hash type, then the public key, each cut to 520 bytes. */
+CScript PQSpendScriptSig(unsigned char alg, const std::vector<unsigned char>& sigAndHashType, const std::vector<unsigned char>& pubkey);
+/** A scriptSig of the size a spend of this commitment has, for fee estimation. Empty for no known algorithm. */
+CScript PQDummyScriptSig(const std::vector<unsigned char>& commit);
 /** The output script for a commitment, unless it names no algorithm or one this chain does not accept, whose outputs anyone can spend. */
 bool PQOutputScript(const std::vector<unsigned char>& commit, bool fFalcon, bool fShrincs, CScript& script);
 

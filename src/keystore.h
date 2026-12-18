@@ -34,6 +34,9 @@ public:
     virtual void GetKeys(std::set<CKeyID> &setAddress) const =0;
     virtual bool GetPubKey(const CKeyID &address, CPubKey& vchPubKeyOut) const =0;
 
+    //! Whether an output locked to this post-quantum commitment is this store's to spend.
+    virtual bool HavePQCommitment(const std::vector<unsigned char>& commit) const { return false; }
+
     //! Support for BIP 0013 : see https://github.com/bitcoin/bips/blob/master/bip-0013.mediawiki
     virtual bool AddCScript(const CScript& redeemScript) =0;
     virtual bool HaveCScript(const CScriptID &hash) const =0;
