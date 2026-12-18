@@ -608,6 +608,10 @@ private:
 
     /* post-quantum keys given out, by commitment. They are derived from the HD master key and not stored. */
     std::map<std::vector<unsigned char>, CPQKeyRecord> mapPQKeys;
+    /* what regenerates each of them without the derivation, encrypted under the wallet's key. Only an encrypted wallet has any. */
+    mutable std::map<std::vector<unsigned char>, std::vector<unsigned char> > mapPQCachedKeys;
+    bool WritePQCachedKey(const std::vector<unsigned char>& commit, unsigned char alg, const unsigned char* seed, const std::vector<unsigned char>& seckey) const;
+    bool ReadPQCachedKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
 
     bool fFileBacked;
 
@@ -1035,6 +1039,9 @@ EXPERIMENTAL_FEATURE
     /** Derive the next key of an algorithm, record it and return its commitment. The wallet must be unlocked. */
     bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit);
     bool HavePQCommitment(const std::vector<unsigned char>& commit) const;
+    /** Record a cached post-quantum key read from the database */
+    void LoadPQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted);
+    bool HavePQCachedKey(const std::vector<unsigned char>& commit) const;
     /** The key pair of a commitment given out before. The wallet must be unlocked. */
     bool GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
     /** Sign every input that spends an output locked to one of this wallet's post-quantum keys. spent is the output of each input, in order. */

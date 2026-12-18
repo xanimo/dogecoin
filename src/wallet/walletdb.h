@@ -198,6 +198,7 @@ public:
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
     bool WritePQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
+    bool WritePQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted);
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();

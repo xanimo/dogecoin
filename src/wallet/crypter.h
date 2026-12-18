@@ -181,6 +181,9 @@ EXPERIMENTAL_FEATURE
     }
     bool GetKey(const CKeyID &address, CKey& keyOut) const;
     bool GetPubKey(const CKeyID &address, CPubKey& vchPubKeyOut) const;
+    //! Encrypt a secret that is not a private key as one is. False unless encrypted and unlocked.
+    bool EncryptRecord(const CKeyingMaterial& vchSecret, const uint256& nIV, std::vector<unsigned char>& vchCrypted) const;
+    bool DecryptRecord(const std::vector<unsigned char>& vchCrypted, const uint256& nIV, CKeyingMaterial& vchSecret) const;
 #ifdef USE_BIP39
 EXPERIMENTAL_FEATURE
     bool GetBip39Mnemonic(const CKeyID &address, std::string& mnemonicOut, std::string& extraWordOut, std::string& keyPathOut) const;
