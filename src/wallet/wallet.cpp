@@ -2078,14 +2078,33 @@ bool CWallet::IsMinePQ(const CScript& scriptPubKey, std::vector<unsigned char>& 
     return HavePQCommitment(commit);
 }
 
-// The key of an algorithm at an index: m/alg'/index' from the HD master key, under the post-quantum derivation.
+// The post-quantum master node: from the 64-byte BIP39 seed where the HD master key is a mnemonic's, else from the HD master key.
+static bool PQMasterNode(const CWallet& wallet, const CKeyID& masterKeyID, CPQExtKey& master)
+{
+    if (masterKeyID.IsNull())
+        return false;
+#ifdef USE_BIP39
+    std::string mnemonic, extraWord, keyPath;
+    if (wallet.GetBip39Mnemonic(masterKeyID, mnemonic, extraWord, keyPath)) {
+        // the seed the secp256k1 tree is made from, passphrase included
+        SEED seed;
+        const bool fSeed = seedFromMnemonic(mnemonic.c_str(), extraWord.c_str(), seed) == 0;
+        memory_cleanse(&mnemonic[0], mnemonic.size());
+        memory_cleanse(&extraWord[0], extraWord.size());
+        const bool fMade = fSeed && PQHDMaster(seed, sizeof(seed), master);
+        memory_cleanse(seed, sizeof(seed));
+        return fMade;
+    }
+#endif
+    CKey key;
+    return wallet.GetKey(masterKeyID, key) && PQHDMaster(key.begin(), key.size(), master);
+}
+
+// The key of an algorithm at an index: m/alg'/index' from the master node.
 static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey)
 {
-    CKey key;
-    if (masterKeyID.IsNull() || !wallet.GetKey(masterKeyID, key))
-        return false;
     CPQExtKey master, account, node;
-    if (!PQHDMaster(key.begin(), key.size(), master) || !PQHDChild(master, alg, account) || !PQHDChild(account, index, node))
+    if (!PQMasterNode(wallet, masterKeyID, master) || !PQHDChild(master, alg, account) || !PQHDChild(account, index, node))
         return false;
     unsigned char seed[PQ_KEYGEN_SEED_SIZE];
     PQHDKeySeed(node, alg, seed);
