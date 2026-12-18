@@ -60,8 +60,8 @@ public:
     }
 
     ~CSphincsKeyPair() {
-        /* Secure erase secret key material */
-        memset(sk, 0, sizeof(sk));
+        // not memset, which a compiler removes from a destructor
+        memory_cleanse(sk, sizeof(sk));
         fValid = false;
     }
 

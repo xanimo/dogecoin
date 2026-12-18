@@ -77,8 +77,8 @@ public:
     }
 
     ~CFalcon512KeyPair() {
-        // Securely wipe the secret key
-        memset(sk, 0, sizeof(sk));
+        // not memset, which a compiler removes from a destructor
+        memory_cleanse(sk, sizeof(sk));
     }
 
     /**
