@@ -199,6 +199,7 @@ public:
     bool WriteHDChain(const CHDChain& chain);
     bool WritePQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
     bool WritePQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted);
+    bool WritePQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued);
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();

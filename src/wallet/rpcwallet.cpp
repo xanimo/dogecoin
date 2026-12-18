@@ -464,7 +464,8 @@ UniValue getnewpqaddress(const JSONRPCRequest& request)
         throw runtime_error(
             "getnewpqaddress \"algorithm\"\n"
             "\nReturns a new address for an output locked to a post-quantum key of this wallet. The key is derived\n"
-            "from the wallet's HD seed and only its public key is stored, so a backup of the seed restores it.\n"
+            "from the wallet's HD seed and only its public key is stored. -pqlookahead keys of each algorithm are derived\n"
+            "ahead, so a backup of the wallet finds the outputs of addresses given out after it, that far past the last one paid.\n"
             "Regtest only.\n"
             "\nArguments:\n"
             "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs\n"

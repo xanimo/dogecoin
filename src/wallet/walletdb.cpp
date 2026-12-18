@@ -547,6 +547,14 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssValue >> vchCrypted;
             pwallet->LoadPQCachedKey(commit, vchCrypted);
         }
+        else if (strType == "pqissued")
+        {
+            std::pair<unsigned char, CKeyID> key;
+            uint32_t nIssued;
+            ssKey >> key;
+            ssValue >> nIssued;
+            pwallet->LoadPQIssued(key.first, key.second, nIssued);
+        }
         else if (strType == "hdchain")
         {
             CHDChain chain;
@@ -974,6 +982,12 @@ bool CWalletDB::WritePQCachedKey(const std::vector<unsigned char>& commit, const
 {
     nWalletDBUpdateCounter++;
     return Write(std::make_pair(std::string("pqckey"), commit), vchCrypted);
+}
+
+bool CWalletDB::WritePQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqissued"), std::make_pair(alg, masterKeyID)), nIssued);
 }
 
 bool CWalletDB::WriteHDChain(const CHDChain& chain)
