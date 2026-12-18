@@ -21,6 +21,7 @@
 #include "merkleblock.h"
 #include "net.h"
 #include "policy/policy.h"
+#include "pqkeys.h"
 #include "primitives/transaction.h"
 #include "random.h"
 #include "rpc/server.h"
@@ -444,6 +445,8 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
     }
 
     set<CBitcoinAddress> setAddress;
+    std::set<std::vector<unsigned char> > setPQAddress;
+    std::vector<unsigned char> vchPQCommit;
     vector<string> addrList = sendTo.getKeys();
     BOOST_FOREACH(const string& name_, addrList) {
 
@@ -452,6 +455,20 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
 
             CTxOut out(0, CScript() << OP_RETURN << data);
             rawTx.vout.push_back(out);
+        } else if (DecodePQAddress(Params().PQHRP(), name_, vchPQCommit)) {
+            // an output locked to a post-quantum key, which anyone can spend until the opcode is enforced
+            const Consensus::Params& consensus = Params().GetConsensus(0);
+            CScript scriptPubKey;
+            if (!PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, scriptPubKey))
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, string("Algorithm not accepted on this chain: ")+name_);
+            {
+                LOCK(cs_main);
+                if (!IsCheckSigPQEnabled(chainActive.Tip(), Params()))
+                    throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enforced yet");
+            }
+            if (!setPQAddress.insert(vchPQCommit).second)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
+            rawTx.vout.push_back(CTxOut(AmountFromValue(sendTo[name_]), scriptPubKey));
         } else {
             CBitcoinAddress address(name_);
             if (!address.IsValid())
@@ -975,20 +992,36 @@ static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
     }
 }
 
+// The node of a seed and a path, for pqkeygen and pqcommitments
+static void PQHDNode(const UniValue& seed, const UniValue& path, CPQExtKey& node)
+{
+    const std::vector<unsigned char> vchSeed = ParseHexV(seed, "seed");
+    CPQExtKey master;
+    if (!PQHDMaster(vchSeed.data(), vchSeed.size(), master))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "seed is 16 to 64 bytes");
+    if (!PQHDPath(master, path.get_str(), node))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "path is m and steps such as /0', each of them hardened");
+}
+
 UniValue pqkeygen(const JSONRPCRequest& request)
 {
-    if (request.fHelp || request.params.size() != 1)
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 3)
         throw runtime_error(
-            "pqkeygen \"algorithm\"\n"
-            "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
+            "pqkeygen \"algorithm\" ( \"seed\" \"path\" )\n"
+            "\nGenerate a post-quantum key pair and the outputs that lock to it. Regtest only.\n"
             "\nArguments:\n"
-            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs. A shrincs key has\n"
-            "                                    no stateful leaves, and signs with the stateless path only.\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs. A shrincs key signs\n"
+            "                                    with the stateless path only.\n"
+            "2. \"seed\"         (string, optional) 16 to 64 bytes in hex. The key is then the one derived from it, and\n"
+            "                                    not a random one.\n"
+            "3. \"path\"         (string, optional, default=m) steps from the seed such as m/0'/3'/1', each hardened\n"
             "\nResult:\n"
             "{\n"
             "  \"pubkey\": \"hex\",\n"
             "  \"seckey\": \"hex\",\n"
-            "  \"scriptPubKey\": \"hex\",   (string) the output script that pays to the key directly\n"
+            "  \"commitment\": \"hex\",     (string) the algorithm byte and the SHA256 of the public key\n"
+            "  \"pqaddress\": \"address\",  (string) the address of the output that pays to the key directly\n"
+            "  \"scriptPubKey\": \"hex\",   (string) the script of that output\n"
             "  \"redeemScript\": \"hex\",   (string) the same script, for the P2SH output at address\n"
             "  \"address\": \"address\"\n"
             "}\n");
@@ -997,42 +1030,74 @@ UniValue pqkeygen(const JSONRPCRequest& request)
 
     size_t nSigSize;
     unsigned char alg = PQAlgFromName(request.params[0].get_str(), nSigSize);
-    std::vector<unsigned char> pubkey, seckey;
-    if (alg == PQ_ALG_FALCON512) {
-        CFalcon512KeyPair key;
-        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
-        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
-    } else if (alg == PQ_ALG_MLDSA44) {
-        CMLDSA44KeyPair key;
-        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
-        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
-    } else if (alg == PQ_ALG_MLDSA87) {
-        CMLDSA87KeyPair key;
-        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
-        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
-    } else if (alg == PQ_ALG_SHRINCS) {
-        unsigned char seed[SHRINCS_SEED_BYTES];
+    unsigned char seed[PQ_KEYGEN_SEED_SIZE];
+    if (request.params.size() > 1) {
+        CPQExtKey node;
+        PQHDNode(request.params[1], request.params.size() > 2 ? request.params[2] : UniValue("m"), node);
+        PQHDKeySeed(node, alg, seed);
+    } else {
         // 32 bytes a call at most
         GetStrongRandBytes(seed, 32);
         GetStrongRandBytes(seed + 32, sizeof(seed) - 32);
-        pubkey.resize(SHRINCS_PUBLICKEY_BYTES);
-        seckey.resize(SHRINCS_SECRETKEY_BYTES);
-        ShrincsKeyGen(seed, pubkey.data(), seckey.data());
-        memory_cleanse(seed, sizeof(seed));
-    } else {
-        CSphincsKeyPair key;
-        if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
-        pubkey = key.GetPubKey(); seckey = key.GetSecKey();
     }
+    std::vector<unsigned char> pubkey, seckey;
+    const bool fMade = PQKeyFromSeed(alg, seed, pubkey, seckey);
+    memory_cleanse(seed, sizeof(seed));
+    if (!fMade) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
     CScript redeemScript = PQRedeemScript(alg, pubkey);
+    const std::vector<unsigned char> commit = PQCommitment(alg, pubkey);
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("pubkey", HexStr(pubkey));
     result.pushKV("seckey", HexStr(seckey));
+    result.pushKV("commitment", HexStr(commit));
+    result.pushKV("pqaddress", EncodePQAddress(Params().PQHRP(), commit));
     // the same script pays to the key with no hash around it
     result.pushKV("scriptPubKey", HexStr(redeemScript.begin(), redeemScript.end()));
     result.pushKV("redeemScript", HexStr(redeemScript.begin(), redeemScript.end()));
     result.pushKV("address", CBitcoinAddress(CScriptID(redeemScript)).ToString());
+    return result;
+}
+
+UniValue pqcommitments(const JSONRPCRequest& request)
+{
+    if (request.fHelp || request.params.size() < 4 || request.params.size() > 5)
+        throw runtime_error(
+            "pqcommitments \"algorithm\" \"seed\" \"path\" count ( start )\n"
+            "\nThe commitments and addresses of the keys at path/start' to path/(start+count-1)', which publish no key.\n"
+            "A wallet that holds no secret cannot derive them, so it is given them in advance. Regtest only.\n"
+            "\nResult:\n"
+            "[ { \"path\": \"m/...\", \"commitment\": \"hex\", \"pqaddress\": \"address\" }, ... ]\n");
+    if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
+        throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enabled on this chain");
+
+    size_t nSigSize;
+    unsigned char alg = PQAlgFromName(request.params[0].get_str(), nSigSize);
+    CPQExtKey parent;
+    PQHDNode(request.params[1], request.params[2], parent);
+    const int nCount = request.params[3].get_int();
+    const int64_t nStart = request.params.size() > 4 ? request.params[4].get_int64() : 0;
+    if (nCount < 1 || nCount > 1000 || nStart < 0 || nStart + nCount > ((int64_t)1 << 31))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "count is 1 to 1000 and every index is below 2^31");
+
+    UniValue result(UniValue::VARR);
+    for (int64_t i = nStart; i < nStart + nCount; i++) {
+        CPQExtKey node;
+        PQHDChild(parent, (uint32_t)i, node);
+        unsigned char seed[PQ_KEYGEN_SEED_SIZE];
+        PQHDKeySeed(node, alg, seed);
+        std::vector<unsigned char> pubkey, seckey;
+        const bool fMade = PQKeyFromSeed(alg, seed, pubkey, seckey);
+        memory_cleanse(seed, sizeof(seed));
+        if (!seckey.empty()) memory_cleanse(seckey.data(), seckey.size());
+        if (!fMade) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
+        const std::vector<unsigned char> commit = PQCommitment(alg, pubkey);
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("path", request.params[2].get_str() + strprintf("/%d'", i));
+        entry.pushKV("commitment", HexStr(commit));
+        entry.pushKV("pqaddress", EncodePQAddress(Params().PQHRP(), commit));
+        result.push_back(entry);
+    }
     return result;
 }
 
@@ -1151,7 +1216,8 @@ static const CRPCCommand commands[] =
     { "rawtransactions",    "sendrawtransaction",     &sendrawtransaction,     false, {"hexstring","allowhighfees"} },
     { "rawtransactions",    "signrawtransaction",     &signrawtransaction,     false, {"hexstring","prevtxs","privkeys","sighashtype"} }, /* uses wallet if enabled */
 
-    { "hidden",             "pqkeygen",               &pqkeygen,               true,  {"algorithm"} },
+    { "hidden",             "pqkeygen",               &pqkeygen,               true,  {"algorithm","seed","path"} },
+    { "hidden",             "pqcommitments",          &pqcommitments,          true,  {"algorithm","seed","path","count","start"} },
     { "hidden",             "pqsignrawtransaction",   &pqsignrawtransaction,   true,  {"hexstring","n","algorithm","pubkey","seckey"} },
 
     { "blockchain",         "gettxoutproof",          &gettxoutproof,          true,  {"txids", "blockhash"} },
