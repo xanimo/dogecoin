@@ -7,6 +7,8 @@ from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
+import os
+import shutil
 
 ALGS = ['falcon512', 'slhdsa128s', 'mldsa44', 'mldsa87', 'shrincs']
 ALG_BYTE = {'falcon512': 1, 'slhdsa128s': 2, 'mldsa44': 3, 'shrincs': 4, 'mldsa87': 5}
@@ -44,6 +46,13 @@ class CheckSigPQWalletTest(BitcoinTestFramework):
         self.sync_all()
         assert_equal(wallet.getbalance(), 0)
 
+        # a copy of the wallet from before it gives out any address
+        walletfile = os.path.join(self.options.tmpdir, 'node1', 'regtest', 'wallet.dat')
+        stop_node(wallet, 1)
+        shutil.copyfile(walletfile, walletfile + '.before')
+        self.nodes[1] = wallet = start_node(1, self.options.tmpdir)
+        connect_nodes_bi(self.nodes, 0, 1)
+
         # an address of each algorithm, and a second of one that is another key
         addresses = [wallet.getnewpqaddress(alg) for alg in ALGS]
         assert_equal(len(set(addresses + [wallet.getnewpqaddress('mldsa44')])), 6)
@@ -75,7 +84,16 @@ class CheckSigPQWalletTest(BitcoinTestFramework):
         connect_nodes_bi(self.nodes, 0, 1)
         assert_equal(wallet.getbalance(), 50)
 
-        # one payment that needs two of the outputs, with change to an ordinary key
+        # the copy finds the outputs by the keys it derived ahead, and gives out none of those paid
+        stop_node(wallet, 1)
+        shutil.copyfile(walletfile + '.before', walletfile)
+        self.nodes[1] = wallet = start_node(1, self.options.tmpdir, ['-rescan'])
+        connect_nodes_bi(self.nodes, 0, 1)
+        assert_equal(wallet.getbalance(), 50)
+        assert_equal(sorted(u['txid'] for u in wallet.listunspent()), sorted(txids))
+        assert all(wallet.getnewpqaddress(alg) not in addresses for alg in ALGS)
+
+        # one payment that needs two of the outputs, with change to the next key of the first one's algorithm
         back = payer.getnewaddress()
         txid = wallet.sendtoaddress(back, 15)
         self.sync_all()
@@ -84,7 +102,11 @@ class CheckSigPQWalletTest(BitcoinTestFramework):
         self.sync_all()
         tx = wallet.gettransaction(txid)
         assert_equal(tx['confirmations'], 1)
-        assert len(wallet.getrawtransaction(txid, 1)['vin']) >= 2
+        spend = wallet.getrawtransaction(txid, 1)
+        assert len(spend['vin']) >= 2
+        assert_equal(sorted(o['scriptPubKey']['type'] for o in spend['vout']), ['pq', 'pubkeyhash'])
+        change = [o['scriptPubKey']['hex'] for o in spend['vout'] if o['scriptPubKey']['type'] == 'pq'][0]
+        assert change in [u['scriptPubKey'] for u in wallet.listunspent()]
         assert_equal(wallet.getbalance(), 50 - 15 + tx['fee'])
 
         # and one that takes all the rest, so every algorithm signs in one transaction

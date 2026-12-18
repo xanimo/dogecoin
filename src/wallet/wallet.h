@@ -53,6 +53,8 @@ extern bool bSpendZeroConfChange;
 extern bool fSendFreeTransactions;
 extern bool fWalletRbf;
 
+//! -pqlookahead default: a key of SLH-DSA or SHRINCS takes about 0.1 s to derive
+static const unsigned int DEFAULT_PQ_LOOKAHEAD = 5;
 static const unsigned int DEFAULT_KEYPOOL_SIZE = 100;
 //! -paytxfee default
 static const CAmount DEFAULT_TRANSACTION_FEE = RECOMMENDED_MIN_TX_FEE;
@@ -606,12 +608,15 @@ private:
     /* the HD chain data model (external chain counters) */
     CHDChain hdChain;
 
-    /* post-quantum keys given out, by commitment. They are derived from the HD master key and not stored. */
+    /* post-quantum keys by commitment, given out or derived ahead. They are derived from the HD master key and not stored. */
     std::map<std::vector<unsigned char>, CPQKeyRecord> mapPQKeys;
     /* what regenerates each of them without the derivation, encrypted under the wallet's key. Only an encrypted wallet has any. */
     mutable std::map<std::vector<unsigned char>, std::vector<unsigned char> > mapPQCachedKeys;
     bool WritePQCachedKey(const std::vector<unsigned char>& commit, unsigned char alg, const unsigned char* seed, const std::vector<unsigned char>& seckey) const;
     bool ReadPQCachedKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
+    /* how many keys of an algorithm under a master key are given out or paid. The records from there on are ahead. */
+    std::map<std::pair<unsigned char, CKeyID>, uint32_t> mapPQIssued;
+    bool AddPQKey(unsigned char alg, uint32_t index, std::vector<unsigned char>& commit);
 
     bool fFileBacked;
 
@@ -1036,8 +1041,13 @@ EXPERIMENTAL_FEATURE
 
     /** Record a post-quantum key read from the database */
     bool LoadPQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
-    /** Derive the next key of an algorithm, record it and return its commitment. The wallet must be unlocked. */
-    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit);
+    void LoadPQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued);
+    /** The commitment of the next key of an algorithm, and with fIssue it is given out. A locked wallet has it only if it was derived ahead. */
+    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fIssue = true);
+    /** Derive -pqlookahead keys of each algorithm past the last one given out or paid, so a restored wallet finds their outputs. */
+    bool TopUpPQKeys();
+    /** Count a key derived ahead as given out once an output pays it */
+    void MarkPQUsed(const CTransaction& tx);
     bool HavePQCommitment(const std::vector<unsigned char>& commit) const;
     /** Record a cached post-quantum key read from the database */
     void LoadPQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted);
