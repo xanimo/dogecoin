@@ -2100,12 +2100,19 @@ static bool PQMasterNode(const CWallet& wallet, const CKeyID& masterKeyID, CPQEx
     return wallet.GetKey(masterKeyID, key) && PQHDMaster(key.begin(), key.size(), master);
 }
 
-// The key of an algorithm at an index: m/alg'/index' from the master node.
+// The key of an algorithm at an index: m/44'/3'/alg'/0'/0'/index' from the master node, every step hardened.
 static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey)
 {
-    CPQExtKey master, account, node;
-    if (!PQMasterNode(wallet, masterKeyID, master) || !PQHDChild(master, alg, account) || !PQHDChild(account, index, node))
+    const uint32_t steps[] = {BIP44_PURPOSE_VALUE, BIP44_COIN_TYPE_VALUE, alg, BIP44_ACCOUNT_VALUE, BIP44_EXTERNAL_CHAIN_VALUE, index};
+    CPQExtKey node, child;
+    if (!PQMasterNode(wallet, masterKeyID, node))
         return false;
+    for (const uint32_t step : steps) {
+        if (!PQHDChild(node, step, child))
+            return false;
+        memcpy(node.key, child.key, sizeof(node.key));
+        memcpy(node.chaincode, child.chaincode, sizeof(node.chaincode));
+    }
     unsigned char seed[PQ_KEYGEN_SEED_SIZE];
     PQHDKeySeed(node, alg, seed);
     const bool fMade = PQKeyFromSeed(alg, seed, pubkey, seckey);

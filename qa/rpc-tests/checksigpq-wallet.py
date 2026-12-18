@@ -9,6 +9,19 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 
 ALGS = ['falcon512', 'slhdsa128s', 'mldsa44', 'mldsa87', 'shrincs']
+ALG_BYTE = {'falcon512': 1, 'slhdsa128s': 2, 'mldsa44': 3, 'shrincs': 4, 'mldsa87': 5}
+B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+
+def hd_master_key(node, datadir):
+    """The 32 bytes of a wallet's HD master key, in hex, from its dump."""
+    node.dumpwallet('pqdump')
+    with open(os.path.join(datadir, 'regtest', 'backups', 'pqdump')) as dump:
+        wif = [line.split()[0] for line in dump if ' hdmaster=1' in line][0]
+    n = 0
+    for c in wif:
+        n = n * 58 + B58.index(c)
+    return n.to_bytes(38, 'big')[1:33].hex()
 
 
 class CheckSigPQWalletTest(BitcoinTestFramework):
@@ -38,6 +51,12 @@ class CheckSigPQWalletTest(BitcoinTestFramework):
             assert address.startswith('rdpq1')
             assert_equal(wallet.validateaddress(address)['isvalid'], True)
         assert_raises_jsonrpc(-8, "algorithm is", wallet.getnewpqaddress, 'ecdsa')
+
+        # each is the key at m/44'/3'/alg'/0'/0'/index' of the HD master key, and two of mldsa44 are given out
+        seed = hd_master_key(wallet, os.path.join(self.options.tmpdir, 'node1'))
+        for alg, address in zip(ALGS, addresses):
+            assert_equal(wallet.pqkeygen(alg, seed, "m/44'/3'/%d'/0'/0'/0'" % ALG_BYTE[alg])['pqaddress'], address)
+        assert_equal(wallet.pqkeygen('mldsa44', seed, "m/44'/3'/3'/0'/0'/2'")['pqaddress'], wallet.getnewpqaddress('mldsa44'))
 
         # paid by a wallet that holds none of the keys, and counted by the one that does
         txids = [payer.sendtoaddress(address, 10) for address in addresses]
