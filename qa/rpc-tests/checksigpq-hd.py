@@ -50,6 +50,13 @@ class CheckSigPQHDTest(BitcoinTestFramework):
         # the address is the commitment under the chain's prefix
         address = key['pqaddress']
         assert address.startswith('rdpq1') and len(address) == 64
+
+        # not valid, and no payment to it, before the opcode is enforced, when anyone could spend the output
+        assert_equal(node.validateaddress(address), {'isvalid': False})
+        assert_raises_jsonrpc(-1, "OP_CHECKSIGPQVERIFY is not enforced yet", node.createrawtransaction, [], {address: 100})
+        node.generate(ACTIVATION - 2 - node.getblockcount())
+        assert_equal(node.validateaddress(address), {'isvalid': False})
+        node.generate(1)
         info = node.validateaddress(address)
         assert_equal(info['isvalid'], True)
         assert_equal(info['scriptPubKey'], key['scriptPubKey'])
@@ -59,8 +66,6 @@ class CheckSigPQHDTest(BitcoinTestFramework):
         assert_equal(node.validateaddress(address[:-1] + ('q' if address[-1] != 'q' else 'p'))['isvalid'], False)
         assert_equal(node.validateaddress('dpq1' + address[5:])['isvalid'], False)
 
-        # no payment to it before the opcode is enforced, when anyone could spend the output
-        assert_raises_jsonrpc(-1, "OP_CHECKSIGPQVERIFY is not enforced yet", node.createrawtransaction, [], {address: 100})
         node.generate(ACTIVATION - node.getblockcount())
         raw = node.createrawtransaction([], {address: 100})
         assert_raises_jsonrpc(-8, "duplicated address", node.createrawtransaction, [], {address: 1, address.upper(): 1})
