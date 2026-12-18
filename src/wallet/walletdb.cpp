@@ -528,6 +528,18 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
+        else if (strType == "pqkey")
+        {
+            std::vector<unsigned char> commit;
+            CPQKeyRecord record;
+            ssKey >> commit;
+            ssValue >> record;
+            if (!pwallet->LoadPQKey(commit, record))
+            {
+                strErr = "Error reading wallet database: LoadPQKey failed";
+                return false;
+            }
+        }
         else if (strType == "hdchain")
         {
             CHDChain chain;
@@ -944,6 +956,12 @@ bool CWalletDB::EraseDestData(const std::string &address, const std::string &key
     return Erase(std::make_pair(std::string("destdata"), std::make_pair(address, key)));
 }
 
+
+bool CWalletDB::WritePQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqkey"), commit), record);
+}
 
 bool CWalletDB::WriteHDChain(const CHDChain& chain)
 {

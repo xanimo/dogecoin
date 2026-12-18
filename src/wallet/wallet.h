@@ -16,6 +16,7 @@
 #include "utilstrencodings.h"
 #include "validationinterface.h"
 #include "policy/policy.h"
+#include "pqkeys.h"
 #include "script/ismine.h"
 #include "script/sign.h"
 #include "wallet/crypter.h"
@@ -605,6 +606,9 @@ private:
     /* the HD chain data model (external chain counters) */
     CHDChain hdChain;
 
+    /* post-quantum keys given out, by commitment. They are derived from the HD master key and not stored. */
+    std::map<std::vector<unsigned char>, CPQKeyRecord> mapPQKeys;
+
     bool fFileBacked;
 
     std::set<int64_t> setKeyPool;
@@ -1026,6 +1030,18 @@ EXPERIMENTAL_FEATURE
     CPubKey GenerateBip39MasterKey(const MNEMONIC mnemonic, const PASS password, const std::string& extraWord, const std::string& keyPath);
 #endif
 
+    /** Record a post-quantum key read from the database */
+    bool LoadPQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
+    /** Derive the next key of an algorithm, record it and return its commitment. The wallet must be unlocked. */
+    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit);
+    bool HavePQCommitment(const std::vector<unsigned char>& commit) const;
+    /** The key pair of a commitment given out before. The wallet must be unlocked. */
+    bool GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
+    /** Sign every input that spends an output locked to one of this wallet's post-quantum keys. spent is the output of each input, in order. */
+    bool SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent) const;
+    /** Whether a script is the bare output of one of this wallet's post-quantum keys */
+    bool IsMinePQ(const CScript& scriptPubKey, std::vector<unsigned char>& commit) const;
+
     /* Generates a new HD master key (will not be activated) */
     CPubKey GenerateNewHDMasterKey();
 
@@ -1102,7 +1118,11 @@ bool CWallet::DummySignTx(CMutableTransaction &txNew, const ContainerType &coins
         const CScript& scriptPubKey = coin.first->tx->vout[coin.second].scriptPubKey;
         SignatureData sigdata;
 
-        if (!ProduceSignature(DummySignatureCreator(this), scriptPubKey, sigdata))
+        std::vector<unsigned char> vchPQCommit;
+        if (IsMinePQ(scriptPubKey, vchPQCommit)) {
+            // signed apart from the others, and only its size matters here
+            txNew.vin[nIn].scriptSig = PQDummyScriptSig(vchPQCommit);
+        } else if (!ProduceSignature(DummySignatureCreator(this), scriptPubKey, sigdata))
         {
             return false;
         } else {

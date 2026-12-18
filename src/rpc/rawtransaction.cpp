@@ -984,14 +984,6 @@ static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
     throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs");
 }
 
-static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
-{
-    for (size_t pos = 0; pos < data.size(); pos += MAX_SCRIPT_ELEMENT_SIZE) {
-        size_t n = std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, data.size() - pos);
-        script << std::vector<unsigned char>(data.begin() + pos, data.begin() + pos + n);
-    }
-}
-
 // The node of a seed and a path, for pqkeygen and pqcommitments
 static void PQHDNode(const UniValue& seed, const UniValue& path, CPQExtKey& node)
 {
@@ -1147,58 +1139,11 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INTERNAL_ERROR, "no signature hash");
 
     std::vector<unsigned char> sig;
-    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
-    if (alg == PQ_ALG_FALCON512) {
-        if (pubkey.size() != FALCON512_PUBLICKEY_BYTES || seckey.size() != FALCON512_SECRETKEY_BYTES)
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
-        CFalcon512KeyPair key;
-        key.SetKeys(pubkey.data(), seckey.data());
-        // sign again until the signature fits the padded length
-        const std::vector<unsigned char> msg = PQFalconMessage(hash);
-        do {
-            if (!key.Sign(msg.data(), msg.size(), sig)) throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
-        } while (sig.size() > nSigSize);
-        sig.resize(nSigSize, 0);
-    } else if (alg == PQ_ALG_MLDSA44) {
-        if (pubkey.size() != MLDSA44_PUBLICKEY_BYTES || seckey.size() != MLDSA44_SECRETKEY_BYTES)
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
-        CMLDSA44KeyPair key;
-        key.SetKeys(pubkey.data(), seckey.data());
-        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
-            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
-    } else if (alg == PQ_ALG_MLDSA87) {
-        if (pubkey.size() != MLDSA87_PUBLICKEY_BYTES || seckey.size() != MLDSA87_SECRETKEY_BYTES)
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
-        CMLDSA87KeyPair key;
-        key.SetKeys(pubkey.data(), seckey.data());
-        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
-            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
-    } else if (alg == PQ_ALG_SHRINCS) {
-        if (pubkey.size() != SHRINCS_PUBLICKEY_BYTES || seckey.size() != SHRINCS_SECRETKEY_BYTES)
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
-        unsigned char rnd[16];
-        GetStrongRandBytes(rnd, sizeof(rnd));
-        sig.resize(nSigSize);
-        if (!ShrincsSignStateless(seckey.data(), hash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), rnd, sig.data()))
-            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
-    } else {
-        if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES)
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
-        CSphincsKeyPair key;
-        key.SetKeys(pubkey.data(), seckey.data());
-        if (!key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) || sig.size() != nSigSize)
-            throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
-    }
+    if (!PQSignHash(alg, pubkey, seckey, hash, sig) || sig.size() != nSigSize)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size, or signing failed");
     sig.push_back(SIGHASH_ALL);
 
-    CScript scriptSig;
-    PushSplit(scriptSig, sig);
-    if (alg == PQ_ALG_SHRINCS) {
-        // a shorter signature than the longest leaves empty pushes
-        for (size_t n = (sig.size() + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE; n * MAX_SCRIPT_ELEMENT_SIZE < PQ_SHRINCS_SIG_SIZE_MAX + 1; n++)
-            scriptSig << std::vector<unsigned char>();
-    }
-    PushSplit(scriptSig, pubkey);
+    CScript scriptSig = PQSpendScriptSig(alg, sig, pubkey);
     // a bare output holds the script itself
     if (!fBare)
         scriptSig << std::vector<unsigned char>(redeemScript.begin(), redeemScript.end());

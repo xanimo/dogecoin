@@ -42,6 +42,28 @@ enum DBErrors
 };
 
 /* simple HD chain data model */
+/** A post-quantum key the wallet has given out: the HD master key and the place it is derived from, and its public key. No secret. */
+class CPQKeyRecord
+{
+public:
+    unsigned char alg;
+    uint32_t index;
+    CKeyID masterKeyID; //!< encrypting a wallet replaces its master key, and the earlier one stays in it
+    std::vector<unsigned char> pubkey;
+
+    CPQKeyRecord() : alg(0), index(0) {}
+
+    ADD_SERIALIZE_METHODS;
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action)
+    {
+        READWRITE(alg);
+        READWRITE(index);
+        READWRITE(masterKeyID);
+        READWRITE(pubkey);
+    }
+};
+
 class CHDChain
 {
 public:
@@ -175,6 +197,7 @@ public:
 
     //! write the hdchain model (external chain child index counter)
     bool WriteHDChain(const CHDChain& chain);
+    bool WritePQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();

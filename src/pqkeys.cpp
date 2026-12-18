@@ -5,7 +5,13 @@
 #include "pqkeys.h"
 
 #include "bech32.h"
+#include "crypto/falcon.h"
 #include "crypto/falcon512.h"
+#include "crypto/mldsa.h"
+#include "crypto/sphincs.h"
+#include "random.h"
+#include "script/interpreter.h"
+#include "uint256.h"
 #include "crypto/hmac_sha512.h"
 #include "crypto/mldsa44.h"
 #include "crypto/mldsa87.h"
@@ -16,6 +22,7 @@
 #include "script/standard.h"
 #include "support/cleanse.h"
 
+#include <algorithm>
 #include <string.h>
 
 CPQExtKey::CPQExtKey()
@@ -157,4 +164,82 @@ bool PQOutputScript(const std::vector<unsigned char>& commit, bool fFalcon, bool
     if (commit[0] == PQ_ALG_SHRINCS && !fShrincs) return false;
     script = GetScriptForPQ(commit);
     return !script.empty();
+}
+
+bool PQSignHash(unsigned char alg, const std::vector<unsigned char>& pubkey, const std::vector<unsigned char>& seckey, const uint256& hash, std::vector<unsigned char>& sig)
+{
+    const unsigned char* ctx = (const unsigned char*)PQ_SIG_CONTEXT.data();
+    if (alg == PQ_ALG_FALCON512) {
+        if (pubkey.size() != FALCON512_PUBLICKEY_BYTES || seckey.size() != FALCON512_SECRETKEY_BYTES) return false;
+        CFalcon512KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        // sign again until the signature fits the padded length
+        const std::vector<unsigned char> msg = PQFalconMessage(hash);
+        do {
+            if (!key.Sign(msg.data(), msg.size(), sig)) return false;
+        } while (sig.size() > PQ_FALCON512_SIG_SIZE);
+        sig.resize(PQ_FALCON512_SIG_SIZE, 0);
+        return true;
+    }
+    if (alg == PQ_ALG_MLDSA44) {
+        if (pubkey.size() != MLDSA44_PUBLICKEY_BYTES || seckey.size() != MLDSA44_SECRETKEY_BYTES) return false;
+        CMLDSA44KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        return key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) && sig.size() == PQ_MLDSA44_SIG_SIZE;
+    }
+    if (alg == PQ_ALG_MLDSA87) {
+        if (pubkey.size() != MLDSA87_PUBLICKEY_BYTES || seckey.size() != MLDSA87_SECRETKEY_BYTES) return false;
+        CMLDSA87KeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        return key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) && sig.size() == PQ_MLDSA87_SIG_SIZE;
+    }
+    if (alg == PQ_ALG_SHRINCS) {
+        if (pubkey.size() != SHRINCS_PUBLICKEY_BYTES || seckey.size() != SHRINCS_SECRETKEY_BYTES) return false;
+        unsigned char rnd[16];
+        GetStrongRandBytes(rnd, sizeof(rnd));
+        sig.resize(PQ_SHRINCS_SIG_SIZE_MAX);
+        return ShrincsSignStateless(seckey.data(), hash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), rnd, sig.data());
+    }
+    if (alg == PQ_ALG_SPHINCS128S) {
+        if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES) return false;
+        CSphincsKeyPair key;
+        key.SetKeys(pubkey.data(), seckey.data());
+        return key.Sign(hash.begin(), 32, sig, ctx, PQ_SIG_CONTEXT.size()) && sig.size() == PQ_SPHINCS128S_SIG_SIZE;
+    }
+    return false;
+}
+
+static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
+{
+    for (size_t pos = 0; pos < data.size(); pos += MAX_SCRIPT_ELEMENT_SIZE) {
+        const size_t n = std::min((size_t)MAX_SCRIPT_ELEMENT_SIZE, data.size() - pos);
+        script << std::vector<unsigned char>(data.begin() + pos, data.begin() + pos + n);
+    }
+}
+
+CScript PQSpendScriptSig(unsigned char alg, const std::vector<unsigned char>& sig, const std::vector<unsigned char>& pubkey)
+{
+    CScript scriptSig;
+    PushSplit(scriptSig, sig);
+    if (alg == PQ_ALG_SHRINCS) {
+        // a shorter signature than the longest leaves empty pushes
+        for (size_t n = (sig.size() + MAX_SCRIPT_ELEMENT_SIZE - 1) / MAX_SCRIPT_ELEMENT_SIZE; n * MAX_SCRIPT_ELEMENT_SIZE < PQ_SHRINCS_SIG_SIZE_MAX + 1; n++)
+            scriptSig << std::vector<unsigned char>();
+    }
+    PushSplit(scriptSig, pubkey);
+    return scriptSig;
+}
+
+CScript PQDummyScriptSig(const std::vector<unsigned char>& commit)
+{
+    size_t nPubKey, nSig;
+    if (commit.size() != 33) return CScript();
+    if (commit[0] == PQ_ALG_FALCON512) { nPubKey = PQ_FALCON512_PUBKEY_SIZE; nSig = PQ_FALCON512_SIG_SIZE; }
+    else if (commit[0] == PQ_ALG_SPHINCS128S) { nPubKey = PQ_SPHINCS128S_PUBKEY_SIZE; nSig = PQ_SPHINCS128S_SIG_SIZE; }
+    else if (commit[0] == PQ_ALG_MLDSA44) { nPubKey = PQ_MLDSA44_PUBKEY_SIZE; nSig = PQ_MLDSA44_SIG_SIZE; }
+    else if (commit[0] == PQ_ALG_SHRINCS) { nPubKey = PQ_SHRINCS_PUBKEY_SIZE; nSig = PQ_SHRINCS_SIG_SIZE_MAX; }
+    else if (commit[0] == PQ_ALG_MLDSA87) { nPubKey = PQ_MLDSA87_PUBKEY_SIZE; nSig = PQ_MLDSA87_SIG_SIZE; }
+    else return CScript();
+    // filled with a byte that no push of one byte may carry under the minimal push rule
+    return PQSpendScriptSig(commit[0], std::vector<unsigned char>(nSig + 1, 0x7f), std::vector<unsigned char>(nPubKey, 0x7f));
 }
