@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Dogecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+from decimal import Decimal
+
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import *
+
+ALGS = ['falcon512', 'slhdsa128s', 'mldsa44', 'mldsa87', 'shrincs']
+
+
+class CheckSigPQWalletTest(BitcoinTestFramework):
+    """A wallet gives out post-quantum addresses, counts what they are paid and spends it."""
+
+    def __init__(self):
+        super().__init__()
+        self.setup_clean_chain = True
+        self.num_nodes = 2
+
+    def setup_network(self, split=False):
+        self.nodes = start_nodes(2, self.options.tmpdir)
+        connect_nodes_bi(self.nodes, 0, 1)
+        self.is_network_split = False
+        self.sync_all()
+
+    def run_test(self):
+        payer, wallet = self.nodes
+        payer.generate(110)
+        self.sync_all()
+        assert_equal(wallet.getbalance(), 0)
+
+        # an address of each algorithm, and a second of one that is another key
+        addresses = [wallet.getnewpqaddress(alg) for alg in ALGS]
+        assert_equal(len(set(addresses + [wallet.getnewpqaddress('mldsa44')])), 6)
+        for address in addresses:
+            assert address.startswith('rdpq1')
+            assert_equal(wallet.validateaddress(address)['isvalid'], True)
+        assert_raises_jsonrpc(-8, "algorithm is", wallet.getnewpqaddress, 'ecdsa')
+
+        # paid by a wallet that holds none of the keys, and counted by the one that does
+        txids = [payer.sendtoaddress(address, 10) for address in addresses]
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.getbalance(), 50)
+        unspent = wallet.listunspent()
+        assert_equal(sorted(u['txid'] for u in unspent), sorted(txids))
+        assert all(u['spendable'] and u['solvable'] for u in unspent)
+        assert_equal(payer.getbalance() % 10 != 0, True)
+
+        # the records are on disk
+        stop_node(wallet, 1)
+        self.nodes[1] = wallet = start_node(1, self.options.tmpdir)
+        connect_nodes_bi(self.nodes, 0, 1)
+        assert_equal(wallet.getbalance(), 50)
+
+        # one payment that needs two of the outputs, with change to an ordinary key
+        back = payer.getnewaddress()
+        txid = wallet.sendtoaddress(back, 15)
+        self.sync_all()
+        assert txid in payer.getrawmempool()
+        payer.generate(1)
+        self.sync_all()
+        tx = wallet.gettransaction(txid)
+        assert_equal(tx['confirmations'], 1)
+        assert len(wallet.getrawtransaction(txid, 1)['vin']) >= 2
+        assert_equal(wallet.getbalance(), 50 - 15 + tx['fee'])
+
+        # and one that takes all the rest, so every algorithm signs in one transaction
+        balance = wallet.getbalance()
+        txid = wallet.sendtoaddress(back, balance, "", "", True)
+        self.sync_all()
+        assert txid in payer.getrawmempool()
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.gettransaction(txid)['confirmations'], 1)
+        assert_equal(wallet.getbalance(), 0)
+
+        # a wallet pays its own post-quantum address and spends that
+        mine = wallet.getnewpqaddress('mldsa87')
+        payer.sendtoaddress(wallet.getnewaddress(), 30)
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        wallet.sendtoaddress(mine, 20)
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        txid = wallet.sendtoaddress(back, wallet.getbalance(), "", "", True)
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.gettransaction(txid)['confirmations'], 1)
+        assert_equal(wallet.getbalance(), 0)
+
+        # locked, the wallet still knows its outputs and gives out no address and signs nothing.
+        # encrypting replaces the HD master key, and the key given out before is still derived from the earlier one
+        mine = wallet.getnewpqaddress('mldsa44')
+        payer.sendtoaddress(mine, 5)
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        wallet.encryptwallet('pass')
+        dogecoind_processes[1].wait()
+        self.nodes[1] = wallet = start_node(1, self.options.tmpdir)
+        connect_nodes_bi(self.nodes, 0, 1)
+        assert_equal(wallet.getbalance(), 5)
+        assert_raises_jsonrpc(-13, "Please enter the wallet passphrase", wallet.getnewpqaddress, 'mldsa44')
+        assert_raises_jsonrpc(-13, "Please enter the wallet passphrase", wallet.sendtoaddress, back, 1)
+        wallet.walletpassphrase('pass', 60)
+        assert wallet.getnewpqaddress('mldsa44') != mine
+        txid = wallet.sendtoaddress(back, 5, "", "", True)
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.gettransaction(txid)['confirmations'], 1)
+        assert_equal(wallet.getbalance(), 0)
+
+
+if __name__ == '__main__':
+    CheckSigPQWalletTest().main()

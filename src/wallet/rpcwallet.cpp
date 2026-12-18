@@ -14,6 +14,8 @@
 #include "net.h"
 #include "policy/policy.h"
 #include "policy/rbf.h"
+#include "pqkeys.h"
+#include "chainparams.h"
 #include "rpc/server.h"
 #include "script/sign.h"
 #include "timedata.h"
@@ -340,7 +342,14 @@ UniValue getaddressesbyaccount(const JSONRPCRequest& request)
     return ret;
 }
 
+static void SendMoney(const CScript& scriptPubKey, CAmount nValue, bool fSubtractFeeFromAmount, CWalletTx& wtxNew);
+
 static void SendMoney(const CTxDestination &address, CAmount nValue, bool fSubtractFeeFromAmount, CWalletTx& wtxNew)
+{
+    SendMoney(GetScriptForDestination(address), nValue, fSubtractFeeFromAmount, wtxNew);
+}
+
+static void SendMoney(const CScript& scriptPubKey, CAmount nValue, bool fSubtractFeeFromAmount, CWalletTx& wtxNew)
 {
     CAmount curBalance = pwalletMain->GetBalance();
 
@@ -353,9 +362,6 @@ static void SendMoney(const CTxDestination &address, CAmount nValue, bool fSubtr
 
     if (pwalletMain->GetBroadcastTransactions() && !g_connman)
         throw JSONRPCError(RPC_CLIENT_P2P_DISABLED, "Error: Peer-to-peer functionality missing or disabled");
-
-    // Parse Bitcoin address
-    CScript scriptPubKey = GetScriptForDestination(address);
 
     // Create and send the transaction
     CReserveKey reservekey(pwalletMain);
@@ -408,8 +414,19 @@ UniValue sendtoaddress(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
+    // an address of an output locked to a post-quantum key, which anyone can spend until the opcode is enforced
+    CScript scriptPQ;
+    std::vector<unsigned char> vchPQCommit;
+    const bool fPQ = DecodePQAddress(Params().PQHRP(), request.params[0].get_str(), vchPQCommit);
+    if (fPQ) {
+        const Consensus::Params& consensus = Params().GetConsensus(0);
+        if (!PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, scriptPQ))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Algorithm not accepted on this chain");
+        if (!IsCheckSigPQEnabled(chainActive.Tip(), Params()))
+            throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enforced yet");
+    }
     CBitcoinAddress address(request.params[0].get_str());
-    if (!address.IsValid())
+    if (!fPQ && !address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dogecoin address");
 
     // Amount
@@ -430,9 +447,54 @@ UniValue sendtoaddress(const JSONRPCRequest& request)
 
     EnsureWalletIsUnlocked();
 
-    SendMoney(address.Get(), nAmount, fSubtractFeeFromAmount, wtx);
+    if (fPQ)
+        SendMoney(scriptPQ, nAmount, fSubtractFeeFromAmount, wtx);
+    else
+        SendMoney(address.Get(), nAmount, fSubtractFeeFromAmount, wtx);
 
     return wtx.GetHash().GetHex();
+}
+
+UniValue getnewpqaddress(const JSONRPCRequest& request)
+{
+    if (!EnsureWalletIsAvailable(request.fHelp))
+        return NullUniValue;
+
+    if (request.fHelp || request.params.size() != 1)
+        throw runtime_error(
+            "getnewpqaddress \"algorithm\"\n"
+            "\nReturns a new address for an output locked to a post-quantum key of this wallet. The key is derived\n"
+            "from the wallet's HD seed and only its public key is stored, so a backup of the seed restores it.\n"
+            "Regtest only.\n"
+            "\nArguments:\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs\n"
+            "\nResult:\n"
+            "\"address\"    (string) the new address\n");
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    const Consensus::Params& consensus = Params().GetConsensus(0);
+    if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
+        throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enabled on this chain");
+    const std::string name = request.params[0].get_str();
+    unsigned char alg;
+    if (name == "falcon512") alg = PQ_ALG_FALCON512;
+    else if (name == "slhdsa128s") alg = PQ_ALG_SPHINCS128S;
+    else if (name == "mldsa44") alg = PQ_ALG_MLDSA44;
+    else if (name == "mldsa87") alg = PQ_ALG_MLDSA87;
+    else if (name == "shrincs") alg = PQ_ALG_SHRINCS;
+    else throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs");
+    if ((alg == PQ_ALG_FALCON512 && !consensus.fCheckSigPQFalcon) || (alg == PQ_ALG_SHRINCS && !consensus.fCheckSigPQShrincs))
+        throw JSONRPCError(RPC_MISC_ERROR, "Algorithm not accepted on this chain");
+    if (!pwalletMain->IsHDEnabled())
+        throw JSONRPCError(RPC_WALLET_ERROR, "This wallet has no HD seed to derive the key from");
+
+    EnsureWalletIsUnlocked();
+
+    std::vector<unsigned char> commit;
+    if (!pwalletMain->GetNewPQCommitment(alg, commit))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Could not derive a key");
+    return EncodePQAddress(Params().PQHRP(), commit);
 }
 
 UniValue listaddressgroupings(const JSONRPCRequest& request)
@@ -3237,6 +3299,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "getaddressesbyaccount",    &getaddressesbyaccount,    true,   {"account"} },
     { "wallet",             "getbalance",               &getbalance,               false,  {"account","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",            &getnewaddress,            true,   {"account"} },
+    { "hidden",             "getnewpqaddress",          &getnewpqaddress,          true,   {"algorithm"} },
     { "wallet",             "getrawchangeaddress",      &getrawchangeaddress,      true,   {} },
     { "wallet",             "getreceivedbyaccount",     &getreceivedbyaccount,     false,  {"account","minconf"} },
     { "wallet",             "getreceivedbyaddress",     &getreceivedbyaddress,     false,  {"address","minconf"} },
