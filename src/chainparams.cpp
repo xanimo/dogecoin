@@ -74,6 +74,7 @@ private:
 public:
     CMainParams() {
         strNetworkID = "main";
+        pqHRP = "dpq";
 
         // Blocks 0 - 144999 are conventional difficulty calculation
         consensus.nSubsidyHalvingInterval = 100000;
@@ -229,6 +230,7 @@ private:
 public:
     CTestNetParams() {
         strNetworkID = "test";
+        pqHRP = "tdpq";
 
         // Blocks 0 - 144999 are pre-Digishield
         consensus.nHeightEffective = 0;
@@ -413,6 +415,7 @@ public:
 
     CRegTestParams() {
         strNetworkID = "regtest";
+        pqHRP = "rdpq";
         consensus.nSubsidyHalvingInterval = 150;
         consensus.nMajorityEnforceBlockUpgrade = 750;
         consensus.nMajorityRejectBlockOutdated = 950;

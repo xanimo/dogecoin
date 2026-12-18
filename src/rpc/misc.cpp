@@ -5,6 +5,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include "base58.h"
+#include "pqkeys.h"
+#include "chainparams.h"
 #include "clientversion.h"
 #include "init.h"
 #include "validation.h"
@@ -182,6 +184,24 @@ UniValue validateaddress(const JSONRPCRequest& request)
 #else
     LOCK(cs_main);
 #endif
+
+    std::vector<unsigned char> vchPQCommit;
+    if (DecodePQAddress(Params().PQHRP(), request.params[0].get_str(), vchPQCommit)) {
+        // an address of an output locked to a post-quantum key, valid for an algorithm this chain accepts
+        const Consensus::Params& consensus = Params().GetConsensus(0);
+        CScript scriptPubKey;
+        UniValue ret(UniValue::VOBJ);
+        const bool fAccepted = Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ && PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, scriptPubKey);
+        ret.pushKV("isvalid", fAccepted);
+        if (fAccepted) {
+            ret.pushKV("address", EncodePQAddress(Params().PQHRP(), vchPQCommit));
+            ret.pushKV("scriptPubKey", HexStr(scriptPubKey.begin(), scriptPubKey.end()));
+            ret.pushKV("ispq", true);
+            ret.pushKV("algorithm", (int)vchPQCommit[0]);
+            ret.pushKV("commitment", HexStr(vchPQCommit));
+        }
+        return ret;
+    }
 
     CBitcoinAddress address(request.params[0].get_str());
     bool isValid = address.IsValid();
