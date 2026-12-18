@@ -66,13 +66,13 @@ BOOST_AUTO_TEST_CASE(shrincs_reference_vectors)
         if (!c.fValid) continue;
         nValid++;
         nStateless += c.sig[0] == 255;
-        // a leaf more than 64 levels down, where the index no longer covers the path
-        nDeep += c.sig[0] < 255 - 64;
+        // a leaf more than 32 levels down, where the index no longer covers the path
+        nDeep += c.sig[0] < 255 - 32;
     }
     BOOST_CHECK_EQUAL(nValid, 23U);
     BOOST_CHECK_EQUAL(cases.size() - nValid, 83U);
     BOOST_CHECK_EQUAL(nStateless, 2U);
-    BOOST_CHECK_EQUAL(nDeep, 5U);
+    BOOST_CHECK_EQUAL(nDeep, 6U);
 }
 
 // No bit of a signature, key, message or context is free, and no other length passes
@@ -133,11 +133,11 @@ BOOST_AUTO_TEST_CASE(shrincs_signature_sizes)
     BOOST_CHECK_EQUAL(ShrincsSignatureSize(255), SHRINCS_STATELESS_SIG_BYTES);
     BOOST_CHECK_EQUAL(ShrincsSignatureSize(254), SHRINCS_STATEFUL_SIG_BYTES_MIN);
     BOOST_CHECK_EQUAL(ShrincsSignatureSize(0), SHRINCS_STATEFUL_SIG_BYTES_MAX);
-    // a level deeper is 16 bytes more, and one more index byte at every eighth level down to the 64th
+    // a level deeper is 16 bytes more, and one more index byte at every eighth level down to the 32nd
     for (int indicator = 254; indicator > 0; indicator--) {
         const int depth = 255 - indicator;
         const size_t grow = ShrincsSignatureSize((unsigned char)(indicator - 1)) - ShrincsSignatureSize((unsigned char)indicator);
-        BOOST_CHECK_EQUAL(grow, (size_t)(depth % 8 == 0 && depth < 64 ? 17 : 16));
+        BOOST_CHECK_EQUAL(grow, (size_t)(depth % 8 == 0 && depth < 32 ? 17 : 16));
     }
     BOOST_CHECK(SHRINCS_STATEFUL_SIG_BYTES_MAX < SHRINCS_STATELESS_SIG_BYTES);
 
@@ -159,7 +159,7 @@ BOOST_AUTO_TEST_CASE(shrincs_sign_reference)
         BOOST_REQUIRE(seed.size() == SHRINCS_SEED_BYTES && sk.size() == SHRINCS_SECRETKEY_BYTES && pk.size() == SHRINCS_PUBLICKEY_BYTES);
 
         // a key of the one shape this code makes
-        if (sk[64] == 0 && sk[65] == 0) {
+        if (sk[64] == 0 && sk[65] == 1) {
             Bytes pk2(SHRINCS_PUBLICKEY_BYTES), sk2(SHRINCS_SECRETKEY_BYTES);
             ShrincsKeyGen(seed.data(), pk2.data(), sk2.data());
             BOOST_CHECK(pk2 == pk);
@@ -187,7 +187,9 @@ BOOST_AUTO_TEST_CASE(shrincs_sign_reference)
         bad[64] = 2;
         BOOST_CHECK(!ShrincsSignStateless(bad.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), NULL, other.data()));
         bad[64] = 1;
-        bad[65] = 65;
+        bad[65] = 33;
+        BOOST_CHECK(!ShrincsSignStateless(bad.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), NULL, other.data()));
+        bad[65] = 0;
         BOOST_CHECK(!ShrincsSignStateless(bad.data(), msg.data(), msg.size(), ctx.data(), ctx.size(), NULL, other.data()));
         // and none that verifies from a key whose seed does not lead to its root
         bad = sk;

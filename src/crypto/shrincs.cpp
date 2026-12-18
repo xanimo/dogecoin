@@ -30,6 +30,7 @@ const size_t XMSS_SIG = N * (TW_CHAINS + XMSS_HEIGHT);
 
 // Stateful part.
 const unsigned int TREE_HEIGHT = 255;
+const unsigned int INDEX_BITS = 32; // a leaf index is at most this wide
 const unsigned int C_CHAINS = 32;
 const unsigned int C_SUM = 240;
 const size_t C_SIG = 2 + N * C_CHAINS;
@@ -301,11 +302,11 @@ bool VerifyStateful(const unsigned char* pkSeed, const unsigned char* slRoot, co
     // indicator || R || leaf index || counter || 32 chain values || one sibling a level
     const unsigned int height = sig[0];
     const unsigned int depth = TREE_HEIGHT - height;
-    const unsigned int indexBytes = ((depth < 64 ? depth : 64) + 7) / 8;
+    const unsigned int indexBytes = ((depth < INDEX_BITS ? depth : INDEX_BITS) + 7) / 8;
     const unsigned char* R = sig + 1;
     uint64_t index = 0;
     for (unsigned int i = 0; i < indexBytes; i++) index = (index << 8) | sig[17 + i];
-    if (depth < 64 && (index >> depth) != 0) return false;
+    if (depth < INDEX_BITS && (index >> depth) != 0) return false;
     const unsigned char* wots = sig + 17 + indexBytes;
     const unsigned char* path = wots + C_SIG;
 
@@ -354,7 +355,7 @@ size_t ShrincsSignatureSize(unsigned char indicator)
 {
     if (indicator == TREE_HEIGHT) return SHRINCS_STATELESS_SIG_BYTES;
     const unsigned int depth = TREE_HEIGHT - indicator;
-    return 1 + N + ((depth < 64 ? depth : 64) + 7) / 8 + C_SIG + N * depth;
+    return 1 + N + ((depth < INDEX_BITS ? depth : INDEX_BITS) + 7) / 8 + C_SIG + N * depth;
 }
 
 bool ShrincsVerify(const unsigned char* pk, size_t pklen,
@@ -373,16 +374,19 @@ void ShrincsKeyGen(const unsigned char seed[SHRINCS_SEED_BYTES], unsigned char p
 {
     const unsigned char *skSeed = seed, *pkSeed = seed + 2 * N;
     const Hasher hash(pkSeed);
-    unsigned char slRoot[N], sfRoot[N], ends[N * C_CHAINS];
+    unsigned char slRoot[N], sfRoot[N], leaves[2 * N], ends[N * C_CHAINS];
     XmssSign(hash, slRoot, NULL, NULL, skSeed, LAYERS - 1, 0, 0);
 
-    // The stateful tree is one WOTS+C key at the root, which is never used.
-    for (unsigned int i = 0; i < C_CHAINS; i++) {
-        unsigned char* node = ends + N * i;
-        hash(node, Address(TREE_HEIGHT, 0, SF_WOTS_PRF, 0, i), skSeed, N);
-        for (unsigned int j = 0; j < CHAIN_END; j++) hash(node, Address(TREE_HEIGHT, 0, SF_WOTS_HASH, 0, i, j), node, N);
+    // The stateful tree is two WOTS+C keys under the root, which are never used.
+    for (unsigned int leaf = 0; leaf < 2; leaf++) {
+        for (unsigned int i = 0; i < C_CHAINS; i++) {
+            unsigned char* node = ends + N * i;
+            hash(node, Address(TREE_HEIGHT - 1, leaf, SF_WOTS_PRF, 1 << 16, i), skSeed, N);
+            for (unsigned int j = 0; j < CHAIN_END; j++) hash(node, Address(TREE_HEIGHT - 1, leaf, SF_WOTS_HASH, 0, i, j), node, N);
+        }
+        hash(leaves + N * leaf, Address(TREE_HEIGHT - 1, leaf, SF_WOTS_PK), ends, sizeof(ends));
     }
-    hash(sfRoot, Address(TREE_HEIGHT, 0, SF_WOTS_PK), ends, sizeof(ends));
+    hash(sfRoot, Address(TREE_HEIGHT, 0, SF_TREE), leaves, sizeof(leaves));
 
     memcpy(pk, pkSeed, N);
     memcpy(pk + N, slRoot, N);
@@ -390,7 +394,7 @@ void ShrincsKeyGen(const unsigned char seed[SHRINCS_SEED_BYTES], unsigned char p
     memcpy(sk, seed, 3 * N);
     memcpy(sk + 3 * N, slRoot, N);
     sk[4 * N] = 0;
-    sk[4 * N + 1] = 0;
+    sk[4 * N + 1] = 1;
     memcpy(sk + 4 * N + 2, sfRoot, N);
 }
 
@@ -401,8 +405,8 @@ bool ShrincsSignStateless(const unsigned char sk[SHRINCS_SECRETKEY_BYTES],
                           unsigned char sig[SHRINCS_STATELESS_SIG_BYTES])
 {
     const unsigned char *skSeed = sk, *skPrf = sk + N, *pkSeed = sk + 2 * N, *slRoot = sk + 3 * N, *sfRoot = sk + 4 * N + 2;
-    // shape 0 or 1, and a balanced tree no deeper than 64
-    if (ctxlen > SHRINCS_CONTEXT_BYTES_MAX || sk[4 * N] > 1 || (sk[4 * N] == 1 && sk[4 * N + 1] > 64)) return false;
+    // shape 0 or 1, some depth, and a balanced tree no deeper than 32
+    if (ctxlen > SHRINCS_CONTEXT_BYTES_MAX || sk[4 * N] > 1 || sk[4 * N + 1] == 0 || (sk[4 * N] == 1 && sk[4 * N + 1] > INDEX_BITS)) return false;
 
     unsigned char bound[2 + SHRINCS_CONTEXT_BYTES_MAX + N];
     bound[0] = 0;

@@ -8,8 +8,8 @@
 #include <stddef.h>
 
 /**
- * SHRINCS verification, after the draft BIP at github.com/SHRINCS/shrincs-bip
- * as of commit f6ec72bce4835a4b881a759c464c34c1aeb6d7a8. The draft is not
+ * SHRINCS verification, after draft BIP 363 at github.com/SHRINCS/shrincs-bip
+ * as of commit cd5a7f96b950672368ef55ba5f4ce85265eec27b. The draft is not
  * final: a later revision may accept different signatures.
  *
  * A key is pk_seed, sl_root and sf_root, 16 bytes each. The first signature
@@ -18,9 +18,9 @@
  * the stateful one, by a WOTS+C signature at that height of a Merkle tree.
  */
 static const size_t SHRINCS_PUBLICKEY_BYTES = 48;
-/** Stateful signatures: 18 + 514 + 16 per level for the shallowest leaf, 25 + 514 + 16 * 255 for the deepest. */
+/** Stateful signatures: 18 + 514 + 16 per level for the shallowest leaf, 21 + 514 + 16 * 255 for the deepest. */
 static const size_t SHRINCS_STATEFUL_SIG_BYTES_MIN = 548;
-static const size_t SHRINCS_STATEFUL_SIG_BYTES_MAX = 4619;
+static const size_t SHRINCS_STATEFUL_SIG_BYTES_MAX = 4615;
 static const size_t SHRINCS_STATELESS_SIG_BYTES = 5777;
 static const size_t SHRINCS_CONTEXT_BYTES_MAX = 255;
 /** sk_seed, sk_prf, pk_seed, sl_root, two bytes for the shape of the stateful tree, sf_root. */
@@ -37,9 +37,9 @@ bool ShrincsVerify(const unsigned char* pk, size_t pklen,
                    const unsigned char* sig, size_t siglen);
 
 /**
- * The key pair of a seed whose stateful tree is a single leaf, which the draft
- * writes as an unbalanced tree of depth 0. Such a key has no state to keep and
- * signs with the stateless path only.
+ * The key pair of a seed whose stateful tree is the smallest the draft allows,
+ * which is an unbalanced tree of depth 1. This code never signs with its leaves,
+ * so it keeps no state and signs with the stateless path only.
  */
 void ShrincsKeyGen(const unsigned char seed[SHRINCS_SEED_BYTES], unsigned char pk[SHRINCS_PUBLICKEY_BYTES], unsigned char sk[SHRINCS_SECRETKEY_BYTES]);
 

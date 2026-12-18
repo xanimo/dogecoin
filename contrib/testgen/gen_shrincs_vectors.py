@@ -99,8 +99,8 @@ def verification():
     lengths = [0, 1, 32, 55, 56, 64, 119, 200]
     contexts = [b'', CTX, stream('ctx7', 7), stream('ctx255', 255)]
     # stateful: shape (0 unbalanced, 1 balanced), depth and state counter
-    stateful = [(0, 1, 0), (0, 1, 1), (0, 2, 1), (0, 5, 2), (0, 5, 4), (0, 63, 31), (0, 63, 62), (0, 64, 32), (0, 64, 63),
-                (0, 65, 64), (0, 70, 35), (0, 70, 69), (0, 255, 127), (0, 255, 254), (0, 255, 255), (1, 1, 1), (1, 8, 0), (1, 8, 255)]
+    stateful = [(0, 1, 0), (0, 1, 1), (0, 2, 1), (0, 5, 2), (0, 5, 4), (0, 31, 15), (0, 31, 30), (0, 32, 16), (0, 32, 31),
+                (0, 33, 32), (0, 70, 35), (0, 70, 69), (0, 255, 127), (0, 255, 254), (0, 255, 255), (1, 1, 1), (1, 8, 0), (1, 8, 255)]
     changed = 0
     for shape, depth, ctr in stateful:
         label = 'sf-%d-%d-%d' % (shape, depth, ctr)
@@ -114,7 +114,7 @@ def verification():
             changed += 1
             changes(label, pk, msg, ctx, sig)
             depth_of_leaf = 255 - sig[0]
-            index_bytes = (min(depth_of_leaf, 64) + 7) // 8
+            index_bytes = (min(depth_of_leaf, 32) + 7) // 8
             if depth_of_leaf % 8:
                 # an index past the leaves of its level
                 s = bytearray(sig)
@@ -160,12 +160,12 @@ def verification():
         R = S.PRF_msg_sf(sk_prf, pk_seed, leaf_height, leaf_index, bound)
         digest = S.H_msg_sf(R, pk_seed, sf_root, leaf_height, leaf_index, bound)
         steps = S.base_2b(S.H_grind(pk_seed, S.WotsCGrind(leaf_height, leaf_index), digest, counter), 4, 32)
-        sig = bytes([leaf_height]) + R + leaf_index.to_bytes((min(depth, 64) + 7) // 8, 'big') + counter.to_bytes(2, 'big')
+        sig = bytes([leaf_height]) + R + leaf_index.to_bytes((min(depth, 32) + 7) // 8, 'big') + counter.to_bytes(2, 'big')
         for c in range(32):
-            secret = S.PRF(pk_seed, sk_seed, S.WotsCPrf(leaf_height, leaf_index, False, 2, c))
+            secret = S.PRF(pk_seed, sk_seed, S.WotsCPrf(leaf_height, leaf_index, 0, 2, c))
             sig += S.wots_c_chain_iter(secret, 0, steps[c], pk_seed, leaf_height, leaf_index, c)
         for level in range(depth):
-            sig += S.fxmss_node(sk_seed, (leaf_index >> level) ^ 1, leaf_height + level, pk_seed, False, 2)
+            sig += S.fxmss_node(sk_seed, (leaf_index >> level) ^ 1, leaf_height + level, pk_seed, 0, 2)
         return sig, sum(steps)
 
     msg = b'wots+c sum'
@@ -191,9 +191,9 @@ def verification():
               'where a counter\'s digits do not sum to 240, and a context of 256 bytes, which the reference code cannot be given.']
     write('shrincs.json', [header] + rows)
     valid = [r for r in rows if r[1]]
-    print('shrincs.json: %d valid, %d invalid, %d stateless valid, %d valid more than 64 levels down' % (
+    print('shrincs.json: %d valid, %d invalid, %d stateless valid, %d valid more than 32 levels down' % (
         len(valid), len(rows) - len(valid), sum(r[5].startswith('ff') for r in valid),
-        sum(int(r[5][:2], 16) < 255 - 64 for r in valid)))
+        sum(int(r[5][:2], 16) < 255 - 32 for r in valid)))
 
 
 def sha(b):
@@ -238,11 +238,11 @@ def spends():
 
 def signing():
     rows = [['SHRINCS key generation and stateless signing: seed, secret key, public key, message, context, optional randomness, '
-             'SHA256 of the signature. By ' + SOURCE + '. Keys whose secret key has a tree shape other than 00 00 come from the '
+             'SHA256 of the signature. By ' + SOURCE + '. Keys whose secret key has a tree shape other than 00 01 come from the '
              'reference key generation only.']]
     for i in range(8):
         seed = stream('sign-seed/%d' % i, 48)
-        key = S.shrincs_keygen(seed, bytes([0, 0]) if i % 3 else bytes([i % 2, 3 + i]))
+        key = S.shrincs_keygen(seed, bytes([0, 1]) if i % 3 else bytes([i % 2, 3 + i]))
         sk, pk = key
         msg = stream('sign-msg/%d' % i, [0, 32, 7][i % 3] * (1 + i % 4))
         ctx = [b'', CTX, bytes(range(255))][i % 3]
@@ -251,7 +251,7 @@ def signing():
         assert sig[0] == 255 and verdict(pk, msg, ctx, sig)
         rows.append([seed.hex(), sk.hex(), pk.hex(), msg.hex(), ctx.hex(), opt.hex() if opt else '', hashlib.sha256(sig).hexdigest()])
     write('shrincs_sign.json', rows)
-    print('shrincs_sign.json: %d signatures, %d keys of shape 00 00' % (len(rows) - 1, sum(r[1][128:132] == '0000' for r in rows[1:])))
+    print('shrincs_sign.json: %d signatures, %d keys of shape 00 01' % (len(rows) - 1, sum(r[1][128:132] == '0001' for r in rows[1:])))
 
 
 verification()
