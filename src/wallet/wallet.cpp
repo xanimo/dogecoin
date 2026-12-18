@@ -1450,6 +1450,8 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
 {
     LOCK(cs_wallet);
 
+    MarkPQUsed(*wtxIn.tx);
+
     CWalletDB walletdb(strWalletFile, "r+", fFlushOnClose);
 
     uint256 hash = wtxIn.GetHash();
@@ -2178,21 +2180,24 @@ bool CWallet::ReadPQCachedKey(const std::vector<unsigned char>& commit, const CP
     return fMade;
 }
 
-bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit)
+void CWallet::LoadPQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued)
 {
-    LOCK(cs_wallet);
+    AssertLockHeld(cs_wallet);
+    mapPQIssued[std::make_pair(alg, masterKeyID)] = nIssued;
+}
+
+bool CWallet::AddPQKey(unsigned char alg, uint32_t index, std::vector<unsigned char>& commit)
+{
+    AssertLockHeld(cs_wallet);
     CPQKeyRecord record;
     record.alg = alg;
+    record.index = index;
     record.masterKeyID = hdChain.masterKeyID;
-    // the next index of this algorithm under this master key
-    for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys)
-        if (item.second.alg == alg && item.second.masterKeyID == record.masterKeyID && item.second.index >= record.index)
-            record.index = item.second.index + 1;
-    if (record.index >> 31)
-        return false;
     std::vector<unsigned char> seckey;
+    if (index >> 31)
+        return false;
     unsigned char seed[PQ_KEYGEN_SEED_SIZE];
-    bool fMade = DerivePQKey(*this, record.masterKeyID, alg, record.index, record.pubkey, seckey, seed);
+    bool fMade = DerivePQKey(*this, record.masterKeyID, alg, index, record.pubkey, seckey, seed);
     if (fMade) {
         commit = PQCommitment(alg, record.pubkey);
         fMade = CWalletDB(strWalletFile).WritePQKey(commit, record);
@@ -2206,6 +2211,78 @@ bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& 
     if (!seckey.empty())
         memory_cleanse(seckey.data(), seckey.size());
     return fMade;
+}
+
+bool CWallet::TopUpPQKeys()
+{
+    LOCK(cs_wallet);
+    if (IsLocked() || hdChain.masterKeyID.IsNull())
+        return false;
+    const Consensus::Params& consensus = Params().GetConsensus(0);
+    if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
+        return true;
+    const uint64_t nAhead = std::max<int64_t>(GetArg("-pqlookahead", DEFAULT_PQ_LOOKAHEAD), 0);
+    static const unsigned char algs[] = {PQ_ALG_FALCON512, PQ_ALG_SPHINCS128S, PQ_ALG_MLDSA44, PQ_ALG_SHRINCS, PQ_ALG_MLDSA87};
+    for (unsigned char alg : algs) {
+        if ((alg == PQ_ALG_FALCON512 && !consensus.fCheckSigPQFalcon) || (alg == PQ_ALG_SHRINCS && !consensus.fCheckSigPQShrincs))
+            continue;
+        std::map<std::pair<unsigned char, CKeyID>, uint32_t>::const_iterator it = mapPQIssued.find(std::make_pair(alg, hdChain.masterKeyID));
+        const uint64_t nIssued = it == mapPQIssued.end() ? 0 : it->second;
+        std::set<uint32_t> setHave;
+        for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys)
+            if (item.second.alg == alg && item.second.masterKeyID == hdChain.masterKeyID)
+                setHave.insert(item.second.index);
+        std::vector<unsigned char> commit;
+        for (uint64_t index = nIssued; index < nIssued + nAhead && !(index >> 31); index++)
+            if (!setHave.count((uint32_t)index) && !AddPQKey(alg, (uint32_t)index, commit))
+                return false;
+    }
+    return true;
+}
+
+bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fIssue)
+{
+    LOCK(cs_wallet);
+    const std::pair<unsigned char, CKeyID> key(alg, hdChain.masterKeyID);
+    const uint32_t nIssued = mapPQIssued.count(key) ? mapPQIssued[key] : 0;
+    bool fHave = false;
+    for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys) {
+        if (item.second.alg == alg && item.second.masterKeyID == key.second && item.second.index == nIssued) {
+            commit = item.first;
+            fHave = true;
+        }
+    }
+    // not derived ahead: a locked wallet has no next key
+    if (!fHave && !AddPQKey(alg, nIssued, commit))
+        return false;
+    if (!fIssue)
+        return true;
+    if (!CWalletDB(strWalletFile).WritePQIssued(alg, key.second, nIssued + 1))
+        return false;
+    mapPQIssued[key] = nIssued + 1;
+    TopUpPQKeys();
+    return true;
+}
+
+void CWallet::MarkPQUsed(const CTransaction& tx)
+{
+    AssertLockHeld(cs_wallet);
+    bool fMoved = false;
+    for (const CTxOut& txout : tx.vout) {
+        std::vector<unsigned char> commit;
+        if (!IsMinePQ(txout.scriptPubKey, commit))
+            continue;
+        const CPQKeyRecord& record = mapPQKeys[commit];
+        const std::pair<unsigned char, CKeyID> key(record.alg, record.masterKeyID);
+        if (mapPQIssued.count(key) && record.index < mapPQIssued[key])
+            continue;
+        if (!CWalletDB(strWalletFile).WritePQIssued(key.first, key.second, record.index + 1))
+            continue;
+        mapPQIssued[key] = record.index + 1;
+        fMoved = true;
+    }
+    if (fMoved)
+        TopUpPQKeys();
 }
 
 bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const
@@ -3400,6 +3477,23 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                 }
 
                 const CAmount nChange = nValueIn - nValueToSelect;
+                bool fPQChange = false;
+                CScript scriptPQChange;
+                if (nChange > 0 && !(coinControl && !boost::get<CNoDestination>(&coinControl->destChange))) {
+                    for (const auto& coin : setCoins) {
+                        std::vector<unsigned char> vchSpent, vchChange;
+                        if (!IsMinePQ(coin.first->tx->vout[coin.second].scriptPubKey, vchSpent))
+                            continue;
+                        // not given out here: the output counts it once the transaction is in the wallet
+                        if (!GetNewPQCommitment(vchSpent[0], vchChange, false)) {
+                            strFailReason = _("No post-quantum key for the change, please unlock the wallet");
+                            return false;
+                        }
+                        const Consensus::Params& pqConsensus = Params().GetConsensus(0);
+                        fPQChange = PQOutputScript(vchChange, pqConsensus.fCheckSigPQFalcon, pqConsensus.fCheckSigPQShrincs, scriptPQChange);
+                        break;
+                    }
+                }
                 if (nChange > 0)
                 {
                     // Fill a vout to ourself
@@ -3410,6 +3504,10 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                     // coin control: send change to custom address
                     if (coinControl && !boost::get<CNoDestination>(&coinControl->destChange))
                         scriptChange = GetScriptForDestination(coinControl->destChange);
+
+                    // post-quantum coins leave no change under an ECDSA key: it goes to the next key of the first one's algorithm
+                    else if (fPQChange)
+                        scriptChange = scriptPQChange;
 
                     // no coin control: send change to newly generated address
                     else
@@ -3989,6 +4087,7 @@ bool CWallet::TopUpKeyPool(unsigned int kpSize)
             LogPrintf("keypool added key %d, size=%u\n", nEnd, setKeyPool.size());
         }
     }
+    TopUpPQKeys();
     return true;
 }
 
@@ -4500,6 +4599,7 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
 {
     std::string strUsage = HelpMessageGroup(_("Wallet options:"));
     strUsage += HelpMessageOpt("-disablewallet", _("Do not load the wallet and disable wallet RPC calls"));
+    strUsage += HelpMessageOpt("-pqlookahead=<n>", strprintf(_("Derive <n> post-quantum keys of each algorithm ahead of the last one given out or paid, so that a restored wallet finds their outputs (default: %u)"), DEFAULT_PQ_LOOKAHEAD));
     strUsage += HelpMessageOpt("-keypool=<n>", strprintf(_("Set key pool size to <n> (default: %u)"), DEFAULT_KEYPOOL_SIZE));
     strUsage += HelpMessageOpt("-discardthreshold=<amt>", strprintf(_("The minimum transaction output size (in %s) used to validate wallet transactions and discard change (to fee) (default: %s)"),
                                                                     CURRENCY_UNIT, FormatMoney(DEFAULT_DISCARD_THRESHOLD)));
@@ -4652,6 +4752,9 @@ EXPERIMENTAL_FEATURE
     LogPrintf(" wallet      %15dms\n", GetTimeMillis() - nStart);
 
     RegisterValidationInterface(walletInstance);
+
+    // the keys ahead have to be there before a scan looks for their outputs
+    walletInstance->TopUpPQKeys();
 
     CBlockIndex *pindexRescan = chainActive.Tip();
     if (GetBoolArg("-rescan", false))
