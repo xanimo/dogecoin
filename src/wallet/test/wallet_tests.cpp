@@ -5,6 +5,8 @@
 
 #include "txmempool.h"
 #include "wallet/wallet.h"
+#include "pqkeys.h"
+#include "script/script.h"
 
 #include <set>
 #include <stdint.h>
@@ -625,6 +627,81 @@ BOOST_FIXTURE_TEST_CASE(derive_new_child_key_test, WalletTestingSetup)
     // Verify the child public key matches the expected value
     std::string derivedPubKeyHex = HexStr(childPubKey.begin(), childPubKey.end());
     BOOST_CHECK_EQUAL(derivedPubKeyHex, expectedPubKeyHex);
+}
+#endif
+
+// The key pair of an algorithm at m/44'/3'/alg'/0'/0'/index' of a post-quantum master node
+static std::vector<unsigned char> PQKeyAt(const CPQExtKey& master, unsigned char alg, uint32_t index, std::vector<unsigned char>& seckey)
+{
+    CPQExtKey node;
+    BOOST_REQUIRE(PQHDPath(master, strprintf("m/44'/3'/%u'/0'/0'/%u'", alg, index), node));
+    unsigned char seed[PQ_KEYGEN_SEED_SIZE];
+    PQHDKeySeed(node, alg, seed);
+    std::vector<unsigned char> pubkey;
+    BOOST_REQUIRE(PQKeyFromSeed(alg, seed, pubkey, seckey));
+    return pubkey;
+}
+
+BOOST_FIXTURE_TEST_CASE(pq_key_path, WalletTestingSetup)
+{
+    CWallet* wallet = pwalletMain;
+    LOCK(wallet->cs_wallet);
+    BOOST_REQUIRE(wallet->SetHDMasterKey(wallet->GenerateNewHDMasterKey()));
+    CKey key;
+    BOOST_REQUIRE(wallet->GetKey(wallet->GetHDChain().masterKeyID, key));
+    CPQExtKey master;
+    BOOST_REQUIRE(PQHDMaster(key.begin(), key.size(), master));
+
+    for (uint32_t index = 0; index < 2; index++) {
+        std::vector<unsigned char> commit, pubkey, seckey, expected;
+        BOOST_REQUIRE(wallet->GetNewPQCommitment(PQ_ALG_MLDSA44, commit));
+        BOOST_CHECK(commit == PQCommitment(PQ_ALG_MLDSA44, PQKeyAt(master, PQ_ALG_MLDSA44, index, expected)));
+        BOOST_REQUIRE(wallet->GetPQKey(commit, pubkey, seckey));
+        BOOST_CHECK(seckey == expected);
+        // only an encrypted wallet caches a key
+        BOOST_CHECK(!wallet->HavePQCachedKey(commit));
+    }
+}
+
+#ifdef USE_BIP39
+BOOST_FIXTURE_TEST_CASE(pq_key_bip39_seed, WalletTestingSetup)
+{
+    CWallet* wallet = pwalletMain;
+    LOCK(wallet->cs_wallet);
+    const MNEMONIC mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    const PASS passphrase = "test";
+    const PASS extraWord = "extra";
+    const KEY_PATH keyPath = "m/44'/3'/0'/0";
+    wallet->GenerateBip39MasterKey(mnemonic, passphrase, extraWord, keyPath);
+
+    // the 64-byte seed, passphrase included, is the input of the post-quantum tree as of the secp256k1 one
+    SEED seed, seedNoPass;
+    BOOST_REQUIRE_EQUAL(seedFromMnemonic(mnemonic, extraWord, seed), 0);
+    BOOST_REQUIRE_EQUAL(seedFromMnemonic(mnemonic, "", seedNoPass), 0);
+    CPQExtKey master, masterNoPass;
+    BOOST_REQUIRE(PQHDMaster(seed, sizeof(seed), master));
+    BOOST_REQUIRE(PQHDMaster(seedNoPass, sizeof(seedNoPass), masterNoPass));
+
+    const unsigned char algs[] = {PQ_ALG_FALCON512, PQ_ALG_SPHINCS128S, PQ_ALG_MLDSA44, PQ_ALG_SHRINCS, PQ_ALG_MLDSA87};
+    std::vector<std::vector<unsigned char> > commits;
+    for (const unsigned char alg : algs) {
+        std::vector<unsigned char> commit, pubkey, seckey, expected, other;
+        BOOST_REQUIRE(wallet->GetNewPQCommitment(alg, commit));
+        BOOST_CHECK(commit == PQCommitment(alg, PQKeyAt(master, alg, 0, expected)));
+        BOOST_CHECK(commit != PQCommitment(alg, PQKeyAt(masterNoPass, alg, 0, other)));
+        // the cached record gives the same key back
+        BOOST_CHECK(wallet->HavePQCachedKey(commit));
+        BOOST_REQUIRE(wallet->GetPQKey(commit, pubkey, seckey));
+        BOOST_CHECK(PQCommitment(alg, pubkey) == commit);
+        BOOST_CHECK(seckey == expected);
+        commits.push_back(commit);
+    }
+
+    // and nothing while the wallet is locked
+    BOOST_REQUIRE(wallet->Lock());
+    std::vector<unsigned char> pubkey, seckey;
+    BOOST_CHECK(!wallet->GetPQKey(commits[0], pubkey, seckey));
+    BOOST_CHECK(wallet->HavePQCommitment(commits[0]));
 }
 #endif
 
