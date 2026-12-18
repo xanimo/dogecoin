@@ -47,8 +47,9 @@ static const std::string PQ_SIG_CONTEXT = "dogecoin-checksigpq-v1";
 // ML-DSA-44 commitment, which costs about three, or a push that names no algorithm, which costs nothing.
 static const unsigned int PQ_SPHINCS128S_SIGOPS = 20;
 static const unsigned int PQ_MLDSA44_SIGOPS = 3;
-// A SHRINCS key can always sign with SLH-DSA over 5 layers, which costs about 14.
-static const unsigned int PQ_SHRINCS_SIGOPS = 14;
+// A SHRINCS key can always sign with SLH-DSA over 5 layers. That costs about 12 and up to
+// about 15 for a signer that picks the path with the longest chains.
+static const unsigned int PQ_SHRINCS_SIGOPS = 16;
 // An ML-DSA-87 verify costs about eight.
 static const unsigned int PQ_MLDSA87_SIGOPS = 8;
 

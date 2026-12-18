@@ -1096,6 +1096,7 @@ BOOST_AUTO_TEST_CASE(shrincs)
         BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_SHRINCS_SIGOPS);
         BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, false), 0U);
         BOOST_CHECK(PQ_SHRINCS_SIGOPS != PQ_SPHINCS128S_SIGOPS);
+        BOOST_CHECK_EQUAL(PQ_SHRINCS_SIGOPS, 16U);
         // the signature is over the digest under the context, and the hash type is not part of it
         const uint256 hash = s.Hash(s.redeemScript, s.shrincsSig.back());
         BOOST_CHECK(ShrincsVerify(s.pubkey.data(), s.pubkey.size(), hash.begin(), 32, (const unsigned char*)PQ_SIG_CONTEXT.data(), PQ_SIG_CONTEXT.size(),
