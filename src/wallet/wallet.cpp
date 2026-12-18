@@ -2101,7 +2101,8 @@ static bool PQMasterNode(const CWallet& wallet, const CKeyID& masterKeyID, CPQEx
 }
 
 // The key of an algorithm at an index: m/44'/3'/alg'/0'/0'/index' from the master node, every step hardened.
-static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey)
+// seed is what the key pair is generated from, and the caller wipes it.
+static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey, unsigned char seed[PQ_KEYGEN_SEED_SIZE])
 {
     const uint32_t steps[] = {BIP44_PURPOSE_VALUE, BIP44_COIN_TYPE_VALUE, alg, BIP44_ACCOUNT_VALUE, BIP44_EXTERNAL_CHAIN_VALUE, index};
     CPQExtKey node, child;
@@ -2113,9 +2114,66 @@ static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsign
         memcpy(node.key, child.key, sizeof(node.key));
         memcpy(node.chaincode, child.chaincode, sizeof(node.chaincode));
     }
-    unsigned char seed[PQ_KEYGEN_SEED_SIZE];
     PQHDKeySeed(node, alg, seed);
-    const bool fMade = PQKeyFromSeed(alg, seed, pubkey, seckey);
+    return PQKeyFromSeed(alg, seed, pubkey, seckey);
+}
+
+// The first byte of a cached record: the seed the key pair is generated from follows, or the secret key.
+static const unsigned char PQ_CACHE_SEED = 0;
+static const unsigned char PQ_CACHE_SECKEY = 1;
+
+void CWallet::LoadPQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted)
+{
+    AssertLockHeld(cs_wallet);
+    mapPQCachedKeys[commit] = vchCrypted;
+}
+
+bool CWallet::HavePQCachedKey(const std::vector<unsigned char>& commit) const
+{
+    LOCK(cs_wallet);
+    return mapPQCachedKeys.count(commit) != 0;
+}
+
+bool CWallet::WritePQCachedKey(const std::vector<unsigned char>& commit, unsigned char alg, const unsigned char* seed, const std::vector<unsigned char>& seckey) const
+{
+    // Falcon-512 key generation is the slow one, so its secret key is kept. ML-DSA reads 32 bytes of the seed.
+    CKeyingMaterial plain;
+    if (alg == PQ_ALG_FALCON512) {
+        plain.push_back(PQ_CACHE_SECKEY);
+        plain.insert(plain.end(), seckey.begin(), seckey.end());
+    } else {
+        plain.push_back(PQ_CACHE_SEED);
+        plain.insert(plain.end(), seed, seed + ((alg == PQ_ALG_MLDSA44 || alg == PQ_ALG_MLDSA87) ? 32 : PQ_KEYGEN_SEED_SIZE));
+    }
+    const uint256 check = Hash(plain.begin(), plain.end());
+    plain.insert(plain.end(), check.begin(), check.begin() + 4);
+    std::vector<unsigned char> vchCrypted;
+    if (!EncryptRecord(plain, Hash(commit.begin(), commit.end()), vchCrypted) || !CWalletDB(strWalletFile).WritePQCachedKey(commit, vchCrypted))
+        return false;
+    mapPQCachedKeys[commit] = vchCrypted;
+    return true;
+}
+
+bool CWallet::ReadPQCachedKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const
+{
+    std::map<std::vector<unsigned char>, std::vector<unsigned char> >::const_iterator it = mapPQCachedKeys.find(commit);
+    CKeyingMaterial plain;
+    if (it == mapPQCachedKeys.end() || !DecryptRecord(it->second, Hash(commit.begin(), commit.end()), plain) || plain.size() < 5)
+        return false;
+    const uint256 check = Hash(plain.begin(), plain.end() - 4);
+    if (memcmp(check.begin(), &plain[plain.size() - 4], 4) != 0)
+        return false;
+    const size_t nSecret = plain.size() - 5;
+    if (plain[0] == PQ_CACHE_SECKEY && record.alg == PQ_ALG_FALCON512) {
+        pubkey = record.pubkey;
+        seckey.assign(plain.begin() + 1, plain.end() - 4);
+        return true;
+    }
+    if (plain[0] != PQ_CACHE_SEED || nSecret > PQ_KEYGEN_SEED_SIZE)
+        return false;
+    unsigned char seed[PQ_KEYGEN_SEED_SIZE] = {0};
+    memcpy(seed, &plain[1], nSecret);
+    const bool fMade = PQKeyFromSeed(record.alg, seed, pubkey, seckey) && pubkey == record.pubkey;
     memory_cleanse(seed, sizeof(seed));
     return fMade;
 }
@@ -2133,14 +2191,21 @@ bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& 
     if (record.index >> 31)
         return false;
     std::vector<unsigned char> seckey;
-    if (!DerivePQKey(*this, record.masterKeyID, alg, record.index, record.pubkey, seckey))
-        return false;
-    memory_cleanse(seckey.data(), seckey.size());
-    commit = PQCommitment(alg, record.pubkey);
-    if (!CWalletDB(strWalletFile).WritePQKey(commit, record))
-        return false;
-    mapPQKeys[commit] = record;
-    return true;
+    unsigned char seed[PQ_KEYGEN_SEED_SIZE];
+    bool fMade = DerivePQKey(*this, record.masterKeyID, alg, record.index, record.pubkey, seckey, seed);
+    if (fMade) {
+        commit = PQCommitment(alg, record.pubkey);
+        fMade = CWalletDB(strWalletFile).WritePQKey(commit, record);
+    }
+    if (fMade) {
+        mapPQKeys[commit] = record;
+        if (IsCrypted())
+            WritePQCachedKey(commit, alg, seed, seckey);
+    }
+    memory_cleanse(seed, sizeof(seed));
+    if (!seckey.empty())
+        memory_cleanse(seckey.data(), seckey.size());
+    return fMade;
 }
 
 bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const
@@ -2149,8 +2214,15 @@ bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<uns
     std::map<std::vector<unsigned char>, CPQKeyRecord>::const_iterator it = mapPQKeys.find(commit);
     if (it == mapPQKeys.end())
         return false;
-    // the derived key must be the one that was given out
-    return DerivePQKey(*this, it->second.masterKeyID, it->second.alg, it->second.index, pubkey, seckey) && pubkey == it->second.pubkey;
+    if (ReadPQCachedKey(commit, it->second, pubkey, seckey))
+        return true;
+    // the derived key must be the one that was given out. A wallet encrypted since then has no cached record of it yet.
+    unsigned char seed[PQ_KEYGEN_SEED_SIZE];
+    const bool fMade = DerivePQKey(*this, it->second.masterKeyID, it->second.alg, it->second.index, pubkey, seckey, seed) && pubkey == it->second.pubkey;
+    if (fMade && IsCrypted())
+        WritePQCachedKey(commit, it->second.alg, seed, seckey);
+    memory_cleanse(seed, sizeof(seed));
+    return fMade;
 }
 
 bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent) const

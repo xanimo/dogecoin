@@ -405,6 +405,18 @@ bool CCryptoKeyStore::GetBip39Mnemonic(const CKeyID &address, std::string& mnemo
 }
 #endif
 
+bool CCryptoKeyStore::EncryptRecord(const CKeyingMaterial& vchSecret, const uint256& nIV, std::vector<unsigned char>& vchCrypted) const
+{
+    LOCK(cs_KeyStore);
+    return IsCrypted() && !vMasterKey.empty() && EncryptSecret(vMasterKey, vchSecret, nIV, vchCrypted);
+}
+
+bool CCryptoKeyStore::DecryptRecord(const std::vector<unsigned char>& vchCrypted, const uint256& nIV, CKeyingMaterial& vchSecret) const
+{
+    LOCK(cs_KeyStore);
+    return IsCrypted() && !vMasterKey.empty() && DecryptSecret(vMasterKey, vchCrypted, nIV, vchSecret);
+}
+
 bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
 {
     {
