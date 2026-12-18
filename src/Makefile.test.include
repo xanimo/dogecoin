@@ -109,6 +109,7 @@ BITCOIN_TESTS =\
   test/DoS_tests.cpp \
   test/dogecoin_tests.cpp \
   test/checksigpq_tests.cpp \
+  test/pqkeys_tests.cpp \
   test/falcon_tests.cpp \
   test/falcon512_fft_tests.cpp \
   test/falcon512_fpr_tests.cpp \

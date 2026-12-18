@@ -95,6 +95,8 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "createrawtransaction", 2, "locktime" },
     { "signrawtransaction", 1, "prevtxs" },
     { "pqsignrawtransaction", 1, "n" },
+    { "pqcommitments", 3, "count" },
+    { "pqcommitments", 4, "start" },
     { "signrawtransaction", 2, "privkeys" },
     { "sendrawtransaction", 1, "allowhighfees" },
     { "fundrawtransaction", 1, "options" },
