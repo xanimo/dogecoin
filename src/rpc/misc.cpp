@@ -188,10 +188,11 @@ UniValue validateaddress(const JSONRPCRequest& request)
     std::vector<unsigned char> vchPQCommit;
     if (DecodePQAddress(Params().PQHRP(), request.params[0].get_str(), vchPQCommit)) {
         // an address of an output locked to a post-quantum key, valid for an algorithm this chain accepts
+        // and not before the opcode is enforced, when anyone could spend the output
         const Consensus::Params& consensus = Params().GetConsensus(0);
         CScript scriptPubKey;
         UniValue ret(UniValue::VOBJ);
-        const bool fAccepted = Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ && PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, scriptPubKey);
+        const bool fAccepted = IsCheckSigPQEnabled(chainActive.Tip(), Params()) && PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, scriptPubKey);
         ret.pushKV("isvalid", fAccepted);
         if (fAccepted) {
             ret.pushKV("address", EncodePQAddress(Params().PQHRP(), vchPQCommit));

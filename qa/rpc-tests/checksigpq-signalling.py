@@ -82,12 +82,15 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
         # nothing is enforced until the lock-in period ends
         signaller.generate(LOCK_IN - 3)
         assert "NOPx reserved for soft-fork upgrades" in self.refusal(signaller, tx)
+        address = signaller.pqkeygen('mldsa44')['pqaddress']
+        assert_equal(signaller.validateaddress(address), {'isvalid': False})
         signaller.generate(1)
 
         # and then the opcode is enforced on both nodes
         self.sync_all()
         for node in self.nodes:
             assert "Key commitment reserved for soft-fork upgrades" in self.refusal(node, tx)
+            assert_equal(node.validateaddress(address)['isvalid'], True)
 
 
 if __name__ == '__main__':
