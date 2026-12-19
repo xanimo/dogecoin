@@ -487,6 +487,9 @@ UniValue getnewpqaddress(const JSONRPCRequest& request)
     else throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs");
     if ((alg == PQ_ALG_FALCON512 && !consensus.fCheckSigPQFalcon) || (alg == PQ_ALG_SHRINCS && !consensus.fCheckSigPQShrincs))
         throw JSONRPCError(RPC_MISC_ERROR, "Algorithm not accepted on this chain");
+    // before then anyone could spend what the address is paid
+    if (!IsCheckSigPQEnabled(chainActive.Tip(), Params()))
+        throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enforced yet");
     if (!pwalletMain->IsHDEnabled())
         throw JSONRPCError(RPC_WALLET_ERROR, "This wallet has no HD seed to derive the key from");
 
