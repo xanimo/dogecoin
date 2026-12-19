@@ -150,6 +150,7 @@ testScripts = [
     'pqrescue.py',
     'pqrescue-falcon.py',
     'pqrescue-published.py',
+    'pqrescue-unindexed.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',

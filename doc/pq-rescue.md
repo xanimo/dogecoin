@@ -75,9 +75,11 @@ from that block anyone can make a claim that verifies, so the first would be
 whoever's is first, and a claim to their own script would leave the owner one
 valid spend, which pays them. an x on chain with no claim before it is spent as
 it always was. x is on chain when an input gives it for a hashed output, when
-it is a key pushed in a redeem script given that way, or when it is a key of a
-pay-to-pubkey or bare multisig output. a key on chain in one form puts its
-compressed, uncompressed and hybrid forms on chain.
+it is a key pushed in a redeem script given that way, or when it is a valid
+public key pushed in any scriptSig or any output script. the last covers a key
+of a pay-to-pubkey or bare multisig output and a key pushed beside a redeem
+script that hashes it, as an HTLC or a wrapped key hash does. a key on chain in
+one form puts its compressed, uncompressed and hybrid forms on chain.
 
 rule 3 binds the claim to a destination, not to one transaction. the claim
 therefore covers every output locked by x, including ones that arrive after it,
@@ -122,7 +124,9 @@ are on chain today.
 
 an x that has left the wallet without reaching the chain is public and the
 node cannot tell: an extended public key given to a server, a key in a signed
-message, a redeem script shared with cosigners. whoever has it can make the
+message, a redeem script shared with cosigners, a key reused on another chain,
+and a redeem script rebuilt from keys that are each on chain, which for a
+multisig of reused keys is a guess over their order. whoever has it can make the
 first claim, to a script of their own, and the owner's outputs are then spent
 only to that script. it takes no quantum computer. the owner's claim has to be
 first. the measurement above cannot see these.

@@ -22,6 +22,7 @@
 #include "policy/policy.h"
 #include "pow.h"
 #include "pqrescue.h"
+#include "pubkey.h"
 #include "primitives/block.h"
 #include "primitives/pureheader.h"
 #include "primitives/transaction.h"
@@ -3525,6 +3526,18 @@ static void PQPublish(const std::vector<unsigned char>& x, std::set<uint160>& se
         setPublished.insert(Hash160(form));
 }
 
+/** Every push of a script that is a valid public key, in all three of its forms */
+static void PQPublishKeyPushes(const CScript& script, std::set<uint160>& setPublished)
+{
+    CScript::const_iterator pc = script.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> push;
+    while (pc < script.end() && script.GetOp(pc, opcode, push)) {
+        if ((push.size() == 33 || push.size() == 65) && CPubKey(push).IsFullyValid())
+            PQPublish(push, setPublished);
+    }
+}
+
 /**
  * What a transaction puts on chain that a claim could be made from: the key or redeem script
  * its inputs give for a hashed output, the keys pushed in such a redeem script, and the keys
@@ -3535,6 +3548,8 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, s
     txnouttype type;
     std::vector<std::vector<unsigned char> > vSolutions;
     for (const CTxOut& txout : tx.vout) {
+        // a key pushed in any output script is public, whatever the template
+        PQPublishKeyPushes(txout.scriptPubKey, setPublished);
         if (!Solver(txout.scriptPubKey, type, vSolutions))
             continue;
         if (type == TX_PUBKEY)
@@ -3546,6 +3561,9 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, s
     if (tx.IsCoinBase())
         return;
     for (const CTxIn& txin : tx.vin) {
+        // a key pushed in any scriptSig is public, whatever the output it spends: a key pushed
+        // beside a redeem script that hashes it, as an HTLC or a wrapped key hash does, included
+        PQPublishKeyPushes(txin.scriptSig, setPublished);
         if (!Solver(inputs.GetOutputFor(txin).scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
             continue;
         std::vector<unsigned char> x;
@@ -4189,7 +4207,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex2", fPQClaimIndexed);
+    pblocktree->ReadFlag("pqclaimindex3", fPQClaimIndexed);
     // A block connected by a binary without the index leaves the tip off the chain last indexed.
     BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
     if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
@@ -4466,7 +4484,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     pblocktree->WriteFlag("txindex", fTxIndex);
     // Claims are indexed from the first block connected, so the index covers the chain.
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
-    pblocktree->WriteFlag("pqclaimindex2", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex3", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)
