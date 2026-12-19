@@ -192,6 +192,7 @@ testScripts = [
     'silentpayments-encrypt.py',
     'silentpayments-live-enable.py',
     'silentpayments-mixed-keys.py',
+    'silentpayments-malleated.py',
     'silentpayments-reorg-mark.py',
     'silentpayments-locked-first.py',
     'silentpayments-spec.py',
