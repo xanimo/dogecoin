@@ -3478,6 +3478,11 @@ static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParam
     }
     bool fLatched = pindex != NULL && pindex->nHeight >= base.nCheckSigPQStartHeight && pindex->fCheckSigPQLatched;
 
+    // The count for each block is the count for its parent, plus the block, less the one that
+    // leaves the window. Only the first is counted over a whole window, so a chain far above the
+    // start height on which nothing signals costs one step a block and not one window a block.
+    int nFound = -1;
+    int nWindow = 0;
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vTodo.rbegin(); it != vTodo.rend(); ++it) {
         // Past the expiry height signalling that has not activated the rule no longer can.
         const bool fExpired = base.nCheckSigPQExpiryHeight > 0 && (*it)->nHeight + 1 >= base.nCheckSigPQExpiryHeight;
@@ -3485,13 +3490,22 @@ static bool IsCheckSigPQLatched(const CBlockIndex* pindexPrev, const CChainParam
             // IsSuperMajority compares versions as numbers, which would make
             // this flag a vote for every lower one, so count the flag itself
             const Consensus::Params& params = chainparams.GetConsensus((*it)->nHeight);
-            int nFound = 0;
-            const CBlockIndex* pwalk = *it;
-            // blocks below the start height are not counted
-            for (int i = 0; i < params.nMajorityWindow && nFound < params.nDeploymentThreshold && pwalk != NULL && pwalk->nHeight >= base.nCheckSigPQStartHeight; i++) {
-                if (pwalk->GetBaseVersion() & base.nCheckSigPQSignalFlag)
+            if (nFound >= 0 && params.nMajorityWindow == nWindow) {
+                if ((*it)->GetBaseVersion() & base.nCheckSigPQSignalFlag)
                     ++nFound;
-                pwalk = pwalk->pprev;
+                // blocks below the start height are not counted
+                const int nLeaving = (*it)->nHeight - nWindow;
+                if (nLeaving >= base.nCheckSigPQStartHeight && ((*it)->GetAncestor(nLeaving)->GetBaseVersion() & base.nCheckSigPQSignalFlag))
+                    --nFound;
+            } else {
+                nWindow = params.nMajorityWindow;
+                nFound = 0;
+                const CBlockIndex* pwalk = *it;
+                for (int i = 0; i < nWindow && pwalk != NULL && pwalk->nHeight >= base.nCheckSigPQStartHeight; i++) {
+                    if (pwalk->GetBaseVersion() & base.nCheckSigPQSignalFlag)
+                        ++nFound;
+                    pwalk = pwalk->pprev;
+                }
             }
             fLatched = nFound >= params.nDeploymentThreshold;
         }
