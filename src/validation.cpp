@@ -95,7 +95,8 @@ CTxMemPool mempool(::minRelayTxFeeRate);
  * in the last Consensus::Params::nMajorityWindow blocks, starting at pstart and going backwards.
  */
 static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams);
-static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex);
+static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, std::set<uint160>& setPublished);
+static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const std::set<uint160>& setPublished);
 static void CheckBlockIndex(const Consensus::Params& consensusParams);
 
 /** Constant stuff for coinbase transactions we create: */
@@ -1963,6 +1964,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     blockundo.vtxundo.reserve(block.vtx.size() - 1);
     std::vector<PrecomputedTransactionData> txdata;
     txdata.reserve(block.vtx.size()); // Required so that pointers to individual PrecomputedTransactionData don't get invalidated
+    std::set<uint160> setPQPublished;
     for (unsigned int i = 0; i < block.vtx.size(); i++)
     {
         const CTransaction &tx = *(block.vtx[i]);
@@ -1991,6 +1993,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
 
         if (!CheckPQRescue(tx, view, pindex->pprev, chainparams, state, false))
             return error("ConnectBlock(): %s", state.GetRejectReason());
+        // read before the inputs are spent out of the view
+        if (!fJustCheck && chainparams.GetConsensus(0).fPQClaimIndex)
+            PQPublished(tx, view, setPQPublished);
 
         // GetTransactionSigOpCost counts 3 types of sigops:
         // * legacy (always)
@@ -2041,7 +2046,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     if (fJustCheck)
         return true;
 
-    if (chainparams.GetConsensus(0).fPQClaimIndex && !WritePQClaims(block, pindex))
+    if (chainparams.GetConsensus(0).fPQClaimIndex && !WritePQClaims(block, pindex, setPQPublished))
         return AbortNode(state, "Failed to write claim index");
 
     // Write undo information to disk
@@ -3490,10 +3495,112 @@ struct CPQClaimKey {
 };
 }
 
-static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
+/** A key or script on chain, by its HASH160, in the order of the claims and read as they are */
+struct CPQPublishedKey {
+    uint160 hash;
+    uint32_t nHeight;
+    uint256 hashBlock;
+
+    template <typename Stream> void Serialize(Stream& s) const {
+        ser_writedata8(s, 'k');
+        s.write((const char*)hash.begin(), 20);
+        for (int shift = 24; shift >= 0; shift -= 8)
+            ser_writedata8(s, (nHeight >> shift) & 0xff);
+        s.write((const char*)hashBlock.begin(), 32);
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        if (ser_readdata8(s) != 'k')
+            throw std::ios_base::failure("not a published key");
+        s.read((char*)hash.begin(), 20);
+        nHeight = 0;
+        for (int i = 0; i < 4; i++)
+            nHeight = (nHeight << 8) | ser_readdata8(s);
+        s.read((char*)hashBlock.begin(), 32);
+    }
+};
+
+static void PQPublish(const std::vector<unsigned char>& x, std::set<uint160>& setPublished)
+{
+    for (const std::vector<unsigned char>& form : PQKeyForms(x))
+        setPublished.insert(Hash160(form));
+}
+
+/**
+ * What a transaction puts on chain that a claim could be made from: the key or redeem script
+ * its inputs give for a hashed output, the keys pushed in such a redeem script, and the keys
+ * of its pay-to-pubkey and bare multisig outputs.
+ */
+static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, std::set<uint160>& setPublished)
+{
+    txnouttype type;
+    std::vector<std::vector<unsigned char> > vSolutions;
+    for (const CTxOut& txout : tx.vout) {
+        if (!Solver(txout.scriptPubKey, type, vSolutions))
+            continue;
+        if (type == TX_PUBKEY)
+            PQPublish(vSolutions[0], setPublished);
+        else if (type == TX_MULTISIG)
+            for (size_t i = 1; i + 1 < vSolutions.size(); i++)
+                PQPublish(vSolutions[i], setPublished);
+    }
+    if (tx.IsCoinBase())
+        return;
+    for (const CTxIn& txin : tx.vin) {
+        if (!Solver(inputs.GetOutputFor(txin).scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
+            continue;
+        std::vector<unsigned char> x;
+        opcodetype opcode;
+        bool fParsed = true;
+        for (CScript::const_iterator pc = txin.scriptSig.begin(); fParsed && pc < txin.scriptSig.end();)
+            fParsed = txin.scriptSig.GetOp(pc, opcode, x);
+        if (!fParsed || Hash160(x) != uint160(vSolutions[0]))
+            continue;
+        PQPublish(x, setPublished);
+        if (type != TX_SCRIPTHASH)
+            continue;
+        const CScript redeem(x.begin(), x.end());
+        std::vector<unsigned char> push;
+        for (CScript::const_iterator pc = redeem.begin(); pc < redeem.end() && redeem.GetOp(pc, opcode, push);)
+            if (push.size() == 33 || push.size() == 65)
+                PQPublish(push, setPublished);
+    }
+}
+
+/** The height x was first on chain at, on the chain ending at pindexPrev, or -1 */
+static int PQPublishedHeight(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev)
+{
+    CPQPublishedKey key;
+    key.hash = Hash160(x);
+    key.nHeight = 0;
+    const uint160 hash = key.hash;
+
+    std::unique_ptr<CDBIterator> it(pblocktree->NewIterator());
+    for (it->Seek(key); it->Valid(); it->Next()) {
+        try {
+            if (!it->GetKey(key) || key.hash != hash)
+                break;
+        } catch (const std::exception&) {
+            break; // past the published keys
+        }
+        BlockMap::const_iterator mi = mapBlockIndex.find(key.hashBlock);
+        if (mi != mapBlockIndex.end() && pindexPrev->GetAncestor(mi->second->nHeight) == mi->second)
+            return mi->second->nHeight;
+    }
+    return -1;
+}
+
+static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const std::set<uint160>& setPublished)
 {
     CDBBatch batch(*pblocktree);
-    bool fAny = false;
+    // Synced for either: a published key lost is a key anyone may later claim.
+    bool fAny = !setPublished.empty();
+    for (const uint160& hash : setPublished) {
+        CPQPublishedKey key;
+        key.hash = hash;
+        key.nHeight = pindex->nHeight;
+        key.hashBlock = pindex->GetBlockHash();
+        batch.Write(key, (unsigned char)1);
+    }
     for (size_t i = 0; i < block.vtx.size(); i++) {
         for (size_t j = 0; j < block.vtx[i]->vout.size(); j++) {
             CPQClaim claim;
@@ -3515,8 +3622,12 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex)
     return pblocktree->WriteBatch(batch, fAny);
 }
 
-/** The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies */
-static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight)
+/**
+ * The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies and
+ * whose block is below nPublished, the height x was first on chain at. From that height anyone
+ * can make a claim that verifies.
+ */
+static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nPublished, uint256& dest, int& nClaimHeight)
 {
     CPQClaimKey key;
     key.tag = PQClaimTag(x);
@@ -3537,6 +3648,8 @@ static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex*
         BlockMap::const_iterator mi = mapBlockIndex.find(value.first);
         if (mi == mapBlockIndex.end() || pindexPrev->GetAncestor(mi->second->nHeight) != mi->second)
             continue; // not on this chain
+        if (nPublished >= 0 && mi->second->nHeight >= nPublished)
+            break; // x was public by then, and so for every claim after it
         if (PQClaimMac(x, value.second.dest) != value.second.mac)
             continue; // made without x
         dest = value.second.dest;
@@ -3548,14 +3661,14 @@ static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex*
 
 /**
  * What WalkPQClaims found for each x on the chain ending at one block, with a height of -1 for
- * no claim. A block and the mempool above its parent ask about the same chain, so the walk,
+ * no claim and -2 for no claim of an x that is on chain. A block and the mempool above its parent ask about the same chain, so the walk,
  * which covers every claim under a tag, is made once per x and tip and not once per transaction.
  */
 static uint256 hashPQClaimCache;
 static std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapPQClaimCache;
 static const size_t MAX_PQ_CLAIM_CACHE = 10000;
 
-static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight)
+static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight, bool& fPublished)
 {
     AssertLockHeld(cs_main);
     if (hashPQClaimCache != pindexPrev->GetBlockHash() || mapPQClaimCache.size() >= MAX_PQ_CLAIM_CACHE) {
@@ -3564,12 +3677,14 @@ static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* 
     }
     std::map<std::vector<unsigned char>, std::pair<uint256, int> >::const_iterator it = mapPQClaimCache.find(x);
     if (it == mapPQClaimCache.end()) {
-        if (!WalkPQClaims(x, pindexPrev, dest, nClaimHeight))
-            nClaimHeight = -1;
+        const int nPublished = PQPublishedHeight(x, pindexPrev);
+        if (!WalkPQClaims(x, pindexPrev, nPublished, dest, nClaimHeight))
+            nClaimHeight = nPublished >= 0 ? -2 : -1;
         it = mapPQClaimCache.insert(std::make_pair(x, std::make_pair(dest, nClaimHeight))).first;
     }
     dest = it->second.first;
     nClaimHeight = it->second.second;
+    fPublished = nClaimHeight == -2;
     return nClaimHeight >= 0;
 }
 
@@ -3617,8 +3732,12 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
 
         uint256 dest;
         int nClaimHeight;
-        if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight))
+        bool fPublished;
+        if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight, fPublished)) {
+            if (fPublished)
+                continue; // public before any claim, so nobody's to claim: spent as it always was
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
+        }
         if (nHeight - nClaimHeight < base.nPQRescueClaimDepth)
             return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
         std::pair<CAmount, CAmount>& claimed = mapClaimed[dest];
@@ -4070,7 +4189,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex", fPQClaimIndexed);
+    pblocktree->ReadFlag("pqclaimindex2", fPQClaimIndexed);
     // A block connected by a binary without the index leaves the tip off the chain last indexed.
     BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
     if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
@@ -4347,7 +4466,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     pblocktree->WriteFlag("txindex", fTxIndex);
     // Claims are indexed from the first block connected, so the index covers the chain.
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
-    pblocktree->WriteFlag("pqclaimindex", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex2", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)

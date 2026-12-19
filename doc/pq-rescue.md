@@ -52,9 +52,11 @@ and its algorithm is accepted, since otherwise anyone who has seen its redeem
 script can spend it:
 
     1. the script verifies as it does today, signature included.
-    2. take x from the scriptSig. among the claims indexed under t(x), in chain
-       order, take the first whose mac verifies against x. it must exist and be
-       at least N blocks deep.
+    2. take x from the scriptSig. among the claims indexed under t(x) in blocks
+       below the first that has x on chain, in chain order, take the first
+       whose mac verifies against x. it must exist and be at least N blocks
+       deep. if there is none and x is on chain, rules 2 and 3 do not apply to
+       the input.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
        at most F per such input and no more than the input's own value. the
@@ -67,6 +69,15 @@ rule 2 is first valid claim wins. a claim whose mac does not verify is skipped,
 so an attacker who sees t in the mempool and gets a garbage claim mined ahead of
 the owner's achieves nothing. an attacker who learns x from the spend can make
 claims that verify, but they are later than the owner's and never the first.
+
+a claim counts only if its block is below the first block that has x on chain.
+from that block anyone can make a claim that verifies, so the first would be
+whoever's is first, and a claim to their own script would leave the owner one
+valid spend, which pays them. an x on chain with no claim before it is spent as
+it always was. x is on chain when an input gives it for a hashed output, when
+it is a key pushed in a redeem script given that way, or when it is a key of a
+pay-to-pubkey or bare multisig output. a key on chain in one form puts its
+compressed, uncompressed and hybrid forms on chain.
 
 rule 3 binds the claim to a destination, not to one transaction. the claim
 therefore covers every output locked by x, including ones that arrive after it,
@@ -95,20 +106,26 @@ per transaction. nothing caps the number of claims under one t, since a cap
 would let an attacker crowd out the owner; the cost of filling it is the
 attacker's fees.
 
+an index of the HASH160 of every x on chain, with the block that carries it,
+read the same way. the first entry on the chain being checked is the height x
+is on chain at. a key is three entries, one for each form.
+
 ## what it does not do
 
-it does not protect an output whose x is already public. anyone can compute t
-and a valid mac for it, so the first claim belongs to whoever is first. that
-covers reused addresses, pay-to-pubkey outputs and bare multisig, which hold
-113.14 billion doge, 101.91 billion of it in 200 addresses. those have to be
-moved by an ordinary spend while ECDSA can still be trusted. what consensus
-does with the ones that are not moved by then is a separate decision, and
-refusing them a claim needs an index of every x published before activation,
-about 112 million entries today.
+it does not protect an output whose x is already on chain. no claim for it is
+honoured and it is spent by a signature as before. that covers reused
+addresses, pay-to-pubkey outputs and bare multisig, which hold 113.14 billion
+doge, 101.91 billion of it in 200 addresses. those have to be moved by an
+ordinary spend while ECDSA can still be trusted. what consensus does with the
+ones that are not moved by then is a separate decision. about 112 million x
+are on chain today.
 
-an x that has left the wallet without reaching the chain counts as public: an
-extended public key given to a server, a key in a signed message, a redeem
-script shared with cosigners. the measurement above cannot see these.
+an x that has left the wallet without reaching the chain is public and the
+node cannot tell: an extended public key given to a server, a key in a signed
+message, a redeem script shared with cosigners. whoever has it can make the
+first claim, to a script of their own, and the owner's outputs are then spent
+only to that script. it takes no quantum computer. the owner's claim has to be
+first. the measurement above cannot see these.
 
 it does not check that the destination is post-quantum. d is a hash of a
 script, and a pay-to-script-hash destination hides what is inside. a wallet has

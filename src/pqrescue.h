@@ -54,6 +54,12 @@ CScript PQClaimScript(const std::vector<unsigned char>& x, const CScript& script
 /** Read a claim out of an output script, if it is one */
 bool PQParseClaim(const CScript& scriptPubKey, CPQClaim& claim);
 
+/**
+ * The compressed, uncompressed and hybrid forms of the key x, or x alone if
+ * it is not a key. One form on chain gives the others.
+ */
+std::vector<std::vector<unsigned char> > PQKeyForms(const std::vector<unsigned char>& x);
+
 /** The most a transaction may take as fee from a rescued input of this value */
 CAmount PQRescueMaxFee(CAmount nValue, CAmount nMaxFeePerInput);
 

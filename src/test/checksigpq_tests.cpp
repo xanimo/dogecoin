@@ -1055,10 +1055,12 @@ BOOST_FIXTURE_TEST_CASE(spend_needs_a_claim, RescueSetup)
 {
     const CAmount nValue = 1000 * COIN;
     COutPoint coin = Fund(nValue);
-    COutPoint coin2 = Fund(nValue);
 
-    // before the rule, the output is spent as it always was
-    BOOST_CHECK(Mine(Spend(coin2, scriptThief, nValue - COIN)));
+    // before the rule, an output is spent as it always was. another key's, since that puts the key on chain
+    CKey other;
+    other.MakeNewKey(true);
+    COutPoint coin2 = FundTo(GetScriptForDestination(other.GetPubKey().GetID()), nValue);
+    BOOST_CHECK(Mine(SpendMany({{coin2, &other}}, {CTxOut(nValue - COIN, scriptThief)})));
 
     UpdateRegtestPQRescue(chainActive.Height() + 1, 5);
 
@@ -1088,6 +1090,81 @@ BOOST_FIXTURE_TEST_CASE(spend_needs_a_claim, RescueSetup)
 
     // an output that pays to a key, not to a hash, is outside the rule
     BOOST_CHECK(Mine(FromCoinbase(std::vector<CTxOut>(1, CTxOut(COIN, scriptThief)))));
+}
+
+BOOST_FIXTURE_TEST_CASE(key_forms, BasicTestingSetup)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const valtype compressed = ToByteVector(key.GetPubKey());
+    CPubKey pubkey = key.GetPubKey();
+    BOOST_REQUIRE(pubkey.Decompress());
+    const valtype full = ToByteVector(pubkey);
+    valtype hybrid = full;
+    hybrid[0] = 6 | (full[64] & 1);
+
+    // any form of a key gives all three
+    const std::vector<valtype> forms = PQKeyForms(compressed);
+    BOOST_REQUIRE_EQUAL(forms.size(), 3U);
+    BOOST_CHECK(forms[0] == full && forms[1] == compressed && forms[2] == hybrid);
+    BOOST_CHECK(PQKeyForms(full) == forms);
+    BOOST_CHECK(PQKeyForms(hybrid) == forms);
+
+    // what is not a key is itself: a script, a point off the curve, a key cut short
+    const valtype script = ToByteVector(CScript() << OP_1);
+    BOOST_CHECK(PQKeyForms(script) == std::vector<valtype>(1, script));
+    valtype off(33, 0);
+    off[0] = 2;
+    BOOST_CHECK(PQKeyForms(off) == std::vector<valtype>(1, off));
+    const valtype cut(compressed.begin(), compressed.end() - 1);
+    BOOST_CHECK(PQKeyForms(cut) == std::vector<valtype>(1, cut));
+}
+
+BOOST_FIXTURE_TEST_CASE(claim_after_the_key_is_passed_over, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    const valtype x = ToByteVector(key.GetPubKey());
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+
+    // the same key in its uncompressed form, and the key the coinbases pay
+    CKey keyFull;
+    keyFull.Set(key.begin(), key.end(), false);
+    COutPoint coinFull = FundTo(GetScriptForDestination(keyFull.GetPubKey().GetID()), nValue);
+    COutPoint coinMined = FundTo(GetScriptForDestination(coinbaseKey.GetPubKey().GetID()), nValue);
+
+    // one spend below the height puts the key on chain
+    BOOST_CHECK(Mine(Spend(coin2, scriptDest, nValue)));
+    UpdateRegtestPQRescue(chainActive.Height() + 4, 2);
+
+    // anyone can claim under it now, in either form, and the owner's claim is as late
+    MineOutput(PQClaimScript(x, scriptThief));
+    MineOutput(PQClaimScript(ToByteVector(keyFull.GetPubKey()), scriptThief));
+    MineOutput(PQClaimScript(ToByteVector(coinbaseKey.GetPubKey()), scriptThief));
+    MineOutput(PQClaimScript(x, scriptDest));
+    MineEmpty(2);
+
+    // none of them holds the outputs to a destination
+    const CScript scriptElsewhere = GetScriptForDestination(CScriptID(CScript() << OP_3));
+    BOOST_CHECK(Mine(Spend(coin, scriptElsewhere, nValue)));
+    BOOST_CHECK(Mine(SpendMany({{coinFull, &keyFull}}, {CTxOut(nValue, scriptElsewhere)})));
+    BOOST_CHECK(Mine(SpendMany({{coinMined, &coinbaseKey}}, {CTxOut(nValue, scriptElsewhere)})));
+}
+
+BOOST_FIXTURE_TEST_CASE(claim_before_the_key_holds, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+
+    // claimed, and then spent from below the height
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    BOOST_CHECK(Mine(Spend(coin2, scriptThief, nValue)));
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptThief));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 2);
+
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
 }
 
 BOOST_FIXTURE_TEST_CASE(first_valid_claim_wins, RescueSetup)

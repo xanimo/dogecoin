@@ -78,7 +78,9 @@ class PQRescueTest(BitcoinTestFramework):
         dest = node1.getnewaddress()
         thief = node1.getnewaddress()
 
-        before, first, second, stale = [self.fund(owner) for _ in range(4)]
+        # spent below the height from an address of its own: a key on chain before its claim is under no rule
+        before = self.fund(node0.getnewaddress())
+        first, second, stale = [self.fund(owner) for _ in range(3)]
         forked = self.fund(owner2)
         node0.generate(1)
         self.sync_all()

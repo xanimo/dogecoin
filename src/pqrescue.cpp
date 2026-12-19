@@ -5,6 +5,7 @@
 #include "pqrescue.h"
 
 #include "crypto/sha256.h"
+#include "pubkey.h"
 
 #include <algorithm>
 #include <string.h>
@@ -65,6 +66,26 @@ bool PQParseClaim(const CScript& scriptPubKey, CPQClaim& claim)
     memcpy(claim.dest.begin(), &data[2 + PQ_CLAIM_TAG_SIZE], 32);
     memcpy(claim.mac.begin(), &data[2 + PQ_CLAIM_TAG_SIZE + 32], 32);
     return true;
+}
+
+std::vector<std::vector<unsigned char> > PQKeyForms(const std::vector<unsigned char>& x)
+{
+    std::vector<std::vector<unsigned char> > forms;
+    CPubKey key(x);
+    if ((x.size() != 33 && x.size() != 65) || key.size() != x.size() || !key.IsFullyValid() || !key.Decompress()) {
+        forms.push_back(x);
+        return forms;
+    }
+    // 04 X Y, then 02 or 03 with X, then 06 or 07 with X and Y, by the parity of Y
+    std::vector<unsigned char> full(key.begin(), key.end());
+    full[0] = 4;
+    const unsigned char odd = full[64] & 1;
+    forms.push_back(full);
+    forms.push_back(std::vector<unsigned char>(full.begin(), full.begin() + 33));
+    forms.back()[0] = 2 | odd;
+    forms.push_back(full);
+    forms.back()[0] = 6 | odd;
+    return forms;
 }
 
 CAmount PQRescueMaxFee(CAmount nValue, CAmount nMaxFeePerInput)

@@ -149,6 +149,7 @@ testScripts = [
     'checksigpq-activation.py',
     'pqrescue.py',
     'pqrescue-falcon.py',
+    'pqrescue-published.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',
