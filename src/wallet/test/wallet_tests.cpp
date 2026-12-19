@@ -683,6 +683,12 @@ BOOST_FIXTURE_TEST_CASE(pq_key_bip39_seed, WalletTestingSetup)
     const KEY_PATH keyPath = "m/44'/3'/0'/0";
     wallet->GenerateBip39MasterKey(mnemonic, passphrase, extraWord, keyPath);
 
+    // a wallet with a mnemonic is encrypted when it is made, so encrypting it again is refused and its HD master key stays
+    const CKeyID masterKeyID = wallet->GetHDChain().masterKeyID;
+    BOOST_CHECK(wallet->IsCrypted());
+    BOOST_CHECK(!wallet->EncryptWallet("other"));
+    BOOST_CHECK(wallet->GetHDChain().masterKeyID == masterKeyID);
+
     // the 64-byte seed, passphrase included, is the input of the post-quantum tree as of the secp256k1 one
     SEED seed, seedNoPass;
     BOOST_REQUIRE_EQUAL(seedFromMnemonic(mnemonic, extraWord, seed), 0);
