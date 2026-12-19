@@ -146,12 +146,12 @@ wrong address.
 
 ## open
 
-the cost of a lookup. claims under a tag stay on chain for good, and each
-block can spend under as many tags as it has room for, so garbage claims
-bought once slow every later block that walks them: 100000 under one tag
-measured 130 ms. storing the resolved claim for an x once a spend under it
-confirms, and walking only when that claim's block is not an ancestor, would
-bound it.
+the cost of a lookup. the node walks the claims under a tag once for each x
+and keeps where it stopped, with the first claim that verifies, for any chain
+that contains the block it stopped at, so a claim is read once per x and not
+once per tip: 108000 under one tag take 92 ms the first time and under a
+millisecond at every tip after. the record is in memory and holds 100000 x, so
+a peer that asks about more than that many keys makes the node walk again.
 
 the depth N and the fee cap F. the code has 1440 blocks and 1 doge per rescued
 input as placeholders.

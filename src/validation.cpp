@@ -3641,15 +3641,17 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const 
 }
 
 /**
- * The first claim under the tag of x, on the chain ending at pindexPrev, whose MAC verifies and
- * whose block is below nPublished, the height x was first on chain at. From that height anyone
- * can make a claim that verifies.
+ * The first claim under the tag of x whose MAC verifies, among the claims in blocks from
+ * nFromHeight to pindexPrev on the chain ending there. Junk under a tag is read here and
+ * nowhere else, and FindPQClaim resumes where this stopped, so each claim is read once
+ * for each x however often x is asked about.
  */
-static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nPublished, uint256& dest, int& nClaimHeight)
+static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nFromHeight, uint256& dest, int& nClaimHeight)
 {
     CPQClaimKey key;
     key.tag = PQClaimTag(x);
-    key.nHeight = key.nTx = key.nOut = 0;
+    key.nHeight = nFromHeight;
+    key.nTx = key.nOut = 0;
     const std::vector<unsigned char> tag = key.tag;
 
     std::unique_ptr<CDBIterator> it(pblocktree->NewIterator());
@@ -3661,13 +3663,13 @@ static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex*
         } catch (const std::exception&) {
             break; // past the claims
         }
+        if ((int)key.nHeight > pindexPrev->nHeight)
+            break;
         if (!it->GetValue(value))
             continue;
         BlockMap::const_iterator mi = mapBlockIndex.find(value.first);
         if (mi == mapBlockIndex.end() || pindexPrev->GetAncestor(mi->second->nHeight) != mi->second)
             continue; // not on this chain
-        if (nPublished >= 0 && mi->second->nHeight >= nPublished)
-            break; // x was public by then, and so for every claim after it
         if (PQClaimMac(x, value.second.dest) != value.second.mac)
             continue; // made without x
         dest = value.second.dest;
@@ -3678,32 +3680,60 @@ static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex*
 }
 
 /**
- * What WalkPQClaims found for each x on the chain ending at one block, with a height of -1 for
- * no claim and -2 for no claim of an x that is on chain. A block and the mempool above its parent ask about the same chain, so the walk,
- * which covers every claim under a tag, is made once per x and tip and not once per transaction.
+ * What WalkPQClaims has found for x so far: the block it read up to, and the first claim that
+ * verifies if there is one. An entry holds for any chain that contains that block, since a
+ * claim found there stays the first and a search that found none resumes past it. A peer
+ * that puts claims under its own tag and asks about its key again at every tip makes the node
+ * read each claim once and not once a tip.
  */
-static uint256 hashPQClaimCache;
-static std::map<std::vector<unsigned char>, std::pair<uint256, int> > mapPQClaimCache;
-static const size_t MAX_PQ_CLAIM_CACHE = 10000;
+struct CPQClaimScan {
+    uint256 hashScanned;
+    int nScanned;
+    bool fFound;
+    uint256 dest;
+    int nClaimHeight;
+};
+static std::map<std::vector<unsigned char>, CPQClaimScan> mapPQClaimCache;
+static const size_t MAX_PQ_CLAIM_CACHE = 100000;
 
-static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, uint256& dest, int& nClaimHeight, bool& fPublished)
+/**
+ * The claim of x for a block whose parent is pindexPrev, which counts only if it is at least
+ * nGap blocks below the height x is first on chain at.
+ */
+static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nGap, uint256& dest, int& nClaimHeight, bool& fPublished)
 {
     AssertLockHeld(cs_main);
-    if (hashPQClaimCache != pindexPrev->GetBlockHash() || mapPQClaimCache.size() >= MAX_PQ_CLAIM_CACHE) {
-        mapPQClaimCache.clear();
-        hashPQClaimCache = pindexPrev->GetBlockHash();
+    std::map<std::vector<unsigned char>, CPQClaimScan>::iterator it = mapPQClaimCache.find(x);
+    if (it != mapPQClaimCache.end()) {
+        BlockMap::const_iterator mi = mapBlockIndex.find(it->second.hashScanned);
+        if (mi == mapBlockIndex.end() || mi->second->nHeight > pindexPrev->nHeight || pindexPrev->GetAncestor(mi->second->nHeight) != mi->second) {
+            mapPQClaimCache.erase(it); // read along another chain
+            it = mapPQClaimCache.end();
+        }
     }
-    std::map<std::vector<unsigned char>, std::pair<uint256, int> >::const_iterator it = mapPQClaimCache.find(x);
     if (it == mapPQClaimCache.end()) {
-        const int nPublished = PQPublishedHeight(x, pindexPrev);
-        if (!WalkPQClaims(x, pindexPrev, nPublished, dest, nClaimHeight))
-            nClaimHeight = nPublished >= 0 ? -2 : -1;
-        it = mapPQClaimCache.insert(std::make_pair(x, std::make_pair(dest, nClaimHeight))).first;
+        if (mapPQClaimCache.size() >= MAX_PQ_CLAIM_CACHE)
+            mapPQClaimCache.clear();
+        CPQClaimScan scan;
+        scan.fFound = false;
+        scan.nScanned = -1;
+        scan.nClaimHeight = -1;
+        it = mapPQClaimCache.insert(std::make_pair(x, scan)).first;
     }
-    dest = it->second.first;
-    nClaimHeight = it->second.second;
-    fPublished = nClaimHeight == -2;
-    return nClaimHeight >= 0;
+    CPQClaimScan& scan = it->second;
+    if (!scan.fFound && scan.nScanned < pindexPrev->nHeight) {
+        scan.fFound = WalkPQClaims(x, pindexPrev, scan.nScanned + 1, scan.dest, scan.nClaimHeight);
+        scan.nScanned = pindexPrev->nHeight;
+        scan.hashScanned = pindexPrev->GetBlockHash();
+    }
+
+    const int nPublished = PQPublishedHeight(x, pindexPrev);
+    fPublished = nPublished >= 0;
+    if (!scan.fFound || (fPublished && scan.nClaimHeight > nPublished - nGap))
+        return false; // none, or none made while x was known to its owner alone
+    dest = scan.dest;
+    nClaimHeight = scan.nClaimHeight;
+    return true;
 }
 
 bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state, bool fMempool)
@@ -3751,7 +3781,7 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         uint256 dest;
         int nClaimHeight;
         bool fPublished;
-        if (!FindPQClaim(x, pindexPrev, dest, nClaimHeight, fPublished)) {
+        if (!FindPQClaim(x, pindexPrev, 1, dest, nClaimHeight, fPublished)) {
             if (fPublished)
                 continue; // public before any claim, so nobody's to claim: spent as it always was
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
@@ -4438,7 +4468,6 @@ void UnloadBlockIndex()
 {
     LOCK(cs_main);
     mapPQClaimCache.clear();
-    hashPQClaimCache.SetNull();
     setBlockIndexCandidates.clear();
     chainActive.SetTip(NULL);
     pindexBestInvalid = NULL;
