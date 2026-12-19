@@ -1081,34 +1081,41 @@ UniValue decodepsbt(const JSONRPCRequest& request)
     for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
         const PSBTInput& input = psbtx.inputs[i];
         UniValue in(UniValue::VOBJ);
-        // UTXOs
+        // UTXOs. The non-witness UTXO is checked against the outpoint when the PSBT is read, so
+        // its amount is the input's. A witness UTXO is bound to nothing, and only a witness
+        // signature commits to its amount, so without the other it counts toward the fee only
+        // for a witness program, bare or in the redeem script.
+        CAmount nValue = 0;
+        bool fValue = false;
+        if (input.non_witness_utxo) {
+            UniValue non_wit(UniValue::VOBJ);
+            TxToUniv(*input.non_witness_utxo, uint256(), non_wit);
+            in.pushKV("non_witness_utxo", non_wit);
+            nValue = input.non_witness_utxo->vout[psbtx.tx->vin[i].prevout.n].nValue;
+            fValue = true;
+        }
         if (!input.witness_utxo.IsNull()) {
             const CTxOut& txout = input.witness_utxo;
 
             UniValue out(UniValue::VOBJ);
 
             out.pushKV("amount", ValueFromAmount(txout.nValue));
-            if (MoneyRange(txout.nValue) && MoneyRange(total_in + txout.nValue)) {
-                total_in += txout.nValue;
-            } else {
-                // out of range, so no fee is shown
-                have_all_utxos = false;
+            int nWitnessVersion;
+            std::vector<unsigned char> vWitnessProgram;
+            const bool fWitness = txout.scriptPubKey.IsWitnessProgram(nWitnessVersion, vWitnessProgram) ||
+                (txout.scriptPubKey.IsPayToScriptHash() && input.redeem_script.IsWitnessProgram(nWitnessVersion, vWitnessProgram));
+            if (!fValue && fWitness) {
+                nValue = txout.nValue;
+                fValue = true;
             }
 
             UniValue o(UniValue::VOBJ);
             ScriptToUniv(txout.scriptPubKey, o, true);
             out.pushKV("scriptPubKey", o);
             in.pushKV("witness_utxo", out);
-        } else if (input.non_witness_utxo) {
-            UniValue non_wit(UniValue::VOBJ);
-            TxToUniv(*input.non_witness_utxo, uint256(), non_wit);
-            in.pushKV("non_witness_utxo", non_wit);
-            const CAmount nValue = input.non_witness_utxo->vout[psbtx.tx->vin[i].prevout.n].nValue;
-            if (MoneyRange(nValue) && MoneyRange(total_in + nValue)) {
-                total_in += nValue;
-            } else {
-                have_all_utxos = false;
-            }
+        }
+        if (fValue && MoneyRange(nValue) && MoneyRange(total_in + nValue)) {
+            total_in += nValue;
         } else {
             have_all_utxos = false;
         }

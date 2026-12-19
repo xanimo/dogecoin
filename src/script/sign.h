@@ -206,12 +206,13 @@ struct PSBTInput
 
     template <typename Stream>
     inline void Serialize(Stream& s) const {
-        // Write the utxo
-        // If there is a non-witness utxo, then don't add the witness one.
+        // Write the utxos. Both are written when both are there: the non-witness one proves the
+        // amount, and a witness script is read only beside a witness one.
         if (non_witness_utxo) {
             SerializeToVector(s, PSBT_IN_NON_WITNESS_UTXO);
             SerializeToVector(s, non_witness_utxo);
-        } else if (!witness_utxo.IsNull()) {
+        }
+        if (!witness_utxo.IsNull()) {
             SerializeToVector(s, PSBT_IN_WITNESS_UTXO);
             SerializeToVector(s, witness_utxo);
         }
