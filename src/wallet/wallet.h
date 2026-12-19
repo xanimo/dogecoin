@@ -614,9 +614,10 @@ private:
     mutable std::map<std::vector<unsigned char>, std::vector<unsigned char> > mapPQCachedKeys;
     bool WritePQCachedKey(const std::vector<unsigned char>& commit, unsigned char alg, const unsigned char* seed, const std::vector<unsigned char>& seckey) const;
     bool ReadPQCachedKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
-    /* how many keys of an algorithm under a master key are given out or paid. The records from there on are ahead. */
-    std::map<std::pair<unsigned char, CKeyID>, uint32_t> mapPQIssued;
-    bool AddPQKey(unsigned char alg, uint32_t index, std::vector<unsigned char>& commit);
+    /* how many keys of an algorithm and chain under a master key are given out or paid. The records from there on are ahead. */
+    typedef std::pair<std::pair<unsigned char, unsigned char>, CKeyID> PQChainID;
+    std::map<PQChainID, uint32_t> mapPQIssued;
+    bool AddPQKey(unsigned char alg, unsigned char chain, uint32_t index, std::vector<unsigned char>& commit);
 
     bool fFileBacked;
 
@@ -1041,10 +1042,11 @@ EXPERIMENTAL_FEATURE
 
     /** Record a post-quantum key read from the database */
     bool LoadPQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
-    void LoadPQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued);
-    /** The commitment of the next key of an algorithm, and with fIssue it is given out. A locked wallet has it only if it was derived ahead. */
-    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fIssue = true);
-    /** Derive -pqlookahead keys of each algorithm past the last one given out or paid, so a restored wallet finds their outputs. */
+    void LoadPQIssued(unsigned char alg, unsigned char chain, const CKeyID& masterKeyID, uint32_t nIssued);
+    /** The commitment of the next key of an algorithm, which is given out. With fChange it is the next key of the change chain,
+     *  which counts as given out once an output pays it. A locked wallet has either only if it was derived ahead. */
+    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange = false);
+    /** Derive -pqlookahead keys of each algorithm and chain past the last one given out or paid, so a restored wallet finds their outputs. */
     bool TopUpPQKeys();
     /** Count a key derived ahead as given out once an output pays it */
     void MarkPQUsed(const CTransaction& tx);
