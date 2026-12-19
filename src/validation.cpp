@@ -3375,6 +3375,39 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
 }
 
 /**
+ * Whether the window ending at p has nDeploymentThreshold blocks from nMinHeight whose ladder
+ * bits are at or above minVersion. pCounted and nFound carry the count of the last block asked
+ * about: when that is p's parent the count steps by one block, and otherwise the window is
+ * counted whole. A chain far above the start height on which nothing signals then costs one
+ * step a block and not one window a block, which after a restart is every block since then.
+ */
+static bool LadderSuperMajority(int minVersion, const CBlockIndex* p, const Consensus::Params& params, int nMinHeight,
+                                const CBlockIndex*& pCounted, int& nFound)
+{
+    auto signals = [&](const CBlockIndex* b) {
+        // A flag in the high bits of the base version is not a rung.
+        return (b->GetBaseVersion() & CPureBlockHeader::VERSION_LADDER_MASK) >= minVersion;
+    };
+    if (pCounted != NULL && p->pprev == pCounted) {
+        if (p->nHeight >= nMinHeight && signals(p))
+            ++nFound;
+        const int nLeaving = p->nHeight - params.nMajorityWindow;
+        if (nLeaving >= nMinHeight && signals(p->GetAncestor(nLeaving)))
+            --nFound;
+    } else {
+        nFound = 0;
+        const CBlockIndex* pwalk = p;
+        for (int i = 0; i < params.nMajorityWindow && pwalk != NULL && pwalk->nHeight >= nMinHeight; i++) {
+            if (signals(pwalk))
+                ++nFound;
+            pwalk = pwalk->pprev;
+        }
+    }
+    pCounted = p;
+    return nFound >= (int)params.nDeploymentThreshold;
+}
+
+/**
  * Latched version-5 SegWit activation.
  *
  * IsSuperMajority() answers "is the threshold met in the window ending here",
@@ -3407,13 +3440,15 @@ static bool IsSegwitLatched(const CBlockIndex* pindexPrev, const Consensus::Para
     // Fill forward, oldest first, so each block inherits the latch and only
     // blocks at or after the start height that have not already activated pay
     // for a supermajority scan.
+    const CBlockIndex* pCounted = NULL;
+    int nFound = 0;
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
         const CBlockIndex* p = *it;
         // Past the expiry height a deployment that has not activated no longer can.
         const bool fExpired = params.nSegwitExpiryHeight > 0 && p->nHeight + 1 >= params.nSegwitExpiryHeight;
         if (!fLatched && !fExpired && p->nHeight + 1 >= params.nSegwitStartHeight) {
-            fLatched = IsSuperMajority(params.nSegwitEnforceVersion, p,
-                                       params.nDeploymentThreshold, params, params.nSegwitStartHeight);
+            fLatched = LadderSuperMajority(params.nSegwitEnforceVersion, p, params, params.nSegwitStartHeight,
+                                           pCounted, nFound);
         }
         p->fSegwitLatched = fLatched;
         p->fSegwitLatchComputed = true;
@@ -3468,13 +3503,15 @@ static bool IsMWEBLatched(const CBlockIndex* pindexPrev, const Consensus::Params
 
     bool fLatched = (pindex != NULL) ? pindex->fMwebLatched : false;
 
+    const CBlockIndex* pCounted = NULL;
+    int nFound = 0;
     for (std::vector<const CBlockIndex*>::reverse_iterator it = vPending.rbegin(); it != vPending.rend(); ++it) {
         const CBlockIndex* p = *it;
         const bool fExpired = params.nMwebExpiryHeight > 0 && p->nHeight + 1 >= params.nMwebExpiryHeight;
         // MWEB needs SegWit, so it locks in only where SegWit has.
         if (!fLatched && !fExpired && p->nHeight + 1 >= params.nMwebStartHeight && IsSegwitLatched(p, params)) {
-            fLatched = IsSuperMajority(params.nMwebEnforceVersion, p,
-                                       params.nDeploymentThreshold, params, params.nMwebStartHeight);
+            fLatched = LadderSuperMajority(params.nMwebEnforceVersion, p, params, params.nMwebStartHeight,
+                                           pCounted, nFound);
         }
         p->fMwebLatched = fLatched;
         p->fMwebLatchComputed = true;
