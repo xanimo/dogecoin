@@ -3433,7 +3433,7 @@ bool FillPSBT(const CWallet* pwallet, PartiallySignedTransaction& psbtx, const C
         // If we don't know about this input, skip it and let someone else deal with it
         const uint256& txhash = txin.prevout.hash;
         const auto& it = pwallet->mapWallet.find(txhash);
-        if (it != pwallet->mapWallet.end()) {
+        if (it != pwallet->mapWallet.end() && txin.prevout.n < it->second.tx->vout.size()) {
             const CWalletTx& wtx = it->second;
             CTxOut utxo = wtx.tx->vout[txin.prevout.n];
             input.non_witness_utxo = wtx.tx;
