@@ -84,6 +84,7 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
         assert "NOPx reserved for soft-fork upgrades" in self.refusal(signaller, tx)
         address = signaller.pqkeygen('mldsa44')['pqaddress']
         assert_equal(signaller.validateaddress(address), {'isvalid': False})
+        assert_raises_jsonrpc(-1, "not enforced yet", signaller.getnewpqaddress, 'mldsa44')
         signaller.generate(1)
 
         # and then the opcode is enforced on both nodes
@@ -91,6 +92,7 @@ class CheckSigPQSignallingTest(BitcoinTestFramework):
         for node in self.nodes:
             assert "Key commitment reserved for soft-fork upgrades" in self.refusal(node, tx)
             assert_equal(node.validateaddress(address)['isvalid'], True)
+            assert node.getnewpqaddress('mldsa44').startswith('rdpq1')
 
 
 if __name__ == '__main__':
