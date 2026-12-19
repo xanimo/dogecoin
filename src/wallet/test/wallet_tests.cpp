@@ -631,10 +631,10 @@ BOOST_FIXTURE_TEST_CASE(derive_new_child_key_test, WalletTestingSetup)
 #endif
 
 // The key pair of an algorithm at m/44'/3'/alg'/0'/0'/index' of a post-quantum master node
-static std::vector<unsigned char> PQKeyAt(const CPQExtKey& master, unsigned char alg, uint32_t index, std::vector<unsigned char>& seckey)
+static std::vector<unsigned char> PQKeyAt(const CPQExtKey& master, unsigned char alg, uint32_t index, std::vector<unsigned char>& seckey, unsigned int chain = 0)
 {
     CPQExtKey node;
-    BOOST_REQUIRE(PQHDPath(master, strprintf("m/44'/3'/%u'/0'/0'/%u'", alg, index), node));
+    BOOST_REQUIRE(PQHDPath(master, strprintf("m/44'/3'/%u'/0'/%u'/%u'", alg, chain, index), node));
     unsigned char seed[PQ_KEYGEN_SEED_SIZE];
     PQHDKeySeed(node, alg, seed);
     std::vector<unsigned char> pubkey;
@@ -660,6 +660,15 @@ BOOST_FIXTURE_TEST_CASE(pq_key_path, WalletTestingSetup)
         BOOST_CHECK(seckey == expected);
         // only an encrypted wallet caches a key
         BOOST_CHECK(!wallet->HavePQCachedKey(commit));
+    }
+
+    // change is the next key of chain 1, which asking for it does not give out
+    for (int i = 0; i < 2; i++) {
+        std::vector<unsigned char> commit, pubkey, seckey, expected;
+        BOOST_REQUIRE(wallet->GetNewPQCommitment(PQ_ALG_MLDSA44, commit, true));
+        BOOST_CHECK(commit == PQCommitment(PQ_ALG_MLDSA44, PQKeyAt(master, PQ_ALG_MLDSA44, 0, expected, 1)));
+        BOOST_REQUIRE(wallet->GetPQKey(commit, pubkey, seckey));
+        BOOST_CHECK(seckey == expected);
     }
 }
 

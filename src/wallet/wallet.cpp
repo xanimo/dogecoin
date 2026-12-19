@@ -2102,11 +2102,11 @@ static bool PQMasterNode(const CWallet& wallet, const CKeyID& masterKeyID, CPQEx
     return wallet.GetKey(masterKeyID, key) && PQHDMaster(key.begin(), key.size(), master);
 }
 
-// The key of an algorithm at an index: m/44'/3'/alg'/0'/0'/index' from the master node, every step hardened.
+// The key of an algorithm at an index: m/44'/3'/alg'/0'/chain'/index' from the master node, every step hardened.
 // seed is what the key pair is generated from, and the caller wipes it.
-static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey, unsigned char seed[PQ_KEYGEN_SEED_SIZE])
+static bool DerivePQKey(const CWallet& wallet, const CKeyID& masterKeyID, unsigned char alg, unsigned char chain, uint32_t index, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey, unsigned char seed[PQ_KEYGEN_SEED_SIZE])
 {
-    const uint32_t steps[] = {BIP44_PURPOSE_VALUE, BIP44_COIN_TYPE_VALUE, alg, BIP44_ACCOUNT_VALUE, BIP44_EXTERNAL_CHAIN_VALUE, index};
+    const uint32_t steps[] = {BIP44_PURPOSE_VALUE, BIP44_COIN_TYPE_VALUE, alg, BIP44_ACCOUNT_VALUE, chain, index};
     CPQExtKey node, child;
     if (!PQMasterNode(wallet, masterKeyID, node))
         return false;
@@ -2180,24 +2180,25 @@ bool CWallet::ReadPQCachedKey(const std::vector<unsigned char>& commit, const CP
     return fMade;
 }
 
-void CWallet::LoadPQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued)
+void CWallet::LoadPQIssued(unsigned char alg, unsigned char chain, const CKeyID& masterKeyID, uint32_t nIssued)
 {
     AssertLockHeld(cs_wallet);
-    mapPQIssued[std::make_pair(alg, masterKeyID)] = nIssued;
+    mapPQIssued[PQChainID(std::make_pair(alg, chain), masterKeyID)] = nIssued;
 }
 
-bool CWallet::AddPQKey(unsigned char alg, uint32_t index, std::vector<unsigned char>& commit)
+bool CWallet::AddPQKey(unsigned char alg, unsigned char chain, uint32_t index, std::vector<unsigned char>& commit)
 {
     AssertLockHeld(cs_wallet);
     CPQKeyRecord record;
     record.alg = alg;
+    record.chain = chain;
     record.index = index;
     record.masterKeyID = hdChain.masterKeyID;
     std::vector<unsigned char> seckey;
     if (index >> 31)
         return false;
     unsigned char seed[PQ_KEYGEN_SEED_SIZE];
-    bool fMade = DerivePQKey(*this, record.masterKeyID, alg, index, record.pubkey, seckey, seed);
+    bool fMade = DerivePQKey(*this, record.masterKeyID, alg, chain, index, record.pubkey, seckey, seed);
     if (fMade) {
         commit = PQCommitment(alg, record.pubkey);
         fMade = CWalletDB(strWalletFile).WritePQKey(commit, record);
@@ -2226,38 +2227,42 @@ bool CWallet::TopUpPQKeys()
     for (unsigned char alg : algs) {
         if ((alg == PQ_ALG_FALCON512 && !consensus.fCheckSigPQFalcon) || (alg == PQ_ALG_SHRINCS && !consensus.fCheckSigPQShrincs))
             continue;
-        std::map<std::pair<unsigned char, CKeyID>, uint32_t>::const_iterator it = mapPQIssued.find(std::make_pair(alg, hdChain.masterKeyID));
-        const uint64_t nIssued = it == mapPQIssued.end() ? 0 : it->second;
-        std::set<uint32_t> setHave;
-        for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys)
-            if (item.second.alg == alg && item.second.masterKeyID == hdChain.masterKeyID)
-                setHave.insert(item.second.index);
-        std::vector<unsigned char> commit;
-        for (uint64_t index = nIssued; index < nIssued + nAhead && !(index >> 31); index++)
-            if (!setHave.count((uint32_t)index) && !AddPQKey(alg, (uint32_t)index, commit))
-                return false;
+        for (const unsigned char chain : {BIP44_EXTERNAL_CHAIN_VALUE, BIP44_INTERNAL_CHAIN_VALUE}) {
+            std::map<PQChainID, uint32_t>::const_iterator it = mapPQIssued.find(PQChainID(std::make_pair(alg, chain), hdChain.masterKeyID));
+            const uint64_t nIssued = it == mapPQIssued.end() ? 0 : it->second;
+            std::set<uint32_t> setHave;
+            for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys)
+                if (item.second.alg == alg && item.second.chain == chain && item.second.masterKeyID == hdChain.masterKeyID)
+                    setHave.insert(item.second.index);
+            std::vector<unsigned char> commit;
+            for (uint64_t index = nIssued; index < nIssued + nAhead && !(index >> 31); index++)
+                if (!setHave.count((uint32_t)index) && !AddPQKey(alg, chain, (uint32_t)index, commit))
+                    return false;
+        }
     }
     return true;
 }
 
-bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fIssue)
+bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange)
 {
     LOCK(cs_wallet);
-    const std::pair<unsigned char, CKeyID> key(alg, hdChain.masterKeyID);
+    const unsigned char chain = fChange ? BIP44_INTERNAL_CHAIN_VALUE : BIP44_EXTERNAL_CHAIN_VALUE;
+    const PQChainID key(std::make_pair(alg, chain), hdChain.masterKeyID);
     const uint32_t nIssued = mapPQIssued.count(key) ? mapPQIssued[key] : 0;
     bool fHave = false;
     for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys) {
-        if (item.second.alg == alg && item.second.masterKeyID == key.second && item.second.index == nIssued) {
+        if (item.second.alg == alg && item.second.chain == chain && item.second.masterKeyID == key.second && item.second.index == nIssued) {
             commit = item.first;
             fHave = true;
         }
     }
     // not derived ahead: a locked wallet has no next key
-    if (!fHave && !AddPQKey(alg, nIssued, commit))
+    if (!fHave && !AddPQKey(alg, chain, nIssued, commit))
         return false;
-    if (!fIssue)
+    // change is counted by its output, once the transaction is in the wallet
+    if (fChange)
         return true;
-    if (!CWalletDB(strWalletFile).WritePQIssued(alg, key.second, nIssued + 1))
+    if (!CWalletDB(strWalletFile).WritePQIssued(alg, chain, key.second, nIssued + 1))
         return false;
     mapPQIssued[key] = nIssued + 1;
     TopUpPQKeys();
@@ -2273,10 +2278,10 @@ void CWallet::MarkPQUsed(const CTransaction& tx)
         if (!IsMinePQ(txout.scriptPubKey, commit))
             continue;
         const CPQKeyRecord& record = mapPQKeys[commit];
-        const std::pair<unsigned char, CKeyID> key(record.alg, record.masterKeyID);
+        const PQChainID key(std::make_pair(record.alg, record.chain), record.masterKeyID);
         if (mapPQIssued.count(key) && record.index < mapPQIssued[key])
             continue;
-        if (!CWalletDB(strWalletFile).WritePQIssued(key.first, key.second, record.index + 1))
+        if (!CWalletDB(strWalletFile).WritePQIssued(record.alg, record.chain, record.masterKeyID, record.index + 1))
             continue;
         mapPQIssued[key] = record.index + 1;
         fMoved = true;
@@ -2295,7 +2300,7 @@ bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<uns
         return true;
     // the derived key must be the one that was given out. A wallet encrypted since then has no cached record of it yet.
     unsigned char seed[PQ_KEYGEN_SEED_SIZE];
-    const bool fMade = DerivePQKey(*this, it->second.masterKeyID, it->second.alg, it->second.index, pubkey, seckey, seed) && pubkey == it->second.pubkey;
+    const bool fMade = DerivePQKey(*this, it->second.masterKeyID, it->second.alg, it->second.chain, it->second.index, pubkey, seckey, seed) && pubkey == it->second.pubkey;
     if (fMade && IsCrypted())
         WritePQCachedKey(commit, it->second.alg, seed, seckey);
     memory_cleanse(seed, sizeof(seed));
@@ -3484,8 +3489,7 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                         std::vector<unsigned char> vchSpent, vchChange;
                         if (!IsMinePQ(coin.first->tx->vout[coin.second].scriptPubKey, vchSpent))
                             continue;
-                        // not given out here: the output counts it once the transaction is in the wallet
-                        if (!GetNewPQCommitment(vchSpent[0], vchChange, false)) {
+                        if (!GetNewPQCommitment(vchSpent[0], vchChange, true)) {
                             strFailReason = _("No post-quantum key for the change, please unlock the wallet");
                             return false;
                         }

@@ -42,22 +42,24 @@ enum DBErrors
 };
 
 /* simple HD chain data model */
-/** A post-quantum key the wallet has given out: the HD master key and the place it is derived from, and its public key. No secret. */
+/** A post-quantum key the wallet has derived: the HD master key and the place it is derived from, and its public key. No secret. */
 class CPQKeyRecord
 {
 public:
     unsigned char alg;
+    unsigned char chain; //!< 0 for keys given out, 1 for change
     uint32_t index;
     CKeyID masterKeyID; //!< encrypting a wallet replaces its master key, and the earlier one stays in it
     std::vector<unsigned char> pubkey;
 
-    CPQKeyRecord() : alg(0), index(0) {}
+    CPQKeyRecord() : alg(0), chain(0), index(0) {}
 
     ADD_SERIALIZE_METHODS;
     template <typename Stream, typename Operation>
     inline void SerializationOp(Stream& s, Operation ser_action)
     {
         READWRITE(alg);
+        READWRITE(chain);
         READWRITE(index);
         READWRITE(masterKeyID);
         READWRITE(pubkey);
@@ -199,7 +201,7 @@ public:
     bool WriteHDChain(const CHDChain& chain);
     bool WritePQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
     bool WritePQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted);
-    bool WritePQIssued(unsigned char alg, const CKeyID& masterKeyID, uint32_t nIssued);
+    bool WritePQIssued(unsigned char alg, unsigned char chain, const CKeyID& masterKeyID, uint32_t nIssued);
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();
