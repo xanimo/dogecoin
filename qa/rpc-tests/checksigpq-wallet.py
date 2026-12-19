@@ -107,6 +107,8 @@ class CheckSigPQWalletTest(BitcoinTestFramework):
         assert_equal(sorted(o['scriptPubKey']['type'] for o in spend['vout']), ['pq', 'pubkeyhash'])
         change = [o['scriptPubKey']['hex'] for o in spend['vout'] if o['scriptPubKey']['type'] == 'pq'][0]
         assert change in [u['scriptPubKey'] for u in wallet.listunspent()]
+        # which is the first key of the change chain, m/44'/3'/alg'/0'/1'/0'
+        assert change in [wallet.pqkeygen(alg, seed, "m/44'/3'/%d'/0'/1'/0'" % ALG_BYTE[alg])['scriptPubKey'] for alg in ALGS]
         assert_equal(wallet.getbalance(), 50 - 15 + tx['fee'])
 
         # and one that takes all the rest, so every algorithm signs in one transaction
