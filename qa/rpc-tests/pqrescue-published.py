@@ -118,9 +118,10 @@ class PQRescuePublishedTest(BitcoinTestFramework):
         self.sync_all()
 
         txid = self.send_claim(owner, hex_str_to_bytes(owner.validateaddress(claimed)['pubkey']), claimed_dest)
-        owner.generate(1)
+        # a claim counts only if it is CLAIM_DEPTH below the height its key goes on chain at
+        owner.generate(CLAIM_DEPTH)
         self.sync_all()
-        assert_equal(other.getrawtransaction(txid, 1)['confirmations'], 1)
+        assert_equal(other.getrawtransaction(txid, 1)['confirmations'], CLAIM_DEPTH)
 
         # below the height, each is spent as it always was and its key or script goes on chain
         spent = [owner.sendrawtransaction(self.spend(coin, owner.getnewaddress())) for coin in (used, used_multisig, used_claimed)]

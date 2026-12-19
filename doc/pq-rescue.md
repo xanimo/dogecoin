@@ -52,11 +52,11 @@ and its algorithm is accepted, since otherwise anyone who has seen its redeem
 script can spend it:
 
     1. the script verifies as it does today, signature included.
-    2. take x from the scriptSig. among the claims indexed under t(x) in blocks
-       below the first that has x on chain, in chain order, take the first
-       whose mac verifies against x. it must exist and be at least N blocks
-       deep. if there is none and x is on chain, rules 2 and 3 do not apply to
-       the input.
+    2. take x from the scriptSig. among the claims indexed under t(x), in chain
+       order, take the first whose mac verifies against x. it must exist, be at
+       least N blocks deep, and, if x is on chain, be at least N blocks below
+       the first block that has x on chain. if there is none such and x is on
+       chain, rules 2 and 3 do not apply to the input.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
        at most F per such input and no more than the input's own value. the
@@ -70,11 +70,14 @@ so an attacker who sees t in the mempool and gets a garbage claim mined ahead of
 the owner's achieves nothing. an attacker who learns x from the spend can make
 claims that verify, but they are later than the owner's and never the first.
 
-a claim counts only if its block is below the first block that has x on chain.
-from that block anyone can make a claim that verifies, so the first would be
-whoever's is first, and a claim to their own script would leave the owner one
-valid spend, which pays them. an x on chain with no claim before it is spent as
-it always was. x is on chain when an input gives it for a hashed output, when
+a claim counts only if its block is at least N blocks below the first block that
+has x on chain. x is public from the moment the transaction that carries it is
+broadcast, so a miner who sees it can confirm a claim of its own a block ahead
+of it, and with a bound of one block that claim would be first and leave the
+owner one valid spend, which pays the miner. with a bound of N the miner has to
+keep the transaction out of N blocks in a row. a wallet that claims waits N
+blocks before it broadcasts anything that carries x. an x on chain with no
+claim N blocks before it is spent as it always was. x is on chain when an input gives it for a hashed output, when
 it is a key pushed in a redeem script given that way, or when it is a valid
 public key pushed in any scriptSig or any output script. the last covers a key
 of a pay-to-pubkey or bare multisig output and a key pushed beside a redeem

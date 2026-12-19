@@ -1157,8 +1157,9 @@ BOOST_FIXTURE_TEST_CASE(claim_before_the_key_holds, RescueSetup)
     COutPoint coin = Fund(nValue);
     COutPoint coin2 = Fund(nValue);
 
-    // claimed, and then spent from below the height
+    // claimed, and then spent from below the height once the claim is the depth below the key
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    MineEmpty(1);
     BOOST_CHECK(Mine(Spend(coin2, scriptThief, nValue)));
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptThief));
     UpdateRegtestPQRescue(chainActive.Height() + 1, 2);

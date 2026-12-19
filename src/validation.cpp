@@ -3781,7 +3781,10 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         uint256 dest;
         int nClaimHeight;
         bool fPublished;
-        if (!FindPQClaim(x, pindexPrev, 1, dest, nClaimHeight, fPublished)) {
+        // x is public from the moment the transaction that carries it is broadcast, and a miner
+        // that sees it could confirm a claim of its own a block ahead of that transaction, so a
+        // claim counts only N blocks below the height x goes on chain at
+        if (!FindPQClaim(x, pindexPrev, base.nPQRescueClaimDepth, dest, nClaimHeight, fPublished)) {
             if (fPublished)
                 continue; // public before any claim, so nobody's to claim: spent as it always was
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
