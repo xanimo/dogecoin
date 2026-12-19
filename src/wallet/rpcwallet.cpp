@@ -3452,10 +3452,9 @@ bool FillPSBT(const CWallet* pwallet, PartiallySignedTransaction& psbtx, const C
             complete &= SignPSBTInput(PublicOnlySigningProvider(pwallet), *psbtx.tx, input, sigdata, i, sighash_type);
         }
 
-        // Drop the unnecessary UTXO
-        if (sigdata.witness) {
-            input.non_witness_utxo = nullptr;
-        } else {
+        // Keep the non-witness UTXO, which proves the amount to the next signer, and drop the
+        // witness one where the input is not a witness input
+        if (!sigdata.witness) {
             input.witness_utxo.SetNull();
         }
 

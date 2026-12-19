@@ -244,6 +244,7 @@ bool SignPSBTInput(const SigningProvider& provider, const CMutableTransaction& t
     input.FillSignatureData(sigdata);
 
     // Get UTXO
+    bool require_witness_sig = false;
     CTxOut utxo;
     if (input.non_witness_utxo) {
         const COutPoint& prevout = tx.vin[index].prevout;
@@ -252,13 +253,18 @@ bool SignPSBTInput(const SigningProvider& provider, const CMutableTransaction& t
         }
         utxo = input.non_witness_utxo->vout[prevout.n];
     } else if (!input.witness_utxo.IsNull()) {
+        // Nothing ties a witness UTXO to the output it names. A witness signature commits to
+        // its amount and script, so a false one makes the signature invalid; a signature for
+        // any other script commits to neither, so a false amount there goes unnoticed.
         utxo = input.witness_utxo;
+        require_witness_sig = true;
     } else {
         return false;
     }
 
     MutableTransactionSignatureCreator creator(&tx, index, utxo.nValue, sighash);
     bool sig_complete = ProduceSignature(provider, creator, utxo.scriptPubKey, sigdata);
+    if (require_witness_sig && !sigdata.witness) return false;
     input.FromSignatureData(sigdata);
     return sig_complete;
 }
@@ -555,8 +561,8 @@ void PSBTInput::Merge(const PSBTInput& input)
 {
     if (!non_witness_utxo && input.non_witness_utxo) non_witness_utxo = input.non_witness_utxo;
     if (witness_utxo.IsNull() && !input.witness_utxo.IsNull()) {
+        // the non-witness UTXO is kept: it is the only one that proves the amount
         witness_utxo = input.witness_utxo;
-        non_witness_utxo = nullptr; // Clear out any non-witness utxo when we set a witness one.
     }
 
     partial_sigs.insert(input.partial_sigs.begin(), input.partial_sigs.end());
@@ -571,9 +577,6 @@ void PSBTInput::Merge(const PSBTInput& input)
 
 bool PSBTInput::IsSane() const
 {
-    // Cannot have both witness and non-witness utxos
-    if (!witness_utxo.IsNull() && non_witness_utxo) return false;
-
     // If we have a witness_script or a scriptWitness, we must also have a witness utxo
     if (!witness_script.empty() && witness_utxo.IsNull()) return false;
     if (!final_script_witness.IsNull() && witness_utxo.IsNull()) return false;
