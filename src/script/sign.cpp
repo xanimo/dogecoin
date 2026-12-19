@@ -246,7 +246,11 @@ bool SignPSBTInput(const SigningProvider& provider, const CMutableTransaction& t
     // Get UTXO
     CTxOut utxo;
     if (input.non_witness_utxo) {
-        utxo = input.non_witness_utxo->vout[tx.vin[index].prevout.n];
+        const COutPoint& prevout = tx.vin[index].prevout;
+        if (input.non_witness_utxo->GetHash() != prevout.hash || prevout.n >= input.non_witness_utxo->vout.size()) {
+            return false;
+        }
+        utxo = input.non_witness_utxo->vout[prevout.n];
     } else if (!input.witness_utxo.IsNull()) {
         utxo = input.witness_utxo;
     } else {

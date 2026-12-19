@@ -112,6 +112,7 @@ testScripts = [
     'auxpow.py',
     'getauxblock.py',
     'wallet.py',
+    'psbt-index.py',
     'wallet-accounts.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',

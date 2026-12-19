@@ -607,6 +607,10 @@ struct PartiallySignedTransaction
             if (input.non_witness_utxo && input.non_witness_utxo->GetHash() != tx->vin[i].prevout.hash) {
                 throw std::ios_base::failure("Non-witness UTXO does not match outpoint hash");
             }
+            // and that it has the output the outpoint names, which every reader indexes
+            if (input.non_witness_utxo && tx->vin[i].prevout.n >= input.non_witness_utxo->vout.size()) {
+                throw std::ios_base::failure("Input specifies output index that does not exist");
+            }
             ++i;
         }
         // Make sure that the number of inputs matches the number of inputs in the transaction
