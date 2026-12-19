@@ -183,6 +183,14 @@ bool Node::ContextualCheckBlock(
             return state.DoS(100, false, REJECT_INVALID, "bad-mweb-empty-stealthexcess",
                 true, "Stealth excess feature set without a key");
         }
+        // Without a stealth excess the stealth offset is a sum of sender and owner keys in the
+        // clear: a peg-in's gives its output's sender key, which re-addresses the output, and a
+        // spend with no outputs gives the key of what it spends. Litecoin accepts such a kernel.
+        // Nothing has been mined under these rules, so nothing needs it.
+        if (!kernel.HasStealthExcess()) {
+            return state.DoS(100, false, REJECT_INVALID, "bad-mweb-no-stealthexcess",
+                true, "Kernel without a stealth excess");
+        }
     }
 
     for (const mw::Input& input : block.mweb_block.m_block->GetInputs()) {
@@ -389,6 +397,9 @@ bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
             if (!kernel.HasCanonicalPegOutFeature() || !kernel.HasCanonicalExtraDataFeature() ||
                 !kernel.HasCanonicalStealthExcessFeature()) {
                 return state.DoS(100, false, REJECT_INVALID, "bad-mweb-noncanonical-kernel");
+            }
+            if (!kernel.HasStealthExcess()) {
+                return state.DoS(100, false, REJECT_INVALID, "bad-mweb-no-stealthexcess");
             }
         }
         for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {

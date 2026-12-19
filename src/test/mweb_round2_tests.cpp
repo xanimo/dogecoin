@@ -229,24 +229,26 @@ BOOST_AUTO_TEST_CASE(a_bare_kernel_is_accepted_but_its_excess_cannot_be_moved)
     printf("[bare kernel] offset*G == sender key %d; excess moved by a third party validates %d, kernel id changed %d\n",
            offsetIsSenderKey, movedValidates, (int)!(moved.GetKernelID() == bare.GetKernelID()));
 
-    // A kernel without a stealth excess is still valid, as upstream has it,
-    // and is not standard, which upstream does not ask. What it is not is
-    // malleable: the excess is in the signed message, so (R, s + H(R||msg)*d)
-    // over X + d*G no longer verifies.
+    // A body without a stealth excess still balances and verifies taken alone,
+    // as upstream has it, and the node refuses it, which upstream does not.
+    // Nor is it malleable: the excess is in the signed message, so
+    // (R, s + H(R||msg)*d) over X + d*G no longer verifies.
     BOOST_CHECK(validates);
     BOOST_CHECK(!tx.IsStandard());
     BOOST_CHECK(!relayed);
     BOOST_CHECK_EQUAL(reason, "mweb-nonstandard");
-    BOOST_CHECK(nodeAccepts);
+    BOOST_CHECK(!nodeAccepts);
+    BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-mweb-no-stealthexcess");
     BOOST_CHECK(!movedValidates);
     BOOST_CHECK(!(moved.GetKernelID() == bare.GetKernelID()));
 }
 
 // round one's item 1 on the same body, which the signed message does not reach: with no kernel
 // stealth excess the stealth offset is the sender key in the clear, and the sender key is what
-// signs the output. this pins what consensus accepts from a wallet that leaves the excess out, not
-// what is wanted from it. policy refuses the body, and TxBuilder never builds one.
-BOOST_AUTO_TEST_CASE(a_body_with_no_kernel_stealth_excess_can_be_readdressed)
+// signs the output. the re-addressed body balances and its spend connects in the state, and the
+// node refuses it, as it refuses the body it was made from, since neither kernel carries a
+// stealth excess.
+BOOST_AUTO_TEST_CASE(a_body_with_no_kernel_stealth_excess_is_refused_where_it_could_be_readdressed)
 {
     const Keys2 k;
     const CAmount pegin = 10 * COIN, value = pegin - FEE;
@@ -319,7 +321,8 @@ BOOST_AUTO_TEST_CASE(a_body_with_no_kernel_stealth_excess_can_be_readdressed)
     BOOST_CHECK(!tx2.IsStandard());
     BOOST_CHECK(validates);
     BOOST_CHECK(sameKernel);
-    BOOST_CHECK(nodeAccepts);
+    BOOST_CHECK(!nodeAccepts);
+    BOOST_CHECK_EQUAL(st.GetRejectReason(), "bad-mweb-no-stealthexcess");
     BOOST_CHECK(!ownerSeesIt);
     BOOST_CHECK(opened);
     BOOST_CHECK(spendConnects == CMWEBStateDB::ConnectResult::OK);
