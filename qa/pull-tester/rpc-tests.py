@@ -121,6 +121,7 @@ testScripts = [
     'mweb-changed-body.py',
     'mweb-duplicate-pegin.py',
     'mweb-late-relay.py',
+    'mweb-pegout-maturity.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',

@@ -2020,6 +2020,10 @@ void CWallet::AvailableCoins(vector<COutput> &vCoins, bool fOnlyConfirmed, const
             if (nDepth < 0)
                 continue;
 
+            // MWEB: a peg-out cannot be spent until it is this deep
+            if (pcoin->tx->IsHogEx() && nDepth < PEGOUT_MATURITY)
+                continue;
+
             // We should not consider coins which aren't at least in our mempool
             // It's possible for these to be conflicted via ancestors which we may never be able to detect
             if (nDepth == 0 && !pcoin->InMempool())

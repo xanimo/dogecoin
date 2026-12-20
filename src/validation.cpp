@@ -1573,6 +1573,17 @@ int GetSpendHeight(const CCoinsViewCache& inputs)
     return pindexPrev->nHeight + 1;
 }
 
+/** Whether txid is the HogEx of the block at nHeight on the chain the view is at the tip of */
+static bool IsHogExAt(const CCoinsViewCache& inputs, const uint256& txid, int nHeight)
+{
+    LOCK(cs_main);
+    BlockMap::const_iterator mi = mapBlockIndex.find(inputs.GetBestBlock());
+    if (mi == mapBlockIndex.end())
+        return false;
+    const CBlockIndex* pindex = mi->second->GetAncestor(nHeight);
+    return pindex != NULL && !pindex->hogex_hash.IsNull() && pindex->hogex_hash == txid;
+}
+
 namespace Consensus {
 bool CheckTxInputs(const CChainParams& params, const CTransaction& tx, CValidationState& state, const CCoinsViewCache& inputs, int nSpendHeight)
 {
@@ -1598,6 +1609,17 @@ bool CheckTxInputs(const CChainParams& params, const CTransaction& tx, CValidati
                         REJECT_INVALID, "bad-txns-premature-spend-of-coinbase",
                         strprintf("tried to spend coinbase at depth %d", nSpendHeight - coins->nHeight));
             }
+
+            // MWEB: a peg-out is an output of a HogEx past its first, and a HogEx is its block's
+            // alone. A block that replaces that one has another HogEx with another id, so a
+            // spend of a peg-out does not survive a reorganisation of one block, where a spend
+            // of an ordinary output is mined again. Like a coinbase output it is spent only
+            // once buried. Litecoin has this rule at this depth and the port had none.
+            if (prevout.n > 0 && nSpendHeight - coins->nHeight < PEGOUT_MATURITY &&
+                IsHogExAt(inputs, prevout.hash, coins->nHeight))
+                return state.Invalid(false,
+                    REJECT_INVALID, "bad-txns-premature-spend-of-pegout",
+                    strprintf("tried to spend peg-out at depth %d", nSpendHeight - coins->nHeight));
 
             // Check for negative or overflow input values
             nValueIn += coins->vout[prevout.n].nValue;
@@ -2784,10 +2806,29 @@ static void PruneBlockIndexCandidates() {
 static void RemoveForMWEBReorg()
 {
     AssertLockHeld(cs_main);
-    if (!g_mweb_state)
-        return;
     LOCK(mempool.cs);
     std::vector<CTransactionRef> vRemove;
+    // A spend of a peg-out that was buried deep enough and no longer is, which would fail
+    // every template: the HogEx of each block a peg-out is not yet mature in.
+    std::set<uint256> setYoungHogEx;
+    for (const CBlockIndex* p = chainActive.Tip(); p != NULL && chainActive.Height() + 1 - p->nHeight < PEGOUT_MATURITY; p = p->pprev)
+        if (!p->hogex_hash.IsNull())
+            setYoungHogEx.insert(p->hogex_hash);
+    if (!setYoungHogEx.empty()) {
+        for (const CTxMemPoolEntry& entry : mempool.mapTx) {
+            for (const CTxIn& txin : entry.GetTx().vin) {
+                if (txin.prevout.n > 0 && setYoungHogEx.count(txin.prevout.hash)) {
+                    vRemove.push_back(entry.GetSharedTx());
+                    break;
+                }
+            }
+        }
+    }
+    for (const CTransactionRef& tx : vRemove)
+        mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    vRemove.clear();
+    if (!g_mweb_state)
+        return;
     for (const CTxMemPoolEntry& entry : mempool.mapTx) {
         const CTransaction& tx = entry.GetTx();
         if (!tx.HasMWEBTx())
