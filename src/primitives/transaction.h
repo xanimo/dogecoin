@@ -18,7 +18,8 @@ static const int SERIALIZE_TRANSACTION_NO_WITNESS = 0x40000000;
 /** MWEB: Serialization flag to exclude MWEB data */
 static const int SERIALIZE_NO_MWEB = 0x20000000;
 
-static const int WITNESS_SCALE_FACTOR = 4;
+/** 1 and not the 4 of BIP 141: witness data has no discount, so weight is size and a virtual byte is a byte. */
+static const int WITNESS_SCALE_FACTOR = 1;
 
 /** An amount smaller than this is considered dust */
 extern CAmount nDustLimit;
