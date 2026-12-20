@@ -19,6 +19,7 @@
 
 #include "mweb/mweb_miner.h"
 #include "mweb/mweb_node.h"
+#include "mweb/mweb_policy.h"
 #include "txmempool.h"
 #include "mweb/mweb_wallet.h"
 #include "mweb/mweb_db.h"
@@ -1004,6 +1005,55 @@ BOOST_AUTO_TEST_CASE(the_miner_leaves_out_a_peg_in_the_pool_has_no_room_for)
 
     BOOST_CHECK(fits);
     BOOST_CHECK(!over);
+}
+
+// A peg-out is an output of the HogEx, and the signature operations of its script count toward
+// the block's limit there. Nothing counted them before the block was built: a transaction's
+// cost in the mempool left its peg-outs out, a spend inside the extension block cost 0, and
+// relay asked nothing of a peg-out's script. One standard transaction with 1001 peg-outs to
+// bare multisig put 20020 on the HogEx of every template that staged it.
+BOOST_AUTO_TEST_CASE(a_peg_out_script_is_counted_before_the_block_is_built)
+{
+    const CAmount fee = COIN, each = COIN;
+    const CScript multisig = CScript() << OP_1 << ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798") << OP_1 << OP_CHECKMULTISIG;
+    std::vector<mw::PegOutCoin> pegouts(1001, mw::PegOutCoin(each, multisig));
+    const CAmount pegin = fee + each * (CAmount)pegouts.size();
+    const mw::Transaction tx = mw::wallet::TxBuilder::Build({}, {}, fee, pegin, pegouts, RandomOffset());
+    BOOST_CHECK_NO_THROW(tx.Validate());
+    const CTransaction carrier = Carrying(tx, pegin);
+
+    CValidationState state;
+    std::string reason;
+    const bool checked = MWEB::Node::CheckTransaction(carrier, state);
+    const bool standard = IsStandardTx(carrier, reason, /*witnessEnabled=*/true) && MWEB::Policy::CheckWeight(carrier, reason);
+    const unsigned int counted = GetLegacySigOpCount(carrier);
+
+    // what the HogEx of a block that takes it carries
+    CMutableTransaction hogex;
+    hogex.vout.emplace_back(pegin, CScript() << OP_8 << std::vector<unsigned char>(32, 0));
+    for (const mw::PegOutCoin& pegout : tx.GetPegOuts())
+        hogex.vout.emplace_back(pegout.GetAmount(), pegout.GetScriptPubKey());
+    const unsigned int inBlock = GetLegacySigOpCount(CTransaction(hogex));
+
+    // a peg-out to a script that is no standard output
+    const CScript odd = CScript() << OP_CHECKMULTISIG << OP_CHECKMULTISIG << OP_1;
+    const CAmount pegin2 = fee + each;
+    const CTransaction oddCarrier = Carrying(mw::wallet::TxBuilder::Build({}, {}, fee, pegin2, {mw::PegOutCoin(each, odd)}, RandomOffset()), pegin2);
+    std::string oddReason;
+    const bool oddStandard = IsStandardTx(oddCarrier, oddReason, /*witnessEnabled=*/true);
+
+    printf("[peg-out sigops] %u peg-outs to bare multisig: checked %d, standard %d, counted for the transaction %u, on the HogEx %u, the block limit %d\n",
+           (unsigned)pegouts.size(), checked, standard, counted, inBlock, (int)MAX_BLOCK_SIGOPS_COST);
+    printf("[peg-out sigops] a peg-out to OP_CHECKMULTISIG OP_CHECKMULTISIG OP_1: standard %d %s\n", oddStandard, oddReason.c_str());
+    if (getenv("PEGOUT_HEX") != NULL)
+        printf("PEGOUT_HEX %s\n", EncodeHexTx(carrier).c_str());
+
+    BOOST_CHECK(checked);
+    BOOST_CHECK_EQUAL(inBlock, 20020U);
+    BOOST_CHECK(inBlock > MAX_BLOCK_SIGOPS_COST);
+    BOOST_CHECK_EQUAL(counted, inBlock);
+    BOOST_CHECK(counted * WITNESS_SCALE_FACTOR > MAX_STANDARD_TX_SIGOPS_COST);
+    BOOST_CHECK(!oddStandard);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

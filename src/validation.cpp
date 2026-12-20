@@ -490,6 +490,15 @@ unsigned int GetLegacySigOpCount(const CTransaction& tx)
     {
         nSigOps += txout.scriptPubKey.GetSigOpCount(false);
     }
+    // MWEB: a peg-out becomes an output of the HogEx, where its script counts toward the
+    // block's limit. A loose transaction carries its peg-outs, so they are counted with it,
+    // as Litecoin counts them: left out, one transaction with 1001 peg-outs to bare multisig
+    // cost nothing here and put 20020 on the HogEx of every template that staged it. The
+    // transactions of a block carry none, and the HogEx has them as outputs.
+    for (const mw::PegOutCoin& pegout : tx.mweb_tx.GetPegOuts())
+    {
+        nSigOps += pegout.GetScriptPubKey().GetSigOpCount(false);
+    }
     return nSigOps;
 }
 
@@ -853,7 +862,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         if (!fMWEBOnly && tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
-        int64_t nSigOpsCost = fMWEBOnly ? 0 : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
+        // A transaction with no canonical half still has the scripts of its peg-outs.
+        int64_t nSigOpsCost = fMWEBOnly ? (int64_t)GetLegacySigOpCount(tx) * WITNESS_SCALE_FACTOR
+                                        : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
 
         CAmount nValueOut = tx.GetValueOut();
         CAmount nFees = fMWEBOnly ? tx.mweb_tx.GetFee() : nValueIn - nValueOut;

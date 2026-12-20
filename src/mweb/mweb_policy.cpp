@@ -6,7 +6,9 @@
 #include "mweb/mweb_policy.h"
 
 #include "amount.h"
+#include "policy/policy.h"
 #include "primitives/transaction.h"
+#include "script/standard.h"
 #include "script/script.h"
 
 #include <mw/consensus/Params.h>
@@ -51,6 +53,16 @@ bool Policy::IsStandardTx(const CTransaction& tx, std::string& reason)
     if (tx.HasMWEBTx() && !tx.mweb_tx.m_transaction->IsStandard()) {
         reason = "non-standard-mweb-tx";
         return false;
+    }
+
+    // A peg-out's script becomes an output script of the HogEx, so it is held to what relay
+    // asks of an output script, as Litecoin holds it. Nothing was asked of it.
+    for (const mw::PegOutCoin& pegout : tx.mweb_tx.GetPegOuts()) {
+        txnouttype whichType;
+        if (!::IsStandard(pegout.GetScriptPubKey(), whichType, /*witnessEnabled=*/true)) {
+            reason = "pegout-scriptpubkey";
+            return false;
+        }
     }
 
     return true;
