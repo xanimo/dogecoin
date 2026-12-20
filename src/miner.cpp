@@ -194,7 +194,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     bool fIncludeMWEB = IsMWEBEnabled(pindexPrev, consensus) && IsWitnessEnabled(pindexPrev, consensus);
     if (fIncludeMWEB) {
         const CBlockIndex* pool = LastMWEBBlock(pindexPrev, consensus);
-        mwebMiner.NewBlock(nHeight, pool ? pool->mweb_header : nullptr);
+        mwebMiner.NewBlock(nHeight, pool ? pool->mweb_header : nullptr, pool ? pool->mweb_amount : 0);
         // Room for the HogEx's fixed part and the extension block's own header, which
         // the block size rule counts along with everything else.
         nBlockWeight += WITNESS_SCALE_FACTOR * 320;

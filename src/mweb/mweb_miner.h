@@ -22,7 +22,8 @@ class Miner
 {
 public:
     /// Called when starting to build a new block.
-    void NewBlock(const uint64_t nHeight, const mw::Header::CPtr& prevHeader);
+    /// prevAmount is what the pool holds going in, which bounds what the block can peg in.
+    void NewBlock(const uint64_t nHeight, const mw::Header::CPtr& prevHeader, CAmount prevAmount = 0);
 
     /// Attempts to add an MWEB transaction from the mempool to the
     /// in-progress MWEB block being built.
@@ -43,6 +44,8 @@ private:
     // MWEB block builder
     mw::BlockBuilder::Ptr mweb_builder;
     CAmount mweb_amount_change{0};
+    CAmount pool_amount{0};
+    CAmount pegin_total{0};
     CAmount hogex_fees{0};
     int64_t hogex_sigops{0};
 };

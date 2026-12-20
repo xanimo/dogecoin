@@ -18,9 +18,11 @@
 
 using namespace MWEB;
 
-void Miner::NewBlock(const uint64_t nHeight, const mw::Header::CPtr& prevHeader)
+void Miner::NewBlock(const uint64_t nHeight, const mw::Header::CPtr& prevHeader, CAmount prevAmount)
 {
     // Reset state for the new block
+    pool_amount = prevAmount;
+    pegin_total = 0;
     mweb_amount_change = 0;
     hogex_fees = 0;
     hogex_sigops = 0;
@@ -78,6 +80,18 @@ bool Miner::AddMWEBTransaction(CTxMemPool::txiter iter)
         pegin_amount += pegin.GetAmount();
     }
 
+    // The pool is one output and the HogEx one transaction, so what the pool holds and what
+    // a block pegs in are together a valid amount of money (CheckHogEx, and CheckTxInputs on
+    // the HogEx). That is 10 billion, less than a fifteenth of the supply. A peg-in the pool
+    // has no room for was staged all the same, the HogEx came out with inputs and a first
+    // output above the range, and the template failed its validity check for as long as the
+    // peg-in was in the mempool. It is left out, as one the builder refuses is.
+    if (!MoneyRange(pegin_amount) || !MoneyRange(pool_amount + pegin_total + pegin_amount)) {
+        LogPrintf("MWEB peg-in of %d left out: the pool holds %d and the block pegs in %d already\n",
+                  pegin_amount, pool_amount, pegin_total);
+        return false;
+    }
+
     CAmount pegout_amount = 0;
     std::vector<mw::PegOutCoin> pegouts = pTx->mweb_tx.GetPegOuts();
     for (const mw::PegOutCoin& pegout : pegouts) {
@@ -102,6 +116,7 @@ bool Miner::AddMWEBTransaction(CTxMemPool::txiter iter)
     // transactions ended up in block.vtx, and ContextualCheckBlock matches the
     // HogEx inputs against the peg-in outputs in strict block order.
     mweb_amount_change += (CAmount(pegin_amount) - CAmount(pegout_amount + tx_fee));
+    pegin_total += pegin_amount;
 
     // Consensus takes every kernel fee into the HogEx, a peg-in's too, and the canonical
     // entry's fee does not include it, so it is claimed here or nowhere.

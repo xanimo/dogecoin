@@ -17,7 +17,9 @@
 #include <mw/wallet/TxBuilder.h>
 #include <mw/wallet/Stealth.h>
 
+#include "mweb/mweb_miner.h"
 #include "mweb/mweb_node.h"
+#include "txmempool.h"
 #include "mweb/mweb_wallet.h"
 #include "mweb/mweb_db.h"
 #include "policy/policy.h"
@@ -972,6 +974,36 @@ BOOST_AUTO_TEST_CASE(a_kernel_fee_is_in_range)
     BOOST_CHECK(!txValid);
     BOOST_CHECK(!staged);
     BOOST_CHECK(!blockValid);
+}
+
+// The pool is one output and the HogEx one transaction, so what the pool holds and what a block
+// pegs in are together at most MAX_MONEY, which here is 10 billion and less than a fifteenth of
+// the supply. The miner staged a peg-in whatever the pool held, and a template whose HogEx was
+// out of range failed its own validity check for as long as the peg-in was in the mempool.
+BOOST_AUTO_TEST_CASE(the_miner_leaves_out_a_peg_in_the_pool_has_no_room_for)
+{
+    const Keys2 k;
+    const CAmount pegin = 10 * COIN;
+    mw::wallet::StealthResult sr;
+    const mw::Transaction paid = PegInTo(k.addr, pegin, sr);
+    const CTransaction carrier = Carrying(paid, pegin);
+
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(carrier.GetHash(), entry.FromTx(carrier));
+    const CTxMemPool::txiter it = pool.mapTx.find(carrier.GetHash());
+    BOOST_REQUIRE(it != pool.mapTx.end());
+
+    MWEB::Miner room, full;
+    room.NewBlock(1, nullptr, MAX_MONEY - pegin);
+    full.NewBlock(1, nullptr, MAX_MONEY - pegin + 1);
+    const bool fits = room.AddMWEBTransaction(it);
+    const bool over = full.AddMWEBTransaction(it);
+    printf("[pool room] a peg-in of %lld with the pool at MAX_MONEY less that: staged %d. with one more in the pool: staged %d\n",
+           (long long)pegin, fits, over);
+
+    BOOST_CHECK(fits);
+    BOOST_CHECK(!over);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
