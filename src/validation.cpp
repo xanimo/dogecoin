@@ -3584,6 +3584,13 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, b
             fParsed = txin.scriptSig.GetOp(pc, opcode, x);
         if (!fParsed || Hash160(x) != uint160(vSolutions[0]))
             continue;
+        // A script-hash output can carry the hash of a key. Its redeem script is then the key's
+        // bytes run as a script, which for one key in about 150 anyone can satisfy, so the spend
+        // has no signature under the key and whoever holds the public key can make it. It is a
+        // push of the key, recorded above, and moves no claim: below the height it would
+        // otherwise void a claim less than the depth below it with no key and no reorganisation.
+        if (type == TX_SCRIPTHASH && (x.size() == 33 || x.size() == 65) && CPubKey(x).IsFullyValid())
+            continue;
         // given for an output locked to its hash, which from the height is valid only under a
         // matured claim, so nobody can put x on chain this way ahead of its owner's spend
         // From the height, only for x as given. In its other forms the key is on chain and no

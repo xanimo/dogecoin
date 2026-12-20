@@ -91,7 +91,11 @@ of a key go on chain with it and move no claim, since a spend of another form's
 output is under no rule once the key is pushed anywhere. below the height a
 spend gives all three, since it needs the key's signature and only its owner can
 make one, and a miner that saw it could otherwise claim another form a block
-ahead and hold that form's outputs. a wallet claims every form it holds outputs
+ahead and hold that form's outputs. a pay-to-script-hash output can carry a
+key's hash, and its redeem script is then the key's bytes run as a script, which
+for one key in about 150 anyone can satisfy. a spend of one carries no signature
+under the key, so it gives nothing: the key goes on chain as a push and no claim
+moves. a wallet claims every form it holds outputs
 under before it spends any of them. x is on chain when an input gives it for a hashed output, when
 it is a key pushed in a redeem script given that way, or when it is a valid
 public key pushed in any scriptSig or any output script. the last covers a key

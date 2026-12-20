@@ -157,6 +157,7 @@ testScripts = [
     'pqrescue-otherform.py',
     'pqrescue-otherform-race.py',
     'pqrescue-leak.py',
+    'pqrescue-alias.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',
