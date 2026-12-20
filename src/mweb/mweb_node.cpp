@@ -374,21 +374,27 @@ bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
     if (tx.HasMWEBTx()) {
         std::vector<mw::PegInCoin> pegins = tx.mweb_tx.GetPegIns();
 
-        // Build a map of kernel_id -> pegin_amount from canonical outputs
-        std::map<mw::Hash, CAmount> tx_pegins;
+        // Each canonical peg-in output is one kernel's and each peg-in kernel has one output,
+        // which is what a block requires of them (Block::Validate). Matched through a map
+        // keyed by kernel, two outputs that named one kernel passed as one: that transaction
+        // was accepted and relayed, no block could take it, and it paid no fee for its place.
+        std::map<mw::Hash, CAmount> kernel_pegins;
+        for (const mw::PegInCoin& pegin : pegins) {
+            kernel_pegins[pegin.GetKernelID()] = pegin.GetAmount();
+        }
         for (const CTxOut& out : tx.vout) {
             mw::Hash kernel_id;
-            if (out.scriptPubKey.IsMWEBPegin(&kernel_id)) {
-                tx_pegins[kernel_id] = out.nValue;
+            if (!out.scriptPubKey.IsMWEBPegin(&kernel_id)) {
+                continue;
             }
-        }
-
-        // Verify each MWEB pegin matches a canonical pegin output
-        for (const mw::PegInCoin& pegin : pegins) {
-            auto iter = tx_pegins.find(pegin.GetKernelID());
-            if (iter == tx_pegins.end() || pegin.GetAmount() != iter->second) {
+            auto iter = kernel_pegins.find(kernel_id);
+            if (iter == kernel_pegins.end() || iter->second != out.nValue) {
                 return state.DoS(100, false, REJECT_INVALID, "pegin-mismatch");
             }
+            kernel_pegins.erase(iter);
+        }
+        if (!kernel_pegins.empty()) {
+            return state.DoS(100, false, REJECT_INVALID, "pegin-mismatch");
         }
 
         // A block refuses these; the mempool must too, or one such transaction fails every

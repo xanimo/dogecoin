@@ -119,6 +119,7 @@ testScripts = [
     'mweb-short-block.py',
     'mweb-recentrejects.py',
     'mweb-changed-body.py',
+    'mweb-duplicate-pegin.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',
