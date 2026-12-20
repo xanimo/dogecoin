@@ -46,6 +46,9 @@ int64_t GetBlockWeight(const CBlock& block)
     // using only serialization with and without witness data. As witness_size
     // is equal to total_size - stripped_size, this formula is identical to:
     // weight = (stripped_size * 3) + total_size.
-    // MWEB data has its own separate weight system and does not count toward canonical block weight.
-    return ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB) * (WITNESS_SCALE_FACTOR - 1) + ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_NO_MWEB);
+    // The extension block counts at a byte a byte, as it does in CheckBlock's size rule, so that
+    // the block with its witnesses and its extension block is within MAX_BLOCK_WEIGHT. Left out,
+    // each of the two rules held a block of about a megabyte of each. The MWEB weight system bounds
+    // the extension block on its own as well.
+    return ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS | SERIALIZE_NO_MWEB) * (WITNESS_SCALE_FACTOR - 1) + ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION);
 }

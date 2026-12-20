@@ -2398,4 +2398,56 @@ BOOST_FIXTURE_TEST_CASE(mweb_undo_reads_records_of_either_kind, TestingSetup)
     BOOST_CHECK(!UndoReadFromDisk(read, first, uint256S("0x98")));
 }
 
+
+// MWEB: CheckBlock's size rule serializes a block with its extension block and without its
+// witnesses, and GetBlockWeight serialized it with its witnesses and without its extension block.
+// Each was within 1,000,000 bytes while the block was not: about a megabyte of witness and a
+// megabyte of extension block passed both. The weight counts the extension block too.
+BOOST_AUTO_TEST_CASE(mweb_extension_block_counts_toward_block_weight)
+{
+    auto blind = [](uint8_t b) { return mw::BlindingFactor(std::vector<uint8_t>(32, b)); };
+
+    // a peg-in of 600 outputs: about half a megabyte of extension block
+    std::vector<mw::wallet::Coin> outputs;
+    for (int i = 0; i < 600; i++)
+        { mw::wallet::Coin c{}; c.value = 1000; c.blind = blind((uint8_t)(i % 250 + 1)); outputs.push_back(c); }
+    const mw::Transaction mwtx =
+        mw::wallet::TxBuilder::Build({}, outputs, 10, /*pegin=*/600 * 1000 + 10, blind(0xC2));
+    auto builder = mw::BlockBuilder::Create(1, nullptr, mw::MWEBState());
+    BOOST_REQUIRE(builder->AddTransaction(std::make_shared<mw::Transaction>(mwtx), mwtx.GetPegIns()));
+    mw::Block::Ptr mwebBlock = builder->Build();
+    BOOST_REQUIRE(mwebBlock != nullptr);
+
+    CBlock block;
+    CMutableTransaction coinbase;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout.SetNull();
+    coinbase.vout.resize(1);
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+    // and a transaction carrying about half a megabyte of witness
+    CMutableTransaction witnessed;
+    witnessed.vin.resize(1);
+    witnessed.vin[0].prevout = COutPoint(uint256S("0x01"), 0);
+    witnessed.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>(520000, 0x42));
+    witnessed.vout.resize(1);
+    witnessed.vout[0].scriptPubKey = CScript() << OP_1;
+    block.vtx.push_back(MakeTransactionRef(witnessed));
+    CMutableTransaction hogex;
+    hogex.m_hogEx = true;
+    hogex.vin.push_back(CTxIn(COutPoint(uint256S("0x02"), 0)));
+    hogex.vout.resize(1);
+    hogex.vout[0].scriptPubKey = CScript() << CScript::EncodeOP_N(MWEB_HOG_ADDR_WITNESS_VERSION) << mwebBlock->GetHash().vec();
+    block.vtx.push_back(MakeTransactionRef(std::move(hogex)));
+    block.mweb_block.m_block = mwebBlock;
+
+    const int64_t nBase = ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
+    const int64_t nFull = ::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION);
+    const int64_t nWeight = GetBlockWeight(block);
+    BOOST_TEST_MESSAGE("size without witnesses " << nBase << ", weight " << nWeight << ", size " << nFull);
+    BOOST_CHECK(nBase <= (int64_t)MAX_BLOCK_BASE_SIZE);
+    BOOST_CHECK(nFull > (int64_t)MAX_BLOCK_WEIGHT);
+    BOOST_CHECK_EQUAL(nWeight, nFull);
+    BOOST_CHECK(nWeight > (int64_t)MAX_BLOCK_WEIGHT);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
