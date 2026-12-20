@@ -4284,7 +4284,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex6", fPQClaimIndexed);
+    pblocktree->ReadFlag("pqclaimindex7", fPQClaimIndexed);
     // A block connected by a binary without the index leaves the tip off the chain last indexed.
     BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
     if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
@@ -4560,7 +4560,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     pblocktree->WriteFlag("txindex", fTxIndex);
     // Claims are indexed from the first block connected, so the index covers the chain.
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
-    pblocktree->WriteFlag("pqclaimindex6", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex7", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)
