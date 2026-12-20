@@ -3,6 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include "amount.h"
 #include <mw/models/block/Block.h>
 #include <mw/models/tx/Transaction.h>
 #include <mw/consensus/InputKey.h>
@@ -29,6 +30,31 @@ MW_NAMESPACE
 static void ValidateBodyCrypto(const TxBody& body, const BlindingFactor& kernelOffset,
                                const BlindingFactor& stealthOffset)
 {
+    // Every amount a kernel carries is a valid amount of money, and so is each of their sums.
+    // A fee is 64 bits off the wire and nothing on a block's path held it to a range: the
+    // balance below adds fees as unsigned, the HogEx accounting adds them as signed, and a
+    // kernel with a negative fee beside one that made up for it balanced, was staged and
+    // validated in a block. Litecoin refuses an amount out of range wherever it reads one.
+    {
+        CAmount fees = 0, pegins = 0, pegouts = 0;
+        for (const Kernel& kernel : body.GetKernels()) {
+            if (!MoneyRange(kernel.GetFee()) || !MoneyRange(kernel.GetPegIn())) {
+                throw std::runtime_error("Kernel amount out of range");
+            }
+            fees += kernel.GetFee();
+            pegins += kernel.GetPegIn();
+            for (const PegOutCoin& pegout : kernel.GetPegOuts()) {
+                if (!MoneyRange(pegout.GetAmount()) || !MoneyRange(pegouts + pegout.GetAmount())) {
+                    throw std::runtime_error("Kernel amount out of range");
+                }
+                pegouts += pegout.GetAmount();
+            }
+            if (!MoneyRange(fees) || !MoneyRange(pegins)) {
+                throw std::runtime_error("Kernel amount out of range");
+            }
+        }
+    }
+
     // Range proofs: each output commits to a value in [0, 2^64).
     for (const Output& output : body.GetOutputs()) {
         if (!output.GetRangeProof()) {

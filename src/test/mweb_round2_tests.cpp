@@ -910,4 +910,68 @@ BOOST_AUTO_TEST_CASE(a_kernel_is_not_mined_below_its_lock_height)
     BOOST_CHECK(!earlyValid);
 }
 
+// A kernel's fee is 64 bits off the wire and nothing in a block's path held it to a range. The
+// balance adds fees as unsigned and the HogEx accounting adds them as signed, so a kernel with a
+// negative fee beside one that makes up for it balanced, validated and connected. Litecoin
+// refuses an amount out of range wherever it reads one (mw/consensus/Amount.h).
+BOOST_AUTO_TEST_CASE(a_kernel_fee_is_in_range)
+{
+    const Keys2 k;
+    const CAmount pegin = 10 * COIN, value = pegin - FEE;
+    const CAmount stolen = 5 * COIN;
+    const mw::SecretKey e = RandomKey(), sb1 = RandomKey(), sb2 = RandomKey(), x1 = RandomKey();
+    const mw::BlindingFactor off = RandomOffset();
+    const mw::wallet::StealthResult sr = mw::wallet::Stealth::Send(k.addr, value, e);
+    const mw::Transaction built = mw::wallet::TxBuilder::Build(
+        {}, {MWEB::Wallet::StealthOutputCoin(value, sr.blind, e)}, FEE, pegin, {}, off, sb1);
+    const mw::Kernel& bk = built.GetKernels()[0];
+
+    // the excess the one kernel had, split over two: x = x1 + x2
+    const mw::SecretKey x = mw::Keys::AddSecretKeys(mw::SecretKey(sr.blind.vec()),
+                                                    mw::Keys::NegateSecretKey(mw::SecretKey(off.vec())));
+    BOOST_REQUIRE(mw::Pedersen::Commit(0, mw::BlindingFactor(x.vec())) == bk.GetExcess());
+    const mw::SecretKey x2 = mw::Keys::AddSecretKeys(x, mw::Keys::NegateSecretKey(x1));
+
+    auto sign = [](uint8_t features, CAmount fee, CAmount peg, const mw::SecretKey& excess, const mw::SecretKey& stealth) {
+        const mw::Commitment commit = mw::Pedersen::Commit(0, mw::BlindingFactor(excess.vec()));
+        const mw::PublicKey stealthExcess = mw::Keys::PublicKeyFrom(stealth);
+        const mw::SecretKey sigKey = mw::Keys::AddSecretKeys(
+            mw::Keys::MulSecretKeys(excess, mw::StealthExcessCoefficient(mw::Pedersen::ToPublicKey(commit), stealthExcess)), stealth);
+        const mw::Hash msg = mw::Kernel(features, fee, peg, {}, 0, stealthExcess, commit, mw::Signature()).GetSignatureMessage();
+        return mw::Kernel(features, fee, peg, {}, 0, stealthExcess, commit, mw::Schnorr::Sign(sigKey, msg.data()));
+    };
+    const uint8_t feeOnly = mw::Kernel::FEE_FEATURE_BIT | mw::Kernel::STEALTH_EXCESS_FEATURE_BIT;
+    const mw::Kernel negative = sign(feeOnly, -stolen, 0, x1, sb1);
+    const mw::Kernel making_up = sign(feeOnly | mw::Kernel::PEGIN_FEATURE_BIT, FEE + stolen, pegin, x2, sb2);
+    // the stealth offset is the sender key less both stealth blinds
+    const mw::SecretKey stealthOffset = mw::Keys::AddSecretKeys(
+        e, mw::Keys::NegateSecretKey(mw::Keys::AddSecretKeys(sb1, sb2)));
+    const mw::Transaction tx = Reassemble(off, mw::BlindingFactor(stealthOffset.vec()), {}, {sr.output}, {negative, making_up});
+
+    bool txValid = true, blockValid = false;
+    try {
+        tx.Validate();
+    } catch (const std::exception&) {
+        txValid = false;
+    }
+    const mw::MWEBState empty;
+    const mw::BlockBuilder::Ptr builder = mw::BlockBuilder::Create(1, nullptr, empty);
+    const bool staged = builder->AddTransaction(std::make_shared<mw::Transaction>(tx), tx.GetPegIns());
+    if (staged) {
+        const mw::Block::Ptr block = builder->Build();
+        blockValid = block != nullptr;
+        try {
+            if (blockValid) block->Validate(tx.GetPegIns(), {});
+        } catch (const std::exception&) {
+            blockValid = false;
+        }
+    }
+    printf("[fee range] kernels with fees %lld and %lld: the transaction validates %d, staged %d, the block validates %d\n",
+           (long long)negative.GetFee(), (long long)making_up.GetFee(), txValid, staged, blockValid);
+
+    BOOST_CHECK(!txValid);
+    BOOST_CHECK(!staged);
+    BOOST_CHECK(!blockValid);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

@@ -1386,9 +1386,13 @@ BOOST_AUTO_TEST_CASE(mweb_mempool_refuses_what_a_block_refuses)
 
     // Peg-outs: to an ordinary script, to a peg-in or the pool, and two that wrap mod 2^64.
     const std::vector<mw::wallet::Coin> ins = {{100, blind(0x71), mw::Hash(), MwebKey(0x54)}};
-    auto pegout = [&](std::vector<mw::PegOutCoin> pegouts) {
+    auto pegout = [&](std::vector<mw::PegOutCoin> pegouts, bool fInRange = true) {
         const mw::Transaction t = mw::wallet::TxBuilder::Build(ins, {}, 10, 0, pegouts, blind(0x72));
-        BOOST_REQUIRE_NO_THROW(t.Validate());
+        // amounts out of range balance mod 2^64, and Validate holds each amount to a range
+        if (fInRange)
+            BOOST_REQUIRE_NO_THROW(t.Validate());
+        else
+            BOOST_REQUIRE_THROW(t.Validate(), std::runtime_error);
         return wrap(t);
     };
     const CScript plain = CScript() << OP_TRUE;
@@ -1402,7 +1406,7 @@ BOOST_AUTO_TEST_CASE(mweb_mempool_refuses_what_a_block_refuses)
     }
     refused(pegout({mw::PegOutCoin(90, to_pegin)}), "bad-mweb-pegout-script");
     refused(pegout({mw::PegOutCoin(90, to_pool)}), "bad-mweb-pegout-script");
-    refused(pegout({mw::PegOutCoin(90 + MAX_MONEY, plain), mw::PegOutCoin(-MAX_MONEY, plain)}),
+    refused(pegout({mw::PegOutCoin(90 + MAX_MONEY, plain), mw::PegOutCoin(-MAX_MONEY, plain)}, false),
         "bad-mweb-pegout-amount");
 }
 
