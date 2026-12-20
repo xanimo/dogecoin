@@ -123,6 +123,8 @@ void BlockAssembler::resetBlock()
     nBlockWeight = 4000;
     nBlockSigOpsCost = 400;
     nBlockMWEBWeight = 0;
+    fIncludeMWEB = false;
+    mwebRefused.clear();
     fIncludeWitness = false;
 
     // These counters do not include coinbase tx
@@ -136,9 +138,6 @@ void BlockAssembler::resetBlock()
 std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& scriptPubKeyIn, bool fMineWitnessTx)
 {
     int64_t nTimeStart = GetTimeMicros();
-
-    if (nMwebPass == 0)
-        mwebRefused.clear();
 
     resetBlock();
 
@@ -191,7 +190,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     // predicates only -- not fIncludeWitness, which folds in the fMineWitnessTx
     // mining policy (generate hardcodes it false). MWEB requires SegWit to be
     // active, so both predicates are checked.
-    bool fIncludeMWEB = IsMWEBEnabled(pindexPrev, consensus) && IsWitnessEnabled(pindexPrev, consensus);
+    fIncludeMWEB = IsMWEBEnabled(pindexPrev, consensus) && IsWitnessEnabled(pindexPrev, consensus);
     if (fIncludeMWEB) {
         const CBlockIndex* pool = LastMWEBBlock(pindexPrev, consensus);
         mwebMiner.NewBlock(nHeight, pool ? pool->mweb_header : nullptr, pool ? pool->mweb_amount : 0);
@@ -205,36 +204,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     int nDescendantsUpdated = 0;
     addPackageTxs(nPackagesSelected, nDescendantsUpdated);
 
-    // Stage the MWEB half of exactly the transactions this block took, then create the
-    // HogEx. Walking the whole mempool here staged kernels whose canonical half had been
-    // left out, for paying less than -blockmintxfee or for not fitting, and the builder's
-    // answer was ignored, which left a canonical half in the block when its kernel was
-    // refused. Either way the template failed its own validity check and there was no
-    // block to mine for as long as the transaction stayed in the mempool.
-    if (fIncludeMWEB) {
-        bool fRefused = false;
-        BOOST_FOREACH (const CTxMemPool::txiter& iter, inBlock) {
-            const CTransactionRef& ptx = iter->GetSharedTx();
-            if (!ptx->HasMWEBTx())
-                continue;
-            if (!mwebMiner.AddMWEBTransaction(iter) && !ptx->IsMWEBOnly()) {
-                mwebRefused.insert(ptx->GetHash());
-                fRefused = true;
-            }
-        }
-        if (fRefused) {
-            // The canonical half is already in the block and other transactions may depend
-            // on it, so select again without it. Every pass leaves out at least one more
-            // transaction, and past a few passes all that have a canonical half.
-            ++nMwebPass;
-            std::unique_ptr<CBlockTemplate> again = CreateNewBlock(scriptPubKeyIn, fMineWitnessTx);
-            --nMwebPass;
-            return again;
-        }
-
-        // Finalize the MWEB block and add the HogEx transaction
+    // The MWEB half of each transaction was staged as the transaction was added, see
+    // AddToBlock. Finalize the MWEB block and add the HogEx transaction.
+    if (fIncludeMWEB)
         mwebMiner.AddHogExTransaction(pindexPrev, pblock, pblocktemplate.get(), nFees);
-    }
 
     int64_t nTime1 = GetTimeMicros();
 
@@ -324,17 +297,6 @@ static uint64_t MwebBytesOf(const CTransaction& tx)
     return nBytes;
 }
 
-// Whether this template leaves a transaction out because the block builder refused its MWEB
-// half on an earlier pass, or because too many passes have gone by to keep trying.
-bool BlockAssembler::MwebLeftOut(const CTransaction& tx) const
-{
-    if (!tx.HasMWEBTx())
-        return false;
-    if (mwebRefused.count(tx.GetHash()))
-        return true;
-    return nMwebPass > 8 && !tx.IsMWEBOnly();
-}
-
 bool BlockAssembler::TestPackage(uint64_t packageSize, int64_t packageSigOpsCost)
 {
     // TODO: switch to weight-based accounting for packages instead of vsize-based accounting.
@@ -370,7 +332,9 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
         nBlockWeight + nPackageWeight + WITNESS_SCALE_FACTOR * nPackageMWEBBytes >= nBlockMaxWeight)
         return false;
     BOOST_FOREACH (const CTxMemPool::txiter it, package) {
-        if (MwebLeftOut(it->GetTx()))
+        // one the builder of the extension block refused, or what spends it, and anything
+        // with extension data when the block has no extension block
+        if (mwebRefused.count(it) || (!fIncludeMWEB && it->GetTx().HasMWEBTx()))
             return false;
         if (!IsFinalTx(it->GetTx(), nHeight, nLockTimeCutoff))
             return false;
@@ -389,7 +353,7 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
 
 bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
 {
-    if (MwebLeftOut(iter->GetTx()))
+    if (mwebRefused.count(iter) || (!fIncludeMWEB && iter->GetTx().HasMWEBTx()))
         return false;
     if (nBlockMWEBWeight + MwebWeightOf(iter->GetTx()) > mw::MAX_MINE_WEIGHT)
         return false;
@@ -447,10 +411,25 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     return true;
 }
 
-void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
+bool BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
 {
     const CTransactionRef& ptx = iter->GetSharedTx();
     if (ptx->HasMWEBTx()) {
+        // The MWEB half is staged here, before anything of the transaction is counted or
+        // put in the block, and a transaction the builder refuses is left out whole. It
+        // was staged after the selection, from what the block had taken. One with a
+        // canonical half that was refused then meant selecting again without it, and one
+        // with none was only left out of the extension block: the template had counted
+        // its bytes, its extension weight and its signature operations all the same. Two
+        // spends that make one output are each valid alone and a block takes one of them,
+        // so transactions that could never be mined, at a fee they would never pay, took
+        // the room of ones that could, in every template for as long as they were in the
+        // mempool.
+        if (!fIncludeMWEB || !mwebMiner.AddMWEBTransaction(iter)) {
+            mwebRefused.insert(iter);
+            return false;
+        }
+
         const uint64_t nMWEBBytes = MwebBytesOf(*ptx);
         nBlockMWEBWeight += MwebWeightOf(*ptx);
         nBlockWeight += WITNESS_SCALE_FACTOR * nMWEBBytes;
@@ -470,7 +449,7 @@ void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
         if (ptx->IsMWEBOnly()) {
             nBlockSigOpsCost += iter->GetSigOpCost();
             inBlock.insert(iter);
-            return;
+            return true;
         }
         CMutableTransaction mtx(*ptx);
         mtx.mweb_tx = MWEB::Tx();
@@ -499,6 +478,7 @@ void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
                   CFeeRate(iter->GetModifiedFee(), iter->GetTxSize()).ToString(),
                   iter->GetTx().GetHash().ToString());
     }
+    return true;
 }
 
 int BlockAssembler::UpdatePackagesForAdded(const CTxMemPool::setEntries& alreadyAdded,
@@ -683,16 +663,22 @@ void BlockAssembler::addPackageTxs(int &nPackagesSelected, int &nDescendantsUpda
         std::vector<CTxMemPool::txiter> sortedEntries;
         SortForBlock(ancestors, iter, sortedEntries);
 
+        // What follows a transaction the block could not take may spend it, so the
+        // package stops there. The rest are tried again as packages of their own, and one
+        // that does spend it is left out with it.
+        CTxMemPool::setEntries added;
         for (size_t i=0; i<sortedEntries.size(); ++i) {
-            AddToBlock(sortedEntries[i]);
             // Erase from the modified set, if present
             mapModifiedTx.erase(sortedEntries[i]);
+            if (!AddToBlock(sortedEntries[i]))
+                break;
+            added.insert(sortedEntries[i]);
         }
 
         ++nPackagesSelected;
 
         // Update transactions that depend on each of these
-        nDescendantsUpdated += UpdatePackagesForAdded(ancestors, mapModifiedTx);
+        nDescendantsUpdated += UpdatePackagesForAdded(added, mapModifiedTx);
     }
 }
 
@@ -753,8 +739,7 @@ void BlockAssembler::addPriorityTxs()
         }
 
         // If this tx fits in the block add it, otherwise keep looping
-        if (TestForBlock(iter)) {
-            AddToBlock(iter);
+        if (TestForBlock(iter) && AddToBlock(iter)) {
 
             // If now that this txs is added we've surpassed our desired priority size
             // or have dropped below the AllowFreeThreshold, then we're done adding priority txs

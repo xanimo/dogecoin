@@ -164,11 +164,10 @@ private:
     MWEB::Miner mwebMiner;
     // MWEB weight of what the block has taken, held to mw::MAX_MINE_WEIGHT
     uint64_t nBlockMWEBWeight;
-    // Transactions whose MWEB half the block builder refused on an earlier pass over the
-    // same template, and the number of the pass. See CreateNewBlock.
-    std::set<uint256> mwebRefused;
-    int nMwebPass = 0;
-    bool MwebLeftOut(const CTransaction& tx) const;
+    // Whether the block being built has an extension block, and the transactions whose
+    // MWEB half its builder refused. See AddToBlock.
+    bool fIncludeMWEB;
+    CTxMemPool::setEntries mwebRefused;
 
     // Variables used for addPriorityTxs
     int lastFewTxs;
@@ -183,8 +182,9 @@ private:
     // utility functions
     /** Clear the block's state and prepare for assembling a new block */
     void resetBlock();
-    /** Add a tx to the block */
-    void AddToBlock(CTxMemPool::txiter iter);
+    /** Add a tx to the block. False for one whose MWEB half the block cannot take, of
+      * which nothing is added and nothing counted. */
+    bool AddToBlock(CTxMemPool::txiter iter);
 
     // Methods for how to add transactions to a block.
     /** Add transactions based on tx "priority" */

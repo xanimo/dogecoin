@@ -1129,4 +1129,130 @@ BOOST_AUTO_TEST_CASE(spends_within_the_limit_are_over_a_block_together)
     BOOST_CHECK(together * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST);
 }
 
+// Two spends inside the extension block that make the same output are each valid alone and the
+// mempool holds both, since the output is in neither the state nor a block yet. A block takes
+// one. The block assembler counted the others toward the template all the same, their bytes and
+// their extension weight, and left them out of the extension block, so a transaction that could
+// never be mined, and so never paid the fee it declared, took the room of ones that could.
+// Here one honest spend and five such spends are made and given to a block builder in both
+// orders. mweb-refused-spend.py sends them to a node, and data/mweb-refused-spend.hex is what
+// this prints with REFUSED_SPEND_HEX set: the peg-in that makes the outputs they spend, the
+// spend, then the others. REFUSED_SPEND_OUTPUTS gives each of the others that many outputs of
+// its own, which is how one is made large, as one number or one for each, separated by commas.
+BOOST_AUTO_TEST_CASE(a_block_takes_one_of_the_spends_that_make_one_output)
+{
+    // not the address of the prototype wallet, which would take these outputs for its own
+    const mw::SecretKey scan = K(0x33), spendKey = K(0x44);
+    const mw::wallet::StealthAddress addr{mw::Keys::PublicKeyFrom(scan), mw::Keys::PublicKeyFrom(spendKey)};
+    const size_t nOthers = 5;
+    std::vector<size_t> nOwn(nOthers, 0);
+    if (getenv("REFUSED_SPEND_OUTPUTS") != NULL) {
+        const std::string given = getenv("REFUSED_SPEND_OUTPUTS");
+        for (size_t i = 0, from = 0; i < nOthers; i++) {
+            const size_t comma = given.find(',', from);
+            nOwn[i] = (size_t)atoi(given.substr(from, comma - from).c_str());
+            if (comma != std::string::npos)
+                from = comma + 1;
+        }
+    }
+    const CAmount fee = COIN, declared = 100 * COIN, shared = 10 * COIN, each = COIN;
+    const CAmount first = shared + fee;
+    std::vector<CAmount> values{first};
+    CAmount pegin = fee + first;
+    for (size_t n : nOwn) {
+        values.push_back(shared + each * (CAmount)n + declared);
+        pegin += values.back();
+    }
+
+    // a peg-in that pays one output for the spend and one for each of the others
+    std::vector<mw::wallet::Coin> coins;
+    std::vector<mw::Output> outs;
+    for (const CAmount value : values) {
+        const mw::SecretKey e = RandomKey();
+        const mw::wallet::StealthResult sr = mw::wallet::Stealth::Send(addr, value, e);
+        coins.push_back(MWEB::Wallet::StealthOutputCoin(value, sr.blind, e));
+        outs.push_back(sr.output);
+    }
+    const mw::Transaction plain = mw::wallet::TxBuilder::Build({}, coins, fee, pegin, RandomOffset());
+    const mw::Transaction paid = Reassemble(plain.GetKernelOffset(), plain.GetStealthOffset(), {}, outs, plain.GetKernels());
+    BOOST_REQUIRE_NO_THROW(paid.Validate());
+    BOOST_REQUIRE(paid.IsStandard());
+
+    mw::MWEBState seed;
+    const mw::Block::Ptr block1 = BlockOf(1, nullptr, seed, paid);
+    BOOST_REQUIRE(seed.ApplyBlock(*block1));
+
+    // the output all of them make
+    const mw::SecretKey eShared = RandomKey();
+    const mw::wallet::StealthResult srShared = mw::wallet::Stealth::Send(addr, shared, eShared);
+
+    std::vector<mw::Transaction> spends;
+    for (const mw::Output& out : outs) {
+        mw::wallet::Coin mine;
+        mine.value = mw::wallet::Stealth::RecoverValue(out, scan);
+        mine.blind = mw::wallet::Stealth::RecoverBlind(out, scan);
+        mine.outputID = out.GetOutputID();
+        mine.spendKey = mw::wallet::Stealth::RecoverSpendKey(out, scan, spendKey);
+        const bool fFirst = spends.empty();
+        BOOST_REQUIRE(mine.value == static_cast<uint64_t>(values[spends.size()]));
+
+        std::vector<mw::wallet::Coin> made{MWEB::Wallet::StealthOutputCoin(shared, srShared.blind, eShared)};
+        std::vector<mw::Output> madeOuts{srShared.output};
+        for (size_t j = 0; !fFirst && j < nOwn[spends.size() - 1]; j++) {
+            const mw::SecretKey e = RandomKey();
+            const mw::wallet::StealthResult sr = mw::wallet::Stealth::Send(addr, each, e);
+            made.push_back(MWEB::Wallet::StealthOutputCoin(each, sr.blind, e));
+            madeOuts.push_back(sr.output);
+        }
+        const mw::Transaction built = mw::wallet::TxBuilder::Build({mine}, made, fFirst ? fee : declared, RandomOffset());
+        const mw::Transaction spend = Reassemble(built.GetKernelOffset(), built.GetStealthOffset(), built.GetInputs(), madeOuts, built.GetKernels());
+        BOOST_REQUIRE_NO_THROW(spend.Validate());
+        spends.push_back(spend);
+    }
+
+    bool allChecked = true, allStandard = true;
+    size_t nBytes = 0, nWeight = 0;
+    for (size_t i = 0; i < spends.size(); i++) {
+        const CTransaction alone = Alone(spends[i]);
+        CValidationState state;
+        std::string reason;
+        allChecked = allChecked && MWEB::Node::CheckTransaction(alone, state);
+        allStandard = allStandard && spends[i].IsStandard() && IsStandardTx(alone, reason, /*witnessEnabled=*/true) &&
+                      MWEB::Policy::CheckWeight(alone, reason) && MWEB::Policy::CheckFee(alone, CFeeRate(DEFAULT_MIN_RELAY_TX_FEE), reason);
+        if (i == 1) {
+            nBytes = ::GetSerializeSize(alone, SER_NETWORK, PROTOCOL_VERSION);
+            nWeight = Weight::Calculate(spends[i].GetBody());
+        }
+    }
+
+    // a block takes the spend and none of the others, or one of the others and not the spend
+    auto first1 = mw::BlockBuilder::Create(2, block1->GetHeader(), seed);
+    const bool spendStaged = first1->AddTransaction(std::make_shared<mw::Transaction>(spends[0]), {});
+    size_t othersAfter = 0;
+    for (size_t i = 1; i < spends.size(); i++)
+        othersAfter += first1->AddTransaction(std::make_shared<mw::Transaction>(spends[i]), {});
+    auto first2 = mw::BlockBuilder::Create(2, block1->GetHeader(), seed);
+    size_t othersFirst = 0;
+    for (size_t i = 1; i < spends.size(); i++)
+        othersFirst += first2->AddTransaction(std::make_shared<mw::Transaction>(spends[i]), {});
+    const bool spendAfter = first2->AddTransaction(std::make_shared<mw::Transaction>(spends[0]), {});
+
+    printf("[one output] a spend and %u others that make its output, the first of the others %u bytes and weight %u: checked %d, standard %d\n",
+           (unsigned)nOthers, (unsigned)nBytes, (unsigned)nWeight, allChecked, allStandard);
+    printf("[one output] a block that has the spend takes %u of the others. a block given the others first takes %u of them, and the spend %d\n",
+           (unsigned)othersAfter, (unsigned)othersFirst, spendAfter);
+    if (getenv("REFUSED_SPEND_HEX") != NULL) {
+        printf("REFUSED_SPEND_HEX %s\n", EncodeHexTx(Carrying(paid, pegin)).c_str());
+        for (const mw::Transaction& spend : spends)
+            printf("REFUSED_SPEND_HEX %s\n", EncodeHexTx(Alone(spend)).c_str());
+    }
+
+    BOOST_CHECK(allChecked);
+    BOOST_CHECK(allStandard);
+    BOOST_CHECK(spendStaged);
+    BOOST_CHECK_EQUAL(othersAfter, 0U);
+    BOOST_CHECK_EQUAL(othersFirst, 1U);
+    BOOST_CHECK(!spendAfter);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
