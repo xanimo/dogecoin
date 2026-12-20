@@ -3569,8 +3569,11 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, b
             for (size_t i = 1; i + 1 < vSolutions.size(); i++)
                 PQPublish(vSolutions[i], setPublished);
     }
-    if (tx.IsCoinBase())
+    if (tx.IsCoinBase()) {
+        // a key a miner pushes in the coinbase is as public as one in any other scriptSig
+        PQPublishKeyPushes(tx.vin[0].scriptSig, setPublished);
         return;
+    }
     for (const CTxIn& txin : tx.vin) {
         // a key pushed in any scriptSig is public, whatever the output it spends: a key pushed
         // beside a redeem script that hashes it, as an HTLC or a wrapped key hash does, included

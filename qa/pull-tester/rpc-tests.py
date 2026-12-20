@@ -158,6 +158,7 @@ testScripts = [
     'pqrescue-otherform-race.py',
     'pqrescue-leak.py',
     'pqrescue-alias.py',
+    'pqrescue-coinbase.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',

@@ -98,7 +98,7 @@ under the key, so it gives nothing: the key goes on chain as a push and no claim
 moves. a wallet claims every form it holds outputs
 under before it spends any of them. x is on chain when an input gives it for a hashed output, when
 it is a key pushed in a redeem script given that way, or when it is a valid
-public key pushed in any scriptSig or any output script. the last covers a key
+public key pushed in any scriptSig, a coinbase's included, or any output script. the last covers a key
 of a pay-to-pubkey or bare multisig output and a key pushed beside a redeem
 script that hashes it, as an HTLC or a wrapped key hash does. a key on chain in
 one form puts its compressed, uncompressed and hybrid forms on chain.
