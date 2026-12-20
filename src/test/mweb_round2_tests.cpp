@@ -795,4 +795,49 @@ BOOST_AUTO_TEST_CASE(partly_mined_is_a_conflict)
     BOOST_CHECK(removed[justC.GetHash()] == MemPoolRemovalReason::BLOCK);
 }
 
+// A transaction that creates an output the state already holds cannot be mined: ApplyBlock
+// refuses an output id it has seen, spent or not, and the builder leaves the transaction out.
+// The mempool took it, so it kept a place there at a fee it could never be charged.
+BOOST_AUTO_TEST_CASE(the_mempool_refuses_an_output_the_state_holds)
+{
+    const Keys2 k;
+    const CAmount pegin = 10 * COIN;
+    mw::wallet::StealthResult sr;
+    const mw::Transaction paid = PegInTo(k.addr, pegin, sr);
+
+    std::unique_ptr<CMWEBStateDB> previous = std::move(g_mweb_state);
+    g_mweb_state.reset(new CMWEBStateDB(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    struct Restore {
+        std::unique_ptr<CMWEBStateDB>& slot;
+        std::unique_ptr<CMWEBStateDB> saved;
+        ~Restore() { slot = std::move(saved); }
+    } restore{g_mweb_state, std::move(previous)};
+
+    CValidationState stBefore;
+    const bool before = MWEB::Node::CheckInputsUnspent(Carrying(paid, pegin), stBefore);
+
+    mw::MWEBState seed;
+    const mw::Block::Ptr block1 = BlockOf(1, nullptr, seed, paid);
+    std::vector<UTXO> spent;
+    std::vector<mw::Hash> added;
+    BOOST_REQUIRE(g_mweb_state->ConnectBlock(*block1, nullptr, spent, added) == CMWEBStateDB::ConnectResult::OK);
+
+    CValidationState stAfter;
+    const bool after = MWEB::Node::CheckInputsUnspent(Carrying(paid, pegin), stAfter);
+    int nDoS = -1;
+    stAfter.IsInvalid(nDoS);
+    const bool staged = mw::BlockBuilder::Create(2, block1->GetHeader(), g_mweb_state->State())
+                            ->AddTransaction(std::make_shared<mw::Transaction>(paid), paid.GetPegIns());
+
+    printf("[mempool output] before its output is in the state: accepted %d\n", before);
+    printf("[mempool output] once it is: staged by the builder %d, accepted %d, reason '%s', score %d\n",
+           staged, after, stAfter.GetRejectReason().c_str(), nDoS);
+
+    BOOST_CHECK(before);
+    BOOST_CHECK(!staged);
+    BOOST_CHECK(!after);
+    BOOST_CHECK_EQUAL(stAfter.GetRejectReason(), "bad-mweb-output-exists");
+    BOOST_CHECK_EQUAL(nDoS, 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

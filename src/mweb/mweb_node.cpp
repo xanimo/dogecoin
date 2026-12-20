@@ -345,7 +345,8 @@ bool Node::ValidateMWEBBlock(const CBlock& block)
 
 bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
 {
-    // Every MWEB input must spend an output that exists and is still unspent.
+    // Every MWEB input must spend an output that exists and is still unspent, and no MWEB
+    // output may be one the state has seen.
     // Nothing else on the mempool path consults MWEB state, so without this a
     // body spending an output nobody created is accepted and ranked by whatever
     // fee it declares, which is what relay and eviction sort on. The builder
@@ -368,6 +369,16 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
             if (!g_mweb_state->CheckInput(input)) {
                 return state.DoS(10, false, REJECT_INVALID, "bad-mweb-input-mismatch",
                     false, "MWEB input does not match the output it spends");
+            }
+        }
+        // Nor may it create an output the state already holds, spent or not. A block that
+        // does is refused (MWEBState::ApplyBlock) and the builder leaves the transaction out,
+        // so it would keep a place here at a fee it could never be charged. Not scored, for
+        // the reason a spent input is not.
+        for (const mw::Output& output : tx.mweb_tx.m_transaction->GetOutputs()) {
+            if (g_mweb_state->State().HasOutput(output.GetOutputID())) {
+                return state.DoS(0, false, REJECT_INVALID, "bad-mweb-output-exists",
+                    false, "MWEB output is already in the state");
             }
         }
     }
