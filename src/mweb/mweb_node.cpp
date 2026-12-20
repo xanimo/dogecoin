@@ -352,8 +352,14 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
     // refuses to mine it, so it never leaves and never expires.
     if (tx.HasMWEBTx() && g_mweb_state) {
         for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            // Not scored. This is also what a spend a block has just confirmed looks like to
+            // a node that connected the block before a peer's announcement of the spend
+            // arrived. A spend inside the extension block has no canonical output for the
+            // coins cache to know it by, so it is fetched and ends here, and at 10 a time
+            // the tenth such crossing disconnected a peer that had done nothing wrong and
+            // banned it for a day.
             if (!g_mweb_state->State().IsUnspentByOutputID(input.GetOutputID())) {
-                return state.DoS(10, false, REJECT_INVALID, "bad-mweb-missing-input",
+                return state.DoS(0, false, REJECT_INVALID, "bad-mweb-missing-input",
                     false, "MWEB input spends an output that is not unspent");
             }
             // And it must be the output's own commitment and one-time key. Connect checks

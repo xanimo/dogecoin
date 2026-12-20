@@ -526,6 +526,16 @@ BOOST_AUTO_TEST_CASE(the_mempool_applies_the_connect_rule_to_an_input)
     BOOST_CHECK(!mismatchAccepted);
     BOOST_CHECK_EQUAL(stMismatch.GetRejectReason(), "bad-mweb-input-mismatch");
 
+    // An input that is not unspent is also what a transaction a block has just confirmed looks
+    // like to a node that connected the block before a peer's announcement of it arrived, so
+    // it carries no score. An input that names an unspent output and misstates it does.
+    int nMissingDoS = -1, nMismatchDoS = -1;
+    stMissing.IsInvalid(nMissingDoS);
+    stMismatch.IsInvalid(nMismatchDoS);
+    printf("[mempool input] scores: an output that is not unspent %d, a misstated one %d\n", nMissingDoS, nMismatchDoS);
+    BOOST_CHECK_EQUAL(nMissingDoS, 0);
+    BOOST_CHECK_EQUAL(nMismatchDoS, 10);
+
     // the check a wallet runs on what it stored does not ask the state
     CValidationState stLoad;
     BOOST_CHECK(MWEB::Node::CheckTransaction(Alone(missing), stLoad));
