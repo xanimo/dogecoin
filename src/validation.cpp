@@ -2722,7 +2722,8 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     // MWEB-only transactions are not in vtx, so remove them by kernel id.
     if (!blockConnecting.mweb_block.IsNull()) {
         mempool.removeForMWEBBlock(blockConnecting.mweb_block.GetKernelIDs(),
-                                   blockConnecting.mweb_block.GetSpentIDs());
+                                   blockConnecting.mweb_block.GetSpentIDs(),
+                                   blockConnecting.mweb_block.GetOutputIDs());
     }
     // Update chainActive & related variables.
     UpdateTip(pindexNew, chainparams);

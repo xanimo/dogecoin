@@ -12,6 +12,10 @@
 # weight, and then left out of the extension block: transactions that were not mined, and
 # so did not pay the fee they declared, took the room of ones that would have been.
 #
+# And once a block had taken one, the others stayed in the mempool. The output they make
+# is in the state then and is never made again, so none of them can be mined, and they
+# were there for each template to count until they expired.
+#
 # data/mweb-refused-spend.hex is what mweb_round2_tests prints for
 # a_block_takes_one_of_the_spends_that_make_one_output with REFUSED_SPEND_HEX set: a
 # peg-in that pays six outputs to one address, a spend of the first, and five spends of
@@ -111,8 +115,23 @@ class MwebRefusedSpendTest(BitcoinTestFramework):
         # take do not count toward it.
         node.generate(1)
         assert honest["txid"] not in node.getrawmempool()
+
+        # And the five are gone from the mempool, since the output they make is in the state
+        # now and is never made again.
+        assert_equal(node.getrawmempool(), [])
+
+        # Which is what each of the six is told now: the one the block took has spent its
+        # input, and the other five would make an output the state holds.
+        reasons = []
+        for line in lines[1:]:
+            try:
+                node.sendrawtransaction(line)
+                reasons.append("accepted")
+            except JSONRPCException as e:
+                reasons.append(e.error["message"].split(": ")[-1])
+        assert_equal(sorted(reasons), ["bad-mweb-missing-input"] + ["bad-mweb-output-exists"] * 5)
         assert_equal(node.mwebspend()["spent_output"], honest["new_output"])
-        print("the next block took the wallet's spend with one of them")
+        print("the next block took one of them and the wallet's spend, and the other %d left the mempool" % (len(same) - 1))
 
 
 if __name__ == '__main__':

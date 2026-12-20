@@ -649,7 +649,8 @@ const CTransaction* CTxMemPool::GetMWEBConflict(const mw::Hash& outputID) const
 // Descendants go with what the block mined. That is right only while no mempool transaction can
 // spend an MWEB output another one created, which MWEB::Node::CheckTransaction refuses; allowing it
 // needs litecoin's 36f06455f, see doc/mweb-litecoin-fix-triage.md.
-void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, const std::vector<mw::Hash>& blockSpentIDs)
+void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, const std::vector<mw::Hash>& blockSpentIDs,
+                                    const std::vector<mw::Hash>& blockOutputIDs)
 {
     LOCK(cs);
     if (blockKernelIDs.empty())
@@ -658,6 +659,11 @@ void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, co
     // Mined is an MWEB-only transaction all of whose kernels the block has. One that shares only
     // some, or whose canonical side the block does not have, was not mined and now conflicts with
     // the block, which the wallet hears of only as CONFLICT. Litecoin's 36f06455f draws this line.
+    //
+    // One that shares no kernel and makes an output the block made conflicts with it as well. An
+    // output id is made once, so that transaction can never be mined, and it was left where it
+    // was: no block builder took it, and it stayed for a template to count until it expired.
+    const std::set<mw::Hash> blockOutputs(blockOutputIDs.begin(), blockOutputIDs.end());
     setEntries toRemove;
     std::vector<uint256> partial;
     for (indexed_transaction_set::iterator it = mapTx.begin(); it != mapTx.end(); ++it) {
@@ -670,8 +676,18 @@ void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, co
             if (blockKernelIDs.count(kernel.GetKernelID()))
                 nShared++;
         }
-        if (nShared == 0)
+        if (nShared == 0) {
+            bool fMakes = false;
+            for (const mw::Output& output : tx->mweb_tx.m_transaction->GetOutputs()) {
+                if (blockOutputs.count(output.GetOutputID())) {
+                    fMakes = true;
+                    break;
+                }
+            }
+            if (fMakes)
+                partial.push_back(tx->GetHash());
             continue;
+        }
         if (tx->IsMWEBOnly() && nShared == kernels.size())
             toRemove.insert(mapTx.project<0>(it));
         else
@@ -685,7 +701,7 @@ void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, co
     RemoveStaged(stage, true, MemPoolRemovalReason::BLOCK);
 
     // What is left and spends an output the block spent conflicts with the block, as does what
-    // the block mined only part of.
+    // the block mined only part of and what makes an output the block made.
     setEntries conflicts;
     for (const uint256& hash : partial) {
         txiter it = mapTx.find(hash);

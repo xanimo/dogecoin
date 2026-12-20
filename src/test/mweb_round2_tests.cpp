@@ -790,7 +790,7 @@ BOOST_AUTO_TEST_CASE(partly_mined_is_a_conflict)
 
     // the block has a's kernel and c's, and not b's
     const std::set<mw::Hash> blockKernels{a.GetKernels()[0].GetKernelID(), c.GetKernels()[0].GetKernelID()};
-    pool.removeForMWEBBlock(blockKernels, {});
+    pool.removeForMWEBBlock(blockKernels, {}, {});
 
     BOOST_CHECK_EQUAL(pool.size(), 0U);
     BOOST_REQUIRE_EQUAL(removed.count(ab.GetHash()), 1U);
@@ -1253,6 +1253,34 @@ BOOST_AUTO_TEST_CASE(a_block_takes_one_of_the_spends_that_make_one_output)
     BOOST_CHECK_EQUAL(othersAfter, 0U);
     BOOST_CHECK_EQUAL(othersFirst, 1U);
     BOOST_CHECK(!spendAfter);
+
+    // Once a block has taken the spend the others leave the mempool. The output they make is
+    // made, and an output is made once, so none of them can be mined. They share no kernel
+    // with the block and spend nothing it spent, and they were left where they were.
+    mw::wallet::StealthResult srApart;
+    const CTransaction apart = Alone(PegInTo(addr, 10 * COIN, srApart));
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    for (const mw::Transaction& spend : spends)
+        pool.addUnchecked(Alone(spend).GetHash(), entry.FromTx(Alone(spend)));
+    pool.addUnchecked(apart.GetHash(), entry.FromTx(apart));
+
+    std::map<uint256, MemPoolRemovalReason> removed;
+    boost::signals2::scoped_connection watch = pool.NotifyEntryRemoved.connect(
+        [&removed](CTransactionRef tx, MemPoolRemovalReason reason) { removed[tx->GetHash()] = reason; });
+    pool.removeForMWEBBlock({spends[0].GetKernels()[0].GetKernelID()}, {spends[0].GetInputs()[0].GetOutputID()},
+                            {srShared.output.GetOutputID()});
+
+    size_t nConflicts = 0;
+    for (size_t i = 1; i < spends.size(); i++)
+        nConflicts += removed.count(Alone(spends[i]).GetHash()) && removed[Alone(spends[i]).GetHash()] == MemPoolRemovalReason::CONFLICT;
+    printf("[one output] the block connected: %u transactions left in a mempool that held %u, %u of the others removed as conflicts\n",
+           (unsigned)pool.size(), (unsigned)spends.size() + 1, (unsigned)nConflicts);
+    BOOST_CHECK_EQUAL(pool.size(), 1U);
+    BOOST_CHECK(pool.exists(apart.GetHash()));
+    BOOST_REQUIRE_EQUAL(removed.count(Alone(spends[0]).GetHash()), 1U);
+    BOOST_CHECK(removed[Alone(spends[0]).GetHash()] == MemPoolRemovalReason::BLOCK);
+    BOOST_CHECK_EQUAL(nConflicts, nOthers);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

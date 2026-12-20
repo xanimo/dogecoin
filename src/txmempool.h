@@ -561,8 +561,10 @@ public:
      *  extension block), so removeForBlock never removes them; without this they
      *  linger and are re-aggregated into later blocks, double-spending their
      *  already-confirmed outputs. A transaction that spends an output the block
-     *  spent under another kernel goes as well: it can no longer confirm. */
-    void removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, const std::vector<mw::Hash>& blockSpentIDs);
+     *  spent under another kernel goes as well, and one that makes an output the
+     *  block made: neither can confirm any more. */
+    void removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, const std::vector<mw::Hash>& blockSpentIDs,
+                            const std::vector<mw::Hash>& blockOutputIDs);
     /** MWEB: the pool transaction that spends this extension-block output, or NULL. */
     const CTransaction* GetMWEBConflict(const mw::Hash& outputID) const;
 
