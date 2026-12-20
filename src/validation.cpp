@@ -3789,7 +3789,9 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
                 continue; // public before any claim, so nobody's to claim: spent as it always was
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
         }
-        if (nHeight - nClaimHeight < base.nPQRescueClaimDepth)
+        // Twice the depth: the claim stops counting if x goes on chain less than N above it, and
+        // x is public once this is broadcast. At N a block replacing the tip could carry x.
+        if (nHeight - nClaimHeight < 2 * base.nPQRescueClaimDepth)
             return state.DoS(0, false, REJECT_INVALID, "bad-txns-pqrescue-immature");
         std::pair<CAmount, CAmount>& claimed = mapClaimed[dest];
         claimed.first += prevout.nValue;

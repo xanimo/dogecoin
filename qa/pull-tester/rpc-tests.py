@@ -153,6 +153,7 @@ testScripts = [
     'pqrescue-unindexed.py',
     'pqrescue-claimwalk.py',
     'pqrescue-mempool-race.py',
+    'pqrescue-reorg.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',

@@ -105,7 +105,7 @@ class PQRescueFalconTest(BitcoinTestFramework):
         raw = off.createrawtransaction([{'txid': coin['txid'], 'vout': coin['vout']}],
                                        {'data': bytes_to_hex_str(claim(redeem, script)), off.getnewaddress(): coin['amount'] - 1})
         off.sendrawtransaction(off.signrawtransaction(raw)['hex'])
-        off.generate(CLAIM_DEPTH - 1)
+        off.generate(2 * CLAIM_DEPTH - 1)
         result, _ = self.submit(off, self.unsigned(signed, falcon))
         assert_equal(result, "bad-txns-pqrescue-immature")
         off.generate(1)

@@ -100,7 +100,7 @@ struct Params {
     /**
      * Rescue of hashed outputs, doc/pq-rescue.md. Claims are indexed where
      * fPQClaimIndex is set. From nPQRescueHeight a spend of a hashed output
-     * needs a claim at least nPQRescueClaimDepth blocks deep, and may leave at
+     * needs a claim at least twice nPQRescueClaimDepth blocks deep, and may leave at
      * most nPQRescueMaxFeePerInput of the claimed value unpaid per rescued
      * input and no more than the input holds, as fee. These are read from the parameters at height 0.
      */

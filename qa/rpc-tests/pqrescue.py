@@ -112,7 +112,8 @@ class PQRescueTest(BitcoinTestFramework):
         node1.generate(1)
         self.sync_all()
         assert_equal(node0.getrawtransaction(txid, 1)['confirmations'], 1)
-        node1.generate(CLAIM_DEPTH - 2)
+        # a spend needs its claim twice the depth down
+        node1.generate(2 * CLAIM_DEPTH - 2)
         self.sync_all()
         for node in self.nodes:
             assert_raises_jsonrpc(-26, "bad-txns-pqrescue-immature", node.sendrawtransaction, self.spend(first, dest, 999))
@@ -126,7 +127,7 @@ class PQRescueTest(BitcoinTestFramework):
         sync_mempools(self.nodes)
 
         # a reorg that takes the claim away takes the rescue spend out of the mempool
-        claim_block = node0.getblockhash(node0.getblockcount() - CLAIM_DEPTH + 1)
+        claim_block = node0.getblockhash(node0.getblockcount() - 2 * CLAIM_DEPTH + 1)
         node0.invalidateblock(claim_block)
         assert txid not in node0.getrawmempool()
         node0.getblocktemplate()
@@ -151,7 +152,7 @@ class PQRescueTest(BitcoinTestFramework):
         # node 1 mines the owner's a block higher, on a chain with more work
         node1.generate(1)
         self.send_claim(node1, x2, dest)
-        node1.generate(1 + CLAIM_DEPTH)
+        node1.generate(1 + 2 * CLAIM_DEPTH)
         assert_equal(node0.getblockcount(), height + 1)
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks(self.nodes)

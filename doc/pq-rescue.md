@@ -54,7 +54,7 @@ script can spend it:
     1. the script verifies as it does today, signature included.
     2. take x from the scriptSig. among the claims indexed under t(x), in chain
        order, take the first whose mac verifies against x. it must exist, be at
-       least N blocks deep, and, if x is on chain, be at least N blocks below
+       least 2N blocks deep, and, if x is on chain, be at least N blocks below
        the first block that has x on chain. if there is none such and x is on
        chain, rules 2 and 3 do not apply to the input.
     3. the outputs of the transaction paying the script that hashes to that
@@ -75,7 +75,7 @@ has x on chain. x is public from the moment the transaction that carries it is
 broadcast, so a miner who sees it can confirm a claim of its own a block ahead
 of it, and with a bound of one block that claim would be first and leave the
 owner one valid spend, which pays the miner. with a bound of N the miner has to
-keep the transaction out of N blocks in a row. a wallet that claims waits N
+keep the transaction out of N blocks in a row. a wallet that claims waits 2N
 blocks before it broadcasts anything that carries x. an x on chain with no
 claim N blocks before it is spent as it always was. x is on chain when an input gives it for a hashed output, when
 it is a key pushed in a redeem script given that way, or when it is a valid
@@ -93,9 +93,12 @@ input whatever the size of the transaction. an input worth less than F adds
 only its own value, so dust paid to the address does not raise the cap, and an
 output worth F or less can be withheld whole.
 
-the depth N exists because of reorgs. without it a miner who sees the spend
-could mine an earlier block carrying their own claim. with it they have to
-rewrite more than N blocks. N should be chosen against what a merge-mined
+the depth exists because of reorgs. without it a miner who sees the spend
+could mine an earlier block carrying their own claim. it is 2N and not N
+because the spend makes x public and a claim stops counting once x is on chain
+less than N blocks above it: at N a block that replaced the tip and carried x
+would leave the output to a signature alone. at 2N they have to rewrite more
+than N blocks. N should be chosen against what a merge-mined
 majority could plausibly reorg, not against confirmation times. 1440, a day of
 blocks, is a placeholder.
 

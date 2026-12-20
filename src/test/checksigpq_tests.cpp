@@ -1033,7 +1033,7 @@ BOOST_FIXTURE_TEST_CASE(withheld_value_goes_to_fees, RescueSetup)
     COutPoint coin2 = Fund(nValue);
     UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
-    MineEmpty(2);
+    MineEmpty(5);
 
     // what is withheld from the destination may not be paid to anyone else
     std::vector<CTxOut> vout;
@@ -1070,11 +1070,11 @@ BOOST_FIXTURE_TEST_CASE(spend_needs_a_claim, RescueSetup)
     // a claim, not yet deep enough
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
     const int nClaimHeight = chainActive.Height();
-    MineEmpty(3);
-    BOOST_CHECK_EQUAL(chainActive.Height() + 1 - nClaimHeight, 4);
+    MineEmpty(8);
+    BOOST_CHECK_EQUAL(chainActive.Height() + 1 - nClaimHeight, 9);
     BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue - COIN)));
 
-    // deep enough: the next block is 5 above the claim
+    // deep enough: the next block is 10 above the claim, which is twice the depth
     MineEmpty(1);
     // to another script
     BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue - COIN)));
@@ -1186,7 +1186,7 @@ BOOST_FIXTURE_TEST_CASE(first_valid_claim_wins, RescueSetup)
     // then the owner's, then one made with x by someone who learnt it from the spend
     MineOutput(PQClaimScript(x, scriptDest));
     MineOutput(PQClaimScript(x, scriptThief));
-    MineEmpty(6);
+    MineEmpty(9);
 
     // the junk claim is passed over and the later one never counts
     BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
@@ -1218,7 +1218,7 @@ BOOST_FIXTURE_TEST_CASE(claim_on_another_branch, RescueSetup)
     MineEmpty(1);
     BOOST_REQUIRE_EQUAL(chainActive.Height(), pindexThief->nHeight);
     MineOutput(PQClaimScript(x, scriptDest));
-    MineEmpty(2);
+    MineEmpty(3);
     BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
     BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
 }
@@ -1292,7 +1292,7 @@ BOOST_FIXTURE_TEST_CASE(shortfall_cannot_reach_another_destination, RescueSetup)
     UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
     MineOutput(PQClaimScript(ToByteVector(thiefKey.GetPubKey()), scriptThief));
-    MineEmpty(2);
+    MineEmpty(5);
 
     // the victim's whole value, within the pooled cap of two inputs, to the thief's destination
     std::vector<CTxOut> vout(1, CTxOut(11 * COIN, scriptThief));
@@ -1320,7 +1320,7 @@ BOOST_FIXTURE_TEST_CASE(dust_does_not_raise_the_cap, RescueSetup)
         ins.push_back(std::make_pair(Fund(1), &key));
     UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
-    MineEmpty(2);
+    MineEmpty(5);
 
     // four inputs: F for the one that holds it and their own value for the other three
     std::vector<CTxOut> vout(1, CTxOut(nValue - 4 * COIN, scriptDest));
@@ -1362,17 +1362,17 @@ BOOST_FIXTURE_TEST_CASE(mempool_follows_the_claim_across_reorgs, RescueSetup)
     };
     CBlockIndex* pindexFork = chainActive.Tip();
 
-    // branch B, built first and set aside: someone else's claim first, then four blocks
+    // branch B, built first and set aside: someone else's claim first, then seven blocks
     MineOutput(PQClaimScript(x, scriptThief));
     CBlockIndex* pindexB = chainActive.Tip();
-    MineEmpty(3);
+    MineEmpty(6);
     Invalidate(pindexB);
     BOOST_REQUIRE(chainActive.Tip() == pindexFork);
     mempool.clear(); // B's claim is back in it, and its fee would be in the next coinbase
 
-    // branch A: the owner's claim and two blocks, so a spend to it is mature for the next one
+    // branch A: the owner's claim and five blocks, so a spend to it is mature for the next one
     MineOutput(PQClaimScript(x, scriptDest));
-    MineEmpty(2);
+    MineEmpty(5);
     const CMutableTransaction spend = Spend(coin, scriptDest, nValue - COIN);
     BOOST_REQUIRE(Accept(spend));
 
@@ -1443,7 +1443,7 @@ BOOST_FIXTURE_TEST_CASE(mempool_applies_the_rule, RescueSetup)
     BOOST_CHECK_EQUAL(DoS(Spend(coin, scriptDest, nValue - COIN)), 0);
     MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "bad-txns-pqrescue-immature");
-    MineEmpty(2);
+    MineEmpty(5);
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptThief, nValue - COIN)), "bad-txns-pqrescue-destination");
     BOOST_CHECK_EQUAL(DoS(Spend(coin, scriptThief, nValue - COIN)), 0);
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN - 1)), "bad-txns-pqrescue-destination");
