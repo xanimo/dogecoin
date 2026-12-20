@@ -461,8 +461,14 @@ void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
         // HogEx path); the canonical transaction carried in vtx must not keep the
         // MWEB data, or CheckBlock rejects the block with "unexpected-mweb-data".
         // A pure MWEB-only transaction has no canonical presence and is not added
-        // to vtx at all -- it lives only in the extension block.
+        // to vtx at all -- it lives only in the extension block. Its peg-outs are
+        // outputs of the HogEx all the same, and their scripts count toward the
+        // block's signature operations there, so its cost is added to the block's
+        // like any other. It was not, and a template took any number of spends that
+        // were each within the limit for one transaction and failed its validity
+        // check as bad-blk-sigops.
         if (ptx->IsMWEBOnly()) {
+            nBlockSigOpsCost += iter->GetSigOpCost();
             inBlock.insert(iter);
             return;
         }

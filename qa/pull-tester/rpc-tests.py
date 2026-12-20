@@ -123,6 +123,7 @@ testScripts = [
     'mweb-late-relay.py',
     'mweb-pegout-maturity.py',
     'mweb-pegout-sigops.py',
+    'mweb-pegout-budget.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',

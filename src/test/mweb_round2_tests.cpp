@@ -1056,4 +1056,77 @@ BOOST_AUTO_TEST_CASE(a_peg_out_script_is_counted_before_the_block_is_built)
     BOOST_CHECK(!oddStandard);
 }
 
+// A spend inside the extension block has no canonical half and is not in the block's list of
+// transactions, and the block assembler passed it by before it added a transaction's signature
+// operations to the block's. So a template took any number of them, each within the limit for
+// one transaction, and their peg-outs met on the HogEx. Six spends of 199 peg-outs to bare
+// multisig are made and counted here. mweb-pegout-budget.py sends them to a node, and
+// data/mweb-pegout-budget.hex is what this prints with PEGOUT_BUDGET_HEX set: the peg-in that
+// makes the six outputs, then the six spends.
+BOOST_AUTO_TEST_CASE(spends_within_the_limit_are_over_a_block_together)
+{
+    const Keys2 k;
+    const size_t nSpends = 6, nPegOuts = 199;
+    const CAmount fee = COIN, each = COIN;
+    const CAmount value = fee + each * (CAmount)nPegOuts;
+    const CAmount pegin = fee + value * (CAmount)nSpends;
+    const CScript multisig = CScript() << OP_1 << ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798") << OP_1 << OP_CHECKMULTISIG;
+
+    // one peg-in that pays six outputs to one address
+    std::vector<mw::wallet::Coin> coins;
+    std::vector<mw::Output> outs;
+    for (size_t i = 0; i < nSpends; i++) {
+        const mw::SecretKey e = RandomKey();
+        const mw::wallet::StealthResult sr = mw::wallet::Stealth::Send(k.addr, value, e);
+        coins.push_back(MWEB::Wallet::StealthOutputCoin(value, sr.blind, e));
+        outs.push_back(sr.output);
+    }
+    const mw::Transaction plain = mw::wallet::TxBuilder::Build({}, coins, fee, pegin, RandomOffset());
+    const mw::Transaction paid = Reassemble(plain.GetKernelOffset(), plain.GetStealthOffset(), {}, outs, plain.GetKernels());
+    BOOST_REQUIRE_NO_THROW(paid.Validate());
+    BOOST_REQUIRE(paid.IsStandard());
+    const CTransaction carrier = Carrying(paid, pegin);
+
+    // and a spend of each, all of it pegged out
+    unsigned int together = 0;
+    bool allChecked = true, allStandard = true, allWithin = true;
+    std::vector<CTransaction> spends;
+    for (const mw::Output& out : paid.GetOutputs()) {
+        mw::wallet::Coin mine;
+        mine.value = mw::wallet::Stealth::RecoverValue(out, k.scan);
+        mine.blind = mw::wallet::Stealth::RecoverBlind(out, k.scan);
+        mine.outputID = out.GetOutputID();
+        mine.spendKey = mw::wallet::Stealth::RecoverSpendKey(out, k.scan, k.spend);
+        BOOST_REQUIRE(mine.value == static_cast<uint64_t>(value));
+        const mw::Transaction spend = mw::wallet::TxBuilder::Build(
+            {mine}, {}, fee, 0, std::vector<mw::PegOutCoin>(nPegOuts, mw::PegOutCoin(each, multisig)), RandomOffset());
+        BOOST_REQUIRE_NO_THROW(spend.Validate());
+        const CTransaction alone = Alone(spend);
+        BOOST_REQUIRE(alone.IsMWEBOnly());
+
+        CValidationState state;
+        std::string reason;
+        allChecked = allChecked && MWEB::Node::CheckTransaction(alone, state);
+        allStandard = allStandard && spend.IsStandard() && IsStandardTx(alone, reason, /*witnessEnabled=*/true) && MWEB::Policy::CheckWeight(alone, reason);
+        const unsigned int counted = GetLegacySigOpCount(alone);
+        allWithin = allWithin && counted * WITNESS_SCALE_FACTOR <= MAX_STANDARD_TX_SIGOPS_COST;
+        together += counted;
+        spends.push_back(alone);
+    }
+
+    printf("[peg-out budget] %u spends of %u peg-outs to bare multisig: checked %d, standard %d, each within the %u a transaction may have %d, together %u, the block limit %d\n",
+           (unsigned)nSpends, (unsigned)nPegOuts, allChecked, allStandard, (unsigned)MAX_STANDARD_TX_SIGOPS_COST, allWithin, together, (int)MAX_BLOCK_SIGOPS_COST);
+    if (getenv("PEGOUT_BUDGET_HEX") != NULL) {
+        printf("PEGOUT_BUDGET_HEX %s\n", EncodeHexTx(carrier).c_str());
+        for (const CTransaction& alone : spends)
+            printf("PEGOUT_BUDGET_HEX %s\n", EncodeHexTx(alone).c_str());
+    }
+
+    BOOST_CHECK(allChecked);
+    BOOST_CHECK(allStandard);
+    BOOST_CHECK(allWithin);
+    BOOST_CHECK_EQUAL(together, 23880U);
+    BOOST_CHECK(together * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
