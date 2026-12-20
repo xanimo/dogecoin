@@ -777,4 +777,25 @@ BOOST_AUTO_TEST_CASE(test_IsStandard)
     BOOST_CHECK(!IsStandardTx(t, reason));
 }
 
+BOOST_AUTO_TEST_CASE(witness_weighs_as_any_byte)
+{
+    // a witness byte has no discount: weight is the size with witnesses, and a virtual byte is a byte
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vout.resize(1);
+    tx.vout[0].scriptPubKey = CScript() << OP_1;
+    tx.vin[0].scriptWitness.stack.push_back(std::vector<unsigned char>(5000, 0x42));
+    const CTransaction witnessed(tx);
+    const int64_t nSize = ::GetSerializeSize(witnessed, SER_NETWORK, PROTOCOL_VERSION);
+    BOOST_CHECK(nSize > 5000);
+    BOOST_CHECK(::GetSerializeSize(witnessed, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS) < 100);
+    BOOST_CHECK_EQUAL(GetTransactionWeight(witnessed), nSize);
+    BOOST_CHECK_EQUAL(GetVirtualTransactionSize(witnessed), nSize);
+    BOOST_CHECK_EQUAL(MAX_BLOCK_WEIGHT, MAX_BLOCK_BASE_SIZE);
+
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(witnessed));
+    BOOST_CHECK_EQUAL(GetBlockWeight(block), (int64_t)::GetSerializeSize(block, SER_NETWORK, PROTOCOL_VERSION));
+}
+
 BOOST_AUTO_TEST_SUITE_END()
