@@ -23,7 +23,11 @@ def claim(x, script_dest):
 
 
 class PQRescueReorgTest(BitcoinTestFramework):
-    """A key put on chain by a reorg of the claim depth or less leaves a buried claim standing."""
+    """A key put on chain by a reorganisation, at any depth short of the claim, leaves a claim standing.
+
+    Anyone who has learnt x can push it in a script, so only a spend that gives x for an output
+    locked to its hash moves a claim, and such a spend is valid only once the claim has matured.
+    """
 
     def __init__(self):
         super().__init__()
@@ -76,14 +80,13 @@ class PQRescueReorgTest(BitcoinTestFramework):
         claimed = owner.getblockcount()
         to_dest, to_thief = self.spend(coin, dest), self.spend(coin, thief)
 
-        # the depth alone is not enough: a block that replaced the tip could carry the key
-        owner.generate(CLAIM_DEPTH - 1)
+        owner.generate(CLAIM_DEPTH - 2)
         self.sync_all()
         assert_equal(self.refusal(miner, to_dest), "16: bad-txns-pqrescue-immature")
-        owner.generate(CLAIM_DEPTH)
+        owner.generate(1)
         self.sync_all()
         tip = owner.getblockcount()
-        assert_equal(tip, claimed + 2 * CLAIM_DEPTH - 1)
+        assert_equal(tip, claimed + CLAIM_DEPTH - 1)
         assert_equal(self.refusal(miner, to_thief), "16: bad-txns-pqrescue-destination")
 
         # the owner broadcasts, which makes the key public. the miner works alone from here.
@@ -91,11 +94,10 @@ class PQRescueReorgTest(BitcoinTestFramework):
         time.sleep(1)
         assert_equal(self.refusal(owner, to_dest), "ACCEPTED")
 
-        # the miner replaces the last blocks, with the key in an OP_RETURN in the first of them
+        # the miner replaces the last blocks, down to the one after the claim, with the key in an
+        # OP_RETURN in the first of them
         key_txid = None
-        for replaced, expected in [(1, "16: bad-txns-pqrescue-destination"),
-                                   (CLAIM_DEPTH, "16: bad-txns-pqrescue-destination"),
-                                   (CLAIM_DEPTH + 1, "ACCEPTED")]:
+        for replaced in [1, CLAIM_DEPTH - 2, CLAIM_DEPTH - 1]:
             miner.invalidateblock(miner.getblockhash(tip - replaced + 1))
             if key_txid is None:
                 key_txid = self.data_tx(miner, x)
@@ -103,9 +105,11 @@ class PQRescueReorgTest(BitcoinTestFramework):
             miner.generate(replaced)
             assert_equal(miner.getblockcount(), tip)
             assert_equal(miner.getrawtransaction(key_txid, 1)['confirmations'], replaced)
-            # the claim stands while the key is the depth or more above it
-            assert_equal(tip - replaced + 1 - claimed >= CLAIM_DEPTH, expected != "ACCEPTED")
-            assert_equal(self.refusal(miner, to_thief), expected)
+            assert_equal(miner.getblock(miner.getrawtransaction(key_txid, 1)['blockhash'])['height'], tip - replaced + 1)
+            assert_equal(self.refusal(miner, to_thief), "16: bad-txns-pqrescue-destination")
+
+        # and the owner's spend is still good on the miner's chain
+        assert_equal(self.refusal(miner, to_dest), "ACCEPTED")
 
 
 if __name__ == '__main__':

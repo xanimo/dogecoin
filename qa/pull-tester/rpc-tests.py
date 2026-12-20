@@ -154,6 +154,7 @@ testScripts = [
     'pqrescue-claimwalk.py',
     'pqrescue-mempool-race.py',
     'pqrescue-reorg.py',
+    'pqrescue-leak.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',

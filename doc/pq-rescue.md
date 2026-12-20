@@ -54,9 +54,10 @@ script can spend it:
     1. the script verifies as it does today, signature included.
     2. take x from the scriptSig. among the claims indexed under t(x), in chain
        order, take the first whose mac verifies against x. it must exist, be at
-       least 2N blocks deep, and, if x is on chain, be at least N blocks below
-       the first block that has x on chain. if there is none such and x is on
-       chain, rules 2 and 3 do not apply to the input.
+       least N blocks deep, be below the first block that has x on chain, and
+       be at least N blocks below the first block that gives x as the key or
+       script of a spend of an output locked to its hash. if there is none such
+       and x is on chain, rules 2 and 3 do not apply to the input.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
        at most F per such input and no more than the input's own value. the
@@ -70,14 +71,22 @@ so an attacker who sees t in the mempool and gets a garbage claim mined ahead of
 the owner's achieves nothing. an attacker who learns x from the spend can make
 claims that verify, but they are later than the owner's and never the first.
 
-a claim counts only if its block is at least N blocks below the first block that
-has x on chain. x is public from the moment the transaction that carries it is
-broadcast, so a miner who sees it can confirm a claim of its own a block ahead
-of it, and with a bound of one block that claim would be first and leave the
-owner one valid spend, which pays the miner. with a bound of N the miner has to
-keep the transaction out of N blocks in a row. a wallet that claims waits 2N
-blocks before it broadcasts anything that carries x. an x on chain with no
-claim N blocks before it is spent as it always was. x is on chain when an input gives it for a hashed output, when
+a claim counts only if its block is below the first block that has x on chain,
+and at least N blocks below the first spend that gives x. x is public from the
+moment a spend that carries it is broadcast, so a miner who sees it can confirm
+a claim of its own a block ahead of it, and with a bound of one block that
+claim would be first and leave the owner one valid spend, which pays the miner.
+with a bound of N the miner has to keep the spend out of N blocks in a row. x
+put on chain any other way, in an OP_RETURN or any other push, moves no claim
+made before it: anyone who has learnt x can put it there, so a key that leaked
+from a refused broadcast, or a block that replaced the tip once the owner had
+broadcast, would otherwise void a matured claim and leave the output to a
+signature alone. a spend that gives x is valid from the height only under a
+claim that has matured, so nobody can put x on chain that way ahead of the
+owner. before the height, where a spend needs no claim, a wallet that has
+claimed waits N blocks before it broadcasts a spend that gives x. an x on chain
+with no claim that counts is spent as it always was, and
+that includes an x someone else pushed in an OP_RETURN before any claim. x is on chain when an input gives it for a hashed output, when
 it is a key pushed in a redeem script given that way, or when it is a valid
 public key pushed in any scriptSig or any output script. the last covers a key
 of a pay-to-pubkey or bare multisig output and a key pushed beside a redeem
@@ -94,11 +103,7 @@ only its own value, so dust paid to the address does not raise the cap, and an
 output worth F or less can be withheld whole.
 
 the depth exists because of reorgs. without it a miner who sees the spend
-could mine an earlier block carrying their own claim. it is 2N and not N
-because the spend makes x public and a claim stops counting once x is on chain
-less than N blocks above it: at N a block that replaced the tip and carried x
-would leave the output to a signature alone. at 2N they have to rewrite more
-than N blocks. N should be chosen against what a merge-mined
+could mine an earlier block carrying their own claim. N should be chosen against what a merge-mined
 majority could plausibly reorg, not against confirmation times. 1440, a day of
 blocks, is a placeholder.
 
