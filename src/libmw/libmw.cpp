@@ -199,6 +199,16 @@ void Block::Validate() const
         }
     }
 
+    // A kernel is not mined below its lock height. The height is in the kernel and under
+    // its signature, and nothing read it. Litecoin holds a loose transaction to it in
+    // IsFinalTx and, since v0.21.5.5, a block above its height 3110000 in Block::Validate.
+    // Nothing has been mined under these rules, so here it holds for every block.
+    for (const auto& kernel : m_body.GetKernels()) {
+        if (kernel.GetLockHeight() > m_pHeader->GetHeight()) {
+            throw std::runtime_error("Kernel locked above the block height");
+        }
+    }
+
     // Cryptographic soundness: range proofs, kernel + input owner signatures,
     // and the value (kernel offset) and stealth (owner-key offset) balances.
     ValidateBodyCrypto(m_body, GetKernelOffset(), GetStealthOffset());
@@ -287,6 +297,11 @@ bool mw::BlockBuilder::AddTransaction(const mw::Transaction::CPtr& pTransaction,
             auto it = namedKernels.find(pegin.GetKernelID());
             if (it == namedKernels.end()) return false;
         }
+    }
+
+    // Nor a kernel locked above the height being built, which Block::Validate refuses.
+    for (const mw::Kernel& kernel : pTransaction->GetKernels()) {
+        if (kernel.GetLockHeight() > m_height) return false;
     }
 
     // Identity rules across the staged set. Duplicate kernels or outputs make a

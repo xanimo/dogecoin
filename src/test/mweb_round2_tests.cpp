@@ -22,6 +22,7 @@
 #include "mweb/mweb_db.h"
 #include "policy/policy.h"
 #include "script/standard.h"
+#include "validation.h"
 #include "consensus/validation.h"
 #include "crypto/sha256.h"
 #include "hash.h"
@@ -838,6 +839,75 @@ BOOST_AUTO_TEST_CASE(the_mempool_refuses_an_output_the_state_holds)
     BOOST_CHECK(!after);
     BOOST_CHECK_EQUAL(stAfter.GetRejectReason(), "bad-mweb-output-exists");
     BOOST_CHECK_EQUAL(nDoS, 0);
+}
+
+// A kernel can carry a lock height, which its signature covers. Nothing read it: a kernel locked
+// to a height was final for any block, staged by the builder at any height and valid in a block
+// below the height. Litecoin holds a loose transaction to the lock in IsFinalTx and, since
+// v0.21.5.5, a block above its height 3110000 in Block::Validate.
+BOOST_AUTO_TEST_CASE(a_kernel_is_not_mined_below_its_lock_height)
+{
+    const Keys2 k;
+    const CAmount pegin = 10 * COIN, value = pegin - FEE;
+    const int32_t lock = 1000;
+    const mw::SecretKey e = RandomKey(), stealthBlind = RandomKey();
+    const mw::BlindingFactor off = RandomOffset();
+    const mw::wallet::StealthResult sr = mw::wallet::Stealth::Send(k.addr, value, e);
+    const mw::Transaction built = mw::wallet::TxBuilder::Build(
+        {}, {MWEB::Wallet::StealthOutputCoin(value, sr.blind, e)}, FEE, pegin, {}, off, stealthBlind);
+    const mw::Kernel& bk = built.GetKernels()[0];
+
+    // the same kernel with a lock height, signed as the builder signs: the excess is the output
+    // blind less the offset, weighted against the stealth excess
+    const mw::SecretKey x = mw::Keys::AddSecretKeys(mw::SecretKey(sr.blind.vec()),
+                                                    mw::Keys::NegateSecretKey(mw::SecretKey(off.vec())));
+    BOOST_REQUIRE(mw::Pedersen::Commit(0, mw::BlindingFactor(x.vec())) == bk.GetExcess());
+    const uint8_t features = bk.GetFeatures() | mw::Kernel::HEIGHT_LOCK_FEATURE_BIT;
+    const mw::SecretKey sigKey = mw::Keys::AddSecretKeys(
+        mw::Keys::MulSecretKeys(x, mw::StealthExcessCoefficient(mw::Pedersen::ToPublicKey(bk.GetExcess()), bk.GetStealthExcess())),
+        stealthBlind);
+    const mw::Hash msg = mw::Kernel(features, bk.GetFee(), bk.GetPegIn(), bk.GetPegOuts(), lock,
+                                    bk.GetStealthExcess(), bk.GetExcess(), mw::Signature()).GetSignatureMessage();
+    const mw::Kernel locked(features, bk.GetFee(), bk.GetPegIn(), bk.GetPegOuts(), lock,
+                            bk.GetStealthExcess(), bk.GetExcess(), mw::Schnorr::Sign(sigKey, msg.data()));
+    const mw::Transaction tx = Reassemble(off, built.GetStealthOffset(), {}, {sr.output}, {locked});
+    BOOST_CHECK_NO_THROW(tx.Validate());
+    BOOST_CHECK_EQUAL(tx.GetKernels()[0].GetLockHeight(), lock);
+
+    // loose, for the block it would go into
+    const CTransaction carrier = Carrying(tx, pegin);
+    const bool finalBelow = IsFinalTx(carrier, lock - 1, 0), finalAt = IsFinalTx(carrier, lock, 0);
+
+    // staged by the builder
+    const mw::MWEBState empty;
+    const bool stagedBelow = mw::BlockBuilder::Create(lock - 1, nullptr, empty)
+                                 ->AddTransaction(std::make_shared<mw::Transaction>(tx), tx.GetPegIns());
+    const mw::BlockBuilder::Ptr at = mw::BlockBuilder::Create(lock, nullptr, empty);
+    BOOST_REQUIRE(at->AddTransaction(std::make_shared<mw::Transaction>(tx), tx.GetPegIns()));
+    const mw::Block::Ptr blockAt = at->Build();
+    BOOST_REQUIRE(blockAt != nullptr);
+    BOOST_CHECK_NO_THROW(blockAt->Validate());
+
+    // and in a block made without the builder: the same body under a header one height lower
+    const mw::Header& h = *blockAt->GetHeader();
+    const mw::Block early(std::make_shared<mw::Header>(lock - 1, h.GetOutputRoot(), h.GetKernelRoot(), h.GetLeafsetRoot(),
+                                                       h.GetKernelOffset(), h.GetStealthOffset(), h.GetNumTXOs(), h.GetNumKernels()),
+                          blockAt->GetBody());
+    bool earlyValid = true;
+    try {
+        early.Validate();
+    } catch (const std::exception&) {
+        earlyValid = false;
+    }
+
+    printf("[locked kernel] lock height %d. final for a block at %d: %d, at %d: %d\n", lock, lock - 1, finalBelow, lock, finalAt);
+    printf("[locked kernel] staged by the builder at %d: %d. a block at %d that holds it validates: %d\n",
+           lock - 1, stagedBelow, lock - 1, earlyValid);
+
+    BOOST_CHECK(!finalBelow);
+    BOOST_CHECK(finalAt);
+    BOOST_CHECK(!stagedBelow);
+    BOOST_CHECK(!earlyValid);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

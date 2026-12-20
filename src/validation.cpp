@@ -259,6 +259,11 @@ void FindFilesToPruneManual(std::set<int>& setFilesToPrune, int nManualPruneHeig
 
 bool IsFinalTx(const CTransaction &tx, int nBlockHeight, int64_t nBlockTime)
 {
+    // MWEB: a kernel is not mined below its lock height, so a transaction that carries one
+    // is not final until then. A block holds its extension block to the same rule.
+    if (tx.mweb_tx.GetLockHeight() > nBlockHeight)
+        return false;
+
     if (tx.nLockTime == 0)
         return true;
     if ((int64_t)tx.nLockTime < ((int64_t)tx.nLockTime < LOCKTIME_THRESHOLD ? (int64_t)nBlockHeight : nBlockTime))

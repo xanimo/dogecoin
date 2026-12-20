@@ -34,6 +34,10 @@ value: `sum(outputs) + (fees + pegouts)*H == sum(inputs) + sum(excesses) + pegin
 
 stealth: `sum(output sender keys) + sum(input stealth keys) - sum(input owner keys) - sum(kernel stealth excesses) == stealth_offset*G` (`StealthSumValidator::Validate`), where each input's owner key is the receiver one-time key of the output it spends. this is litecoin's `sum(K_s) + sum(K_i) == sum(E') + x'*G + sum(K_o)` (litecoin's `StealthSumValidator`) with every key class present. sender keys remain non-malleable under it: substituting a sender key or the offset requires the original sender's secret to compute the compensating delta.
 
+## kernel lock height
+
+a kernel can carry a lock height, and its signature covers it. litecoin holds a loose transaction to it in `IsFinalTx`, which keeps it out of the mempool and out of a template until the height (`consensus/tx_verify.cpp`), and since v0.21.5.5 it refuses a block above height 3110000 that holds a kernel locked above the block's own height (`mw::Block::Validate`, `KERNEL_LOCK_HEIGHT_GRANDFATHER_HEIGHT`). the port read the lock height nowhere, so a locked kernel was mined at once. it now refuses a kernel locked above the height of its block (`Block::Validate`, which reaches a block as `bad-blk-mweb`), with no height to grandfather since nothing has been mined, holds a loose transaction to the same height in `IsFinalTx`, and the builder stages no kernel above the height it builds. `a_kernel_is_not_mined_below_its_lock_height` pins the three. the wallet sets no lock height.
+
 ## error ordering
 
 `ValidateBodyCrypto` checks range proofs, then output sender signatures, then
