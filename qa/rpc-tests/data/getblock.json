@@ -271,7 +271,7 @@
       ],
       "version": 6422532,
       "versionHex": "00620004",
-      "weight": 912
+      "weight": 228
     },
     {
       "bits": "207fffff",
@@ -294,7 +294,7 @@
       ],
       "version": 6422532,
       "versionHex": "00620004",
-      "weight": 1680
+      "weight": 420
     },
     {
       "bits": "207fffff",
@@ -318,7 +318,7 @@
       ],
       "version": 6422532,
       "versionHex": "00620004",
-      "weight": 3480
+      "weight": 870
     }
   ],
   "data_2": [
@@ -380,7 +380,7 @@
       ],
       "version": 6422532,
       "versionHex": "00620004",
-      "weight": 912
+      "weight": 228
     },
     {
       "bits": "207fffff",
@@ -488,7 +488,7 @@
       ],
       "version": 6422532,
       "versionHex": "00620004",
-      "weight": 1680
+      "weight": 420
     },
     {
       "bits": "207fffff",
@@ -691,7 +691,7 @@
       ],
       "version": 6422532,
       "versionHex": "00620004",
-      "weight": 3480
+      "weight": 870
     }
   ],
   "mocktime": 1525107225
