@@ -96,7 +96,7 @@ CTxMemPool mempool(::minRelayTxFeeRate);
  * in the last Consensus::Params::nMajorityWindow blocks, starting at pstart and going backwards.
  */
 static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams);
-static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, std::map<uint160, unsigned char>& mapPublished);
+static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, bool fRuleApplies, std::map<uint160, unsigned char>& mapPublished);
 static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const std::map<uint160, unsigned char>& mapPublished);
 static void CheckBlockIndex(const Consensus::Params& consensusParams);
 
@@ -1996,7 +1996,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             return error("ConnectBlock(): %s", state.GetRejectReason());
         // read before the inputs are spent out of the view
         if (!fJustCheck && chainparams.GetConsensus(0).fPQClaimIndex)
-            PQPublished(tx, view, mapPQPublished);
+            PQPublished(tx, view, pindex->nHeight >= chainparams.GetConsensus(0).nPQRescueHeight, mapPQPublished);
 
         // GetTransactionSigOpCost counts 3 types of sigops:
         // * legacy (always)
@@ -3554,7 +3554,7 @@ static void PQPublishKeyPushes(const CScript& script, std::map<uint160, unsigned
  * its inputs give for a hashed output, the keys pushed in such a redeem script, and the keys
  * of its pay-to-pubkey and bare multisig outputs.
  */
-static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, std::map<uint160, unsigned char>& setPublished)
+static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, bool fRuleApplies, std::map<uint160, unsigned char>& setPublished)
 {
     txnouttype type;
     std::vector<std::vector<unsigned char> > vSolutions;
@@ -3586,10 +3586,13 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, s
             continue;
         // given for an output locked to its hash, which from the height is valid only under a
         // matured claim, so nobody can put x on chain this way ahead of its owner's spend
-        // Only for x as given. In its other forms the key is on chain and no more: a spend of
-        // another form's output, which is under no rule once the key is pushed anywhere, would
-        // otherwise void a claim of this form made less than the depth below it.
-        PQPublish(x, setPublished);
+        // From the height, only for x as given. In its other forms the key is on chain and no
+        // more: a spend of another form's output, which is under no rule once the key is pushed
+        // anywhere, would otherwise void a claim of this form made less than the depth below it.
+        // Below the height a spend is under no rule and needs the key's signature, which only
+        // its owner can make, so it moves claims of every form: a miner that saw it could
+        // otherwise claim another form a block ahead and hold that form's outputs.
+        PQPublish(x, setPublished, fRuleApplies ? PQ_PUBLISHED : PQ_PUBLISHED_BY_SPEND);
         setPublished[Hash160(x)] = PQ_PUBLISHED_BY_SPEND;
         if (type != TX_SCRIPTHASH)
             continue;
@@ -4271,7 +4274,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex5", fPQClaimIndexed);
+    pblocktree->ReadFlag("pqclaimindex6", fPQClaimIndexed);
     // A block connected by a binary without the index leaves the tip off the chain last indexed.
     BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
     if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
@@ -4547,7 +4550,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     pblocktree->WriteFlag("txindex", fTxIndex);
     // Claims are indexed from the first block connected, so the index covers the chain.
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
-    pblocktree->WriteFlag("pqclaimindex5", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex6", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)

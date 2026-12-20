@@ -86,9 +86,13 @@ claim that has matured, so nobody can put x on chain that way ahead of the
 owner. before the height, where a spend needs no claim, a wallet that has
 claimed waits N blocks before it broadcasts a spend that gives x. an x on chain
 with no claim that counts is spent as it always was, and
-that includes an x someone else pushed in an OP_RETURN before any claim. a spend gives x only in the form it carries: the other two forms of a key go on
-chain with it and move no claim, since a spend of another form's output is under
-no rule once the key is pushed anywhere. x is on chain when an input gives it for a hashed output, when
+that includes an x someone else pushed in an OP_RETURN before any claim. from the height a spend gives x only in the form it carries: the other two forms
+of a key go on chain with it and move no claim, since a spend of another form's
+output is under no rule once the key is pushed anywhere. below the height a
+spend gives all three, since it needs the key's signature and only its owner can
+make one, and a miner that saw it could otherwise claim another form a block
+ahead and hold that form's outputs. a wallet claims every form it holds outputs
+under before it spends any of them. x is on chain when an input gives it for a hashed output, when
 it is a key pushed in a redeem script given that way, or when it is a valid
 public key pushed in any scriptSig or any output script. the last covers a key
 of a pay-to-pubkey or bare multisig output and a key pushed beside a redeem
