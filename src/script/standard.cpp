@@ -81,6 +81,11 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, vector<vector<unsi
             vSolutionsRet.push_back(witnessprogram);
             return true;
         }
+        // The one return that left the type as the caller had it. The PSBT code reads the
+        // type whatever is returned, as the code it came from could: ScriptToUniv, for
+        // decodepsbt, and DataFromTransaction, for signrawtransaction, each pass a type
+        // that has no value yet.
+        typeRet = TX_NONSTANDARD;
         return false;
     }
 
