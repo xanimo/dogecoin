@@ -41,7 +41,7 @@ namespace {
 
 const unsigned int PQ_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
 const CAmount AMOUNT = 0;
-const unsigned int SPEND_VECTORS = 41, SPEND_VECTORS_ACCEPTED = 16;
+const unsigned int SPEND_VECTORS = 49, SPEND_VECTORS_ACCEPTED = 24;
 
 struct PQSpend {
     CFalcon512KeyPair key;
