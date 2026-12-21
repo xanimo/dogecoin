@@ -33,21 +33,10 @@
 # HOW ACTIVATION IS PROBED:
 #   Via getblocktemplate's sizelimit/weightlimit/sigoplimit, which flow from
 #   fPreSegWit = !IsWitnessEnabled() in rpc/mining.cpp and therefore track the
-#   version-5 gate directly. The template's 'rules' array is deliberately NOT
-#   used: it is still built from VersionBitsState(DEPLOYMENT_SEGWIT), so
-#   'segwit' can never appear there under version-5 activation, and asserting
-#   on it would pass whether or not the gate works.
-#
-# REMAINING WORK (deliberately NOT asserted here; see DIP
-# dip-xanimo-auxpow-versionbits):
-#   getblocktemplate 'rules'/'vbavailable' and getblockchaininfo's
-#   bip9_softforks entry still report segwit from versionbits state, so
-#   activation-reporting to miners and RPC clients does not yet track the
-#   version-5 gate. The consensus enforcement path, the witness commitment
-#   emission (GenerateCoinbaseCommitment) and NODE_WITNESS advertisement do.
-#   Structural lesson from the auxpow-versionbits boundary: an activation
-#   substrate must be consulted consistently at EVERY site that independently
-#   queries activation, and those sites outnumber the enforcement grep.
+#   version-5 gate directly, and via what the two RPCs report of it: the
+#   template's 'rules' name segwit once it is enforced, as '!segwit' for a
+#   client that asked for the rule and 'segwit' for one that did not, and
+#   getblockchaininfo's softforks give the deployment's status at each stage.
 #
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -88,6 +77,9 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         except JSONRPCException:
             return self.nodes[0].getblocktemplate()
 
+    def status(self):
+        return [f for f in self.nodes[0].getblockchaininfo()["softforks"] if f["id"] == "segwit"][0]["status"]
+
     def assert_segwit_inactive(self, where):
         # fPreSegWit = !IsWitnessEnabled(): pre-activation the template is
         # advertised with pre-segwit block limits and no weight limit at all.
@@ -96,6 +88,8 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
             "%s: weightlimit present, SegWit active too early" % where
         assert_equal(tmpl["sizelimit"], MAX_BLOCK_BASE_SIZE)
         assert_equal(tmpl["sigoplimit"], MAX_BLOCK_SIGOPS_COST // WITNESS_SCALE_FACTOR)
+        assert "segwit" not in tmpl["rules"] and "!segwit" not in tmpl["rules"]
+        assert "segwit" not in self.nodes[0].getblocktemplate()["rules"]
 
     def assert_segwit_active(self, where):
         tmpl = self.get_template()
@@ -104,6 +98,10 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         assert_equal(tmpl["weightlimit"], MAX_BLOCK_WEIGHT)
         assert_equal(tmpl["sizelimit"], MAX_BLOCK_SERIALIZED_SIZE)
         assert_equal(tmpl["sigoplimit"], MAX_BLOCK_SIGOPS_COST)
+        assert "!segwit" in tmpl["rules"]
+        plain = self.nodes[0].getblocktemplate()["rules"]
+        assert "segwit" in plain and "!segwit" not in plain
+        assert_equal(self.status(), "active")
 
     def run_test(self):
         node = self.nodes[0]
@@ -113,6 +111,7 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         self.sync_all()
         assert_equal(node.getblockcount(), 50)
         self.assert_segwit_inactive("height 50")
+        assert_equal(self.status(), "defined")
         print("height 50 (< start %d): SegWit not active OK" % SEGWIT_START_HEIGHT)
 
         # 2. Every block so far is base-version 5 (-blockversion=5), and only
@@ -123,14 +122,18 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         self.sync_all()
         assert_equal(node.getblockcount(), last_short)
         self.assert_segwit_inactive("height %d" % last_short)
+        assert_equal(self.status(), "started")
         print("height %d (%d v5 blocks from the start height < %d threshold): SegWit not active OK"
               % (last_short, MAJORITY_ENFORCE - 1, MAJORITY_ENFORCE))
 
         # 3. Cross the supermajority threshold: SegWit activates after the
         #    lock-in period and not a block before.
-        node.generate(LOCK_IN)
+        node.generate(1)
+        assert_equal(self.status(), "locked_in")
+        node.generate(LOCK_IN - 1)
         self.sync_all()
         self.assert_segwit_inactive("height %d" % node.getblockcount())
+        assert_equal(self.status(), "locked_in")
         node.generate(1)
         self.sync_all()
         height = node.getblockcount()
@@ -183,8 +186,8 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         print("  - base-version-5 blocks mine and validate")
         print("  - chain ID (nVersion 16-31) untouched: no versionbits, no")
         print("    nVersion collision, no hard fork")
-        print("  - remaining work: reroute getblocktemplate 'rules'/'vbavailable'")
-        print("    and getblockchaininfo reporting off versionbits (see DIP)")
+        print("  - getblocktemplate's rules and getblockchaininfo's softforks")
+        print("    report the deployment at each stage")
 
 if __name__ == '__main__':
     Version5SegwitActivationTest().main()

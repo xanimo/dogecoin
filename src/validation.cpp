@@ -3694,6 +3694,22 @@ bool IsMWEBEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& param
     return IsMWEBLatched(pindexLock, params);
 }
 
+std::string SegwitDeploymentStatus(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    if (!params.IsSegwitConfigured())
+        return "disabled";
+    if (pindexPrev == NULL || pindexPrev->nHeight + 1 < params.nSegwitStartHeight)
+        return "defined";
+    if (IsWitnessEnabled(pindexPrev, params))
+        return "active";
+    LOCK(cs_main);
+    if (IsSegwitLatched(pindexPrev, params))
+        return "locked_in";
+    if (params.nSegwitExpiryHeight > 0 && pindexPrev->nHeight + 1 >= params.nSegwitExpiryHeight)
+        return "failed";
+    return "started";
+}
+
 int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params, bool fSignalMweb)
 {
     LOCK(cs_main);

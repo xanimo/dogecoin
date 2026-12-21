@@ -702,6 +702,10 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
             }
         }
     }
+    // SegWit is counted on the base version, so the loop above never names it. A client
+    // that asked for the rule may be given witness transactions and has to know it.
+    if (!fPreSegWit)
+        aRules.push_back(fSupportsSegwit ? "!segwit" : "segwit");
     // MWEB activates via the AuxPoW-safe version-6 supermajority latch rather
     // than versionbits, so it is not covered by the deployment loop above. Report
     // it as a mandatory ('!') rule once active: every block must then carry the
