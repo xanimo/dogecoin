@@ -114,6 +114,7 @@ testScripts = [
     'wallet.py',
     'psbt-index.py',
     'psbt-legacy-utxo.py',
+    'psbt-witness-program.py',
     'wallet-accounts.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',
