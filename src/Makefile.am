@@ -50,7 +50,7 @@ endif
 $(LIBSECP256K1): $(wildcard secp256k1/src/*) $(wildcard secp256k1/include/*)
 	$(AM_V_at)$(MAKE) $(AM_MAKEFLAGS) -C $(@D) $(@F)
 
-$(LIBSECP256K1_ZKP): $(wildcard secp256k1-zkp/src/*) $(wildcard secp256k1-zkp/include/*) secp256k1-zkp/prefix.h
+$(LIBSECP256K1_ZKP): $(wildcard secp256k1-zkp/src/*) $(wildcard secp256k1-zkp/src/modules/*/*) $(wildcard secp256k1-zkp/include/*) secp256k1-zkp/prefix.h
 	$(AM_V_at)$(MAKE) $(AM_MAKEFLAGS) -C $(@D) $(@F)
 
 # Make is not made aware of per-object dependencies to avoid limiting building parallelization

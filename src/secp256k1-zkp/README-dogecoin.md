@@ -3,8 +3,11 @@ provenance of this vendored tree
 
 upstream is mimblewimble/secp256k1-zkp. the vendored base is
 
-    b247e1ec8ed62b9abf123dc83189d253e17d488d
-    "Merge pull request #67 from yeastplume/sig_neg"
+    4b185b1e0d521087a0800fa82609dc9fd67a1a2c
+    "Merge pull request #70 from wiesche89/scratch_leak"
+
+which is b247e1ec8ed62b9abf123dc83189d253e17d488d, the base until 2026-12-21,
+and the one commit after it.
 
 every other file in this directory is that commit verbatim, including the
 upstream README.md above. `include/` is byte-identical to the base.
@@ -51,20 +54,54 @@ at link time comes from this library, which deprecates nothing.
 distance from upstream
 ----------------------
 
-one commit behind upstream master as of 2026-11-02: `0eefced "fix scratch
-leak"`, merged as `4b185b1`. it adds a missing
-`secp256k1_scratch_deallocate_frame` on the two malformed-point paths in
-`secp256k1_bulletproof_rangeproof_verify_impl`.
+none as of 2026-12-21. upstream master is `4b185b1`, the merge of `0eefced "fix
+scratch leak"`, and that commit is here verbatim: the two
+`secp256k1_scratch_deallocate_frame` calls on the malformed-point paths of
+`secp256k1_bulletproof_rangeproof_verify_impl`, and upstream's test for them.
 
-not reachable through libmw as written. the single-proof wrapper
-`secp256k1_bulletproof_rangeproof_verify`, which is the only entry point
-`libmw/bulletproof.cpp` calls, allocates its own frame and deallocates it
-unconditionally after the impl returns; frames are a LIFO stack, so that rewinds
-anything the impl leaked above it. this matters because libmw's scratch space is
-a process-wide static that is never destroyed, so a leak that did accumulate
-would be permanent. feeding 4000 malformed rangeproofs through
-`Bulletproof::Verify` and re-verifying a valid proof after each one showed no
-degradation.
+this file used to say the leak was not reachable through libmw. it was. the
+single-proof wrapper `secp256k1_bulletproof_rangeproof_verify` allocates a frame
+and deallocates one after the impl returns, and that is one pop, not a rewind:
+when the impl has left its own frame on the stack the pop takes the impl's and
+the wrapper's stays. a proof whose A, S, T1 or T2 has an x coordinate that is on
+no curve point therefore left one frame each time. libmw kept one scratch space
+for the life of the process, a valid proof nests four frames, and the stack
+holds five, with the bound a `VERIFY_CHECK` that release builds compile out. so
+after two such proofs the next valid one wrote past the frame arrays. measured
+against this tree's library before the fix: 1, 2, 3 and 4 such proofs left 1, 2,
+3 and 4 frames, and from two on the first valid proof after them ended in a
+segmentation fault. on a node it took two transactions from two peers and then
+any transaction with a valid proof, whether or not the extension block was
+active on its chain. the measurement cited here before, 4000 malformed proofs
+with a valid one verified after each, cannot have included two that fail at
+those points.
 
-take the fix on the next sync anyway; the reasoning above is about one call
-path, and `..._verify_multi` was not examined.
+libmw no longer keeps a scratch space. `libmw/bulletproof.cpp` creates one for
+each call and destroys it, as litecoin does, so nothing one call leaves can
+reach the next and no two threads are on one stack of frames. it includes this
+library's `secp256k1.h` by path to do so: `secp256k1_scratch_space_destroy`
+takes a context and then the scratch space in the consensus header, and the
+scratch space alone here.
+
+this library's own tests
+------------------------
+
+the tree does not build or run them: `make check` at the top runs the consensus
+library's. inside this directory the `all` and `check` targets stop on the
+`src/java` headers that were dropped, and the test program does not compile as
+configured, because it includes headers before `secp256k1.c` brings in
+prefix.h. it does build with the prefix forced in:
+
+    make tests CPPFLAGS="-include $PWD/prefix.h"
+    ./tests
+
+where the system's openssl is 3.x, configure this directory with
+`--disable-openssl-tests` first, or the run stops at the DER comparison with
+openssl (`src/tests.c:4753`), which is about that openssl and not this library.
+run that way on a copy of this directory at this commit, with the modules the
+tree enables: `no problems found`, in 47 seconds. with upstream's test and
+without its two deallocations the same run stops at
+`tests_impl.h:149: test condition failed: scratch->frame == 0`.
+
+`src/test/mweb_scratch_tests.cpp` covers the same two paths from test_dogecoin,
+which `make check` does run.
