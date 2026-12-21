@@ -9,6 +9,7 @@
 #include "crypto/sha256.h"
 #include "crypto/shrincs.h"
 #include "crypto/sphincs.h"
+#include "data/checksigpq_spends.json.h"
 #include "data/shrincs_spend.json.h"
 #include "consensus/consensus.h"
 #include "key.h"
@@ -40,6 +41,7 @@ namespace {
 
 const unsigned int PQ_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
 const CAmount AMOUNT = 0;
+const unsigned int SPEND_VECTORS = 41, SPEND_VECTORS_ACCEPTED = 16;
 
 struct PQSpend {
     CFalcon512KeyPair key;
@@ -1184,6 +1186,68 @@ BOOST_AUTO_TEST_CASE(shrincs)
     BOOST_CHECK(!Params(CBaseChainParams::TESTNET).GetConsensus(0).fCheckSigPQShrincs);
 }
 
+
+namespace {
+
+struct ErrName { ScriptError err; const char* name; };
+const ErrName SPEND_ERRORS[] = {
+    {SCRIPT_ERR_OK, "OK"}, {SCRIPT_ERR_PQ_COMMITMENT, "PQ_COMMITMENT"}, {SCRIPT_ERR_PQ_ENCODING, "PQ_ENCODING"},
+    {SCRIPT_ERR_PQ_PUBKEY, "PQ_PUBKEY"}, {SCRIPT_ERR_PQ_SIG, "PQ_SIG"}, {SCRIPT_ERR_PQ_CODESEPARATOR, "PQ_CODESEPARATOR"},
+    {SCRIPT_ERR_MINIMALDATA, "MINIMALDATA"}, {SCRIPT_ERR_CLEANSTACK, "CLEANSTACK"}, {SCRIPT_ERR_SIG_PUSHONLY, "SIG_PUSHONLY"},
+    {SCRIPT_ERR_INVALID_STACK_OPERATION, "INVALID_STACK_OPERATION"},
+};
+
+std::string SpendErrorName(ScriptError err)
+{
+    for (const ErrName& e : SPEND_ERRORS)
+        if (e.err == err) return e.name;
+    return "OTHER";
+}
+
+/** Input 0 of a serialised transaction against the outputs it spends. */
+ScriptError RunSpend(const std::string& txhex, const std::vector<CTxOut>& spent, bool fFalcon)
+{
+    CDataStream ss(ParseHex(txhex), SER_NETWORK, PROTOCOL_VERSION);
+    CMutableTransaction mtx;
+    ss >> mtx;
+    BOOST_REQUIRE(ss.empty());
+    BOOST_REQUIRE_EQUAL(mtx.vin.size(), spent.size());
+    const CTransaction tx(mtx);
+    PrecomputedTransactionData txdata(tx);
+    txdata.InitPQ(tx, std::vector<CTxOut>(spent));
+    unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ;
+    if (fFalcon) flags |= SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
+    ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
+    bool ok = VerifyScript(tx.vin[0].scriptSig, spent[0].scriptPubKey, NULL, flags,
+                           TransactionSignatureChecker(&tx, 0, spent[0].nValue, txdata), &err);
+    BOOST_CHECK_EQUAL(ok, err == SCRIPT_ERR_OK);
+    return err;
+}
+
+} // namespace
+
+// Whole spends, as bytes: label, "FALCON" where Falcon-512 is accepted, the spent outputs, the
+// transaction, and what input 0 gives.
+BOOST_AUTO_TEST_CASE(spend_vectors)
+{
+    UniValue rows = read_json(std::string(json_tests::checksigpq_spends, json_tests::checksigpq_spends + sizeof(json_tests::checksigpq_spends)));
+    unsigned int n = 0, accepted = 0;
+    for (unsigned int i = 0; i < rows.size(); i++) {
+        const UniValue& row = rows[i];
+        if (row.size() != 5) continue;
+        std::vector<CTxOut> spent;
+        for (unsigned int j = 0; j < row[2].size(); j++) {
+            const std::vector<unsigned char> script = ParseHex(row[2][j][1].get_str());
+            spent.push_back(CTxOut(row[2][j][0].get_int64(), CScript(script.begin(), script.end())));
+        }
+        const ScriptError err = RunSpend(row[3].get_str(), spent, row[1].get_str() == "FALCON");
+        BOOST_CHECK_MESSAGE(SpendErrorName(err) == row[4].get_str(), row[0].get_str() << ": " << SpendErrorName(err));
+        n++;
+        accepted += err == SCRIPT_ERR_OK;
+    }
+    BOOST_CHECK_EQUAL(n, SPEND_VECTORS);
+    BOOST_CHECK_EQUAL(accepted, SPEND_VECTORS_ACCEPTED);
+}
 
 BOOST_AUTO_TEST_SUITE_END()
 

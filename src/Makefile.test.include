@@ -74,6 +74,7 @@ JSON_TEST_FILES = \
   test/data/shrincs.json \
   test/data/shrincs_sign.json \
   test/data/shrincs_spend.json \
+  test/data/checksigpq_spends.json \
   test/data/slhdsa_sha2_128s.json \
   test/data/mldsa44.json \
   test/data/mldsa87.json \
