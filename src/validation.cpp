@@ -648,6 +648,17 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
     if (pfMissingInputs)
         *pfMissingInputs = false;
 
+    // MWEB: before activation a transaction with extension data is refused before any of
+    // that data is looked at. This used to be asked after CheckTransaction, which verifies
+    // the range proofs and signatures, so the verifier of a rule that was not in force yet
+    // was there for any peer to reach, and a fault in it was a fault in every node running
+    // the code: two refused range proofs and then a valid one stopped a node at height 10.
+    // Litecoin asks first as well (mweb-before-activation).
+    const bool mwebEnabled = IsMWEBEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
+    if (tx.HasMWEBTx() && !mwebEnabled) {
+        return state.DoS(0, false, REJECT_NONSTANDARD, "no-mweb-yet", true);
+    }
+
     // MWEB: bound the relay cost before CheckTransaction runs the signature and
     // rangeproof verification, which is otherwise free for a peer to trigger at
     // full block scale.
@@ -701,12 +712,6 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
     bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
     if (!GetBoolArg("-prematurewitness",false) && tx.HasWitness() && !witnessEnabled) {
         return state.DoS(0, false, REJECT_NONSTANDARD, "no-witness-yet", true);
-    }
-
-    // Reject MWEB transactions before MWEB activates
-    bool mwebEnabled = IsMWEBEnabled(chainActive.Tip(), Params().GetConsensus(chainActive.Height()));
-    if (tx.HasMWEBTx() && !mwebEnabled) {
-        return state.DoS(0, false, REJECT_NONSTANDARD, "no-mweb-yet", true);
     }
 
     // MWEB: a peg-in output needs its kernel. A block takes the canonical half of a
@@ -3408,6 +3413,16 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
         if (block.vtx[i]->IsCoinBase())
             return state.DoS(100, false, REJECT_INVALID, "bad-cb-multiple", false, "more than one coinbase");
 
+    // MWEB: Context-independent validation of MWEB block rules. No transaction of a block
+    // carries extension data, and one that does is refused for it here, before
+    // CheckTransaction validates that data. ProcessNewBlock calls this function ahead of
+    // cs_main, on a block that needs proof of work for its own nBits only. With the two the
+    // other way round, a block of 600 such transactions, 820 kB, had the message thread
+    // verifying range proofs for 1.6 s before it was refused for carrying them. Litecoin's
+    // CheckTransaction does not look at extension data, so its block check never did.
+    if (!MWEB::Node::CheckBlock(block, state))
+        return false;
+
     // Check transactions
     for (const auto& tx : block.vtx)
         if (!CheckTransaction(*tx, state, true))
@@ -3421,10 +3436,6 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW, bo
     }
     if (nSigOps * WITNESS_SCALE_FACTOR > MAX_BLOCK_SIGOPS_COST)
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-sigops", false, "out-of-bounds SigOpCount");
-
-    // MWEB: Context-independent validation of MWEB block rules
-    if (!MWEB::Node::CheckBlock(block, state))
-        return false;
 
     if (fCheckPOW && fCheckMerkleRoot)
         block.fChecked = true;

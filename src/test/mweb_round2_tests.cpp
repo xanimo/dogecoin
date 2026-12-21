@@ -1283,4 +1283,37 @@ BOOST_AUTO_TEST_CASE(a_block_takes_one_of_the_spends_that_make_one_output)
     BOOST_CHECK_EQUAL(nConflicts, nOthers);
 }
 
+// No transaction of a block carries extension data, and a block is refused for one that does
+// before that data is validated. CheckBlock runs ahead of cs_main, and validating first
+// meant a peer's block of such transactions was 1.6 s of range proofs on the message thread
+// for 820 kB, with nothing held, before the block was refused for carrying them.
+BOOST_AUTO_TEST_CASE(a_block_refuses_extension_data_before_validating_it)
+{
+    const Keys2 k;
+    const CAmount pegin = 10 * COIN;
+    mw::wallet::StealthResult sr;
+    const mw::Transaction paid = PegInTo(k.addr, pegin, sr);
+    // the same under another kernel offset: its sums fail wherever it is validated
+    const mw::Transaction broken = Reassemble(RandomOffset(), paid.GetStealthOffset(),
+                                              paid.GetInputs(), paid.GetOutputs(), paid.GetKernels());
+
+    CValidationState loose;
+    BOOST_CHECK(CheckTransaction(Carrying(paid, pegin), loose));
+    BOOST_CHECK(!CheckTransaction(Carrying(broken, pegin), loose));
+    BOOST_CHECK_EQUAL(loose.GetRejectReason(), "bad-mweb-txn");
+
+    CMutableTransaction coinbase;
+    coinbase.vin.resize(1);
+    coinbase.vin[0].prevout.SetNull();
+    coinbase.vin[0].scriptSig = CScript() << 1 << OP_0;
+    coinbase.vout.emplace_back(0, CScript() << OP_TRUE);
+
+    CBlock block;
+    block.vtx.push_back(MakeTransactionRef(coinbase));
+    block.vtx.push_back(MakeTransactionRef(Carrying(broken, pegin)));
+    CValidationState state;
+    BOOST_CHECK(!CheckBlock(block, state, false, false));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "unexpected-mweb-data");
+}
+
 BOOST_AUTO_TEST_SUITE_END()

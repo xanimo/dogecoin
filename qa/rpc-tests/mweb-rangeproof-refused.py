@@ -13,8 +13,9 @@
 # each in a transaction from a peer of its own because the peer is disconnected for it,
 # and then any valid proof, and the node wrote past the stack and stopped. Nothing else
 # about the two transactions had to be valid, and the extension block did not have to be
-# active on the node's chain: the proofs of a loose transaction are verified before that
-# is asked.
+# active on the node's chain: the proofs of a loose transaction were verified before that
+# was asked. Now it is asked first, and where the extension block is not active all three
+# are refused for that.
 #
 
 from binascii import unhexlify
@@ -112,13 +113,13 @@ class MwebRangeProofRefusedTest(BitcoinTestFramework):
         for peer, conn in self.peers:
             peer.wait_for_verack()
 
-        # Where the extension block is not active. One refused for A and one for T1, which
-        # are the two places the verifier returned from, and then the valid one.
-        self.send(node, refused[0], b"bad-mweb-txn")
-        self.send(node, refused[2], b"bad-mweb-txn")
+        # Where the extension block is not active. One for A and one for T1, which are the
+        # two places the verifier returned from, and then the valid one. None is looked at.
+        self.send(node, refused[0], b"no-mweb-yet")
+        self.send(node, refused[2], b"no-mweb-yet")
         self.send(node, pegin, b"no-mweb-yet")
         assert_equal(node.getrawmempool(), [])
-        print("not active: two refused range proofs and a valid one, and the node is at %d" % node.getblockcount())
+        print("not active: two range proofs that would be refused and a valid one, each no-mweb-yet, and the node is at %d" % node.getblockcount())
 
         # Where it is: one refused for each of the four points.
         connect_nodes_bi(self.nodes, 0, 1)
