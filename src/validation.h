@@ -520,6 +520,9 @@ bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams,
 /** Check whether witness commitments are required for block. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 
+/** Where SegWit's deployment stands for the block after pindexPrev: disabled, defined, started, locked_in, active or failed. */
+std::string SegwitDeploymentStatus(const CBlockIndex* pindexPrev, const Consensus::Params& params);
+
 /** The base version of a created block: the highest rung that has locked in or still can, or 4. */
 int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 

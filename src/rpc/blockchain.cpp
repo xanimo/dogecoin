@@ -1169,6 +1169,20 @@ static UniValue BIP9SoftForkDesc(const Consensus::Params& consensusParams, Conse
     return rv;
 }
 
+// SegWit is counted on the base version and not by version bits, so its status is the latch's.
+static UniValue SegwitSoftForkDesc(CBlockIndex* tip, const Consensus::Params& consensusParams)
+{
+    UniValue rv(UniValue::VOBJ);
+    rv.pushKV("id", "segwit");
+    rv.pushKV("status", SegwitDeploymentStatus(tip, consensusParams));
+    if (!consensusParams.IsSegwitConfigured())
+        return rv;
+    rv.pushKV("start_height", consensusParams.nSegwitStartHeight);
+    rv.pushKV("expiry_height", consensusParams.nSegwitExpiryHeight);
+    rv.pushKV("enforce_version", consensusParams.nSegwitEnforceVersion);
+    return rv;
+}
+
 void BIP9SoftForkDescPushBack(UniValue& bip9_softforks, const std::string &name, const Consensus::Params& consensusParams, Consensus::DeploymentPos id)
 {
     // Deployments with timeout value of 0 are hidden.
@@ -1208,6 +1222,13 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
             "           \"status\": xx,       (boolean) true if threshold reached\n"
             "        },\n"
             "     }, ...\n"
+            "     {\n"
+            "        \"id\": \"segwit\",      (string) the deployment counted on the base version\n"
+            "        \"status\": \"xxxx\",    (string) one of \"disabled\", \"defined\", \"started\", \"locked_in\", \"active\", \"failed\"\n"
+            "        \"start_height\": xx,  (numeric) the first height counted\n"
+            "        \"expiry_height\": xx, (numeric) the height from which it no longer locks in, 0 for none\n"
+            "        \"enforce_version\": xx (numeric) the base version that signals\n"
+            "     }\n"
             "  ],\n"
             "  \"bip9_softforks\": {          (object) status of BIP9 softforks in progress\n"
             "     \"xxxx\" : {                (string) name of the softfork\n"
@@ -1262,6 +1283,7 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
     softforks.push_back(SoftForkDesc("bip34", 2, tip, consensusParams));
     softforks.push_back(SoftForkDesc("bip66", 3, tip, consensusParams));
     softforks.push_back(SoftForkDesc("bip65", 4, tip, consensusParams));
+    softforks.push_back(SegwitSoftForkDesc(tip, consensusParams));
     BIP9SoftForkDescPushBack(bip9_softforks, "csv", consensusParams, Consensus::DEPLOYMENT_CSV);
     BIP9SoftForkDescPushBack(bip9_softforks, "segwit", consensusParams, Consensus::DEPLOYMENT_SEGWIT);
     obj.pushKV("softforks",             softforks);

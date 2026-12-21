@@ -702,6 +702,10 @@ UniValue getblocktemplate(const JSONRPCRequest& request)
             }
         }
     }
+    // SegWit is counted on the base version, so the loop above never names it. A client
+    // that asked for the rule may be given witness transactions and has to know it.
+    if (!fPreSegWit)
+        aRules.push_back(fSupportsSegwit ? "!segwit" : "segwit");
     result.pushKV("version", pblock->nVersion);
     result.pushKV("rules", aRules);
     result.pushKV("vbavailable", vbavailable);
