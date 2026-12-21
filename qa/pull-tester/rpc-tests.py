@@ -126,6 +126,7 @@ testScripts = [
     'mweb-pegout-budget.py',
     'mweb-refused-spend.py',
     'mweb-rangeproof-refused.py',
+    'mweb-restart.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',
