@@ -160,6 +160,7 @@ testScripts = [
     'pqrescue-alias.py',
     'pqrescue-coinbase.py',
     'pqrescue-rebuild.py',
+    'pqrescue-rewritten-spend.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',

@@ -3580,12 +3580,29 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, b
         PQPublishKeyPushes(txin.scriptSig, setPublished);
         if (!Solver(inputs.GetOutputFor(txin).scriptPubKey, type, vSolutions) || (type != TX_PUBKEYHASH && type != TX_SCRIPTHASH))
             continue;
-        std::vector<unsigned char> x;
+        // x is what the output's script hashes. A script-hash spend is push only and its redeem
+        // script is its last push. A key-hash spend need not end in its key: a scriptSig is not
+        // signed, so anyone who has seen a spend can add an opcode after the key, and confirmed
+        // in that form it gave nothing here. A miner that did so one block above a claim of its
+        // own kept the claim, where every block of the claim depth is meant to be needed. The
+        // key is 33 or 65 bytes and no opcode makes that many from less, so it is one of the
+        // scriptSig's pushes, whichever.
+        std::vector<unsigned char> x, last;
         opcodetype opcode;
-        bool fParsed = true;
-        for (CScript::const_iterator pc = txin.scriptSig.begin(); fParsed && pc < txin.scriptSig.end();)
-            fParsed = txin.scriptSig.GetOp(pc, opcode, x);
-        if (!fParsed || Hash160(x) != uint160(vSolutions[0]))
+        const uint160 hash(vSolutions[0]);
+        bool fParsed = true, fGiven = false;
+        for (CScript::const_iterator pc = txin.scriptSig.begin(); fParsed && pc < txin.scriptSig.end();) {
+            fParsed = txin.scriptSig.GetOp(pc, opcode, last);
+            if (fParsed && type == TX_PUBKEYHASH && !fGiven && Hash160(last) == hash) {
+                x = last;
+                fGiven = true;
+            }
+        }
+        if (type == TX_SCRIPTHASH) {
+            x = last;
+            fGiven = Hash160(x) == hash;
+        }
+        if (!fParsed || !fGiven)
             continue;
         // A script-hash output can carry the hash of a key. Its redeem script is then the key's
         // bytes run as a script, which for one key in about 150 anyone can satisfy, so the spend
@@ -4333,7 +4350,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex7", fPQClaimIndexed);
+    pblocktree->ReadFlag("pqclaimindex8", fPQClaimIndexed);
     // A block connected by a binary without the index leaves the tip off the chain last indexed.
     BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
     if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
@@ -4613,7 +4630,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     if (!WipePQClaimIndex())
         return error("%s: failed to clear the post-quantum claim index", __func__);
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
-    pblocktree->WriteFlag("pqclaimindex7", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex8", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)
