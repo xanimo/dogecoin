@@ -2557,7 +2557,10 @@ bool ActivateBestChain(CValidationState &state, const CChainParams& chainparams,
               // the notification that the conflicted transaction was evicted.
             MemPoolConflictRemovalTracker mrt(mempool);
             CBlockIndex *pindexOldTip = chainActive.Tip();
-            if (pindexMostWork == NULL) {
+            // Kept only while the tip is on the way to it: another thread can connect
+            // past it between steps. Bitcoin Core holds a lock instead (#13023).
+            if (pindexMostWork == NULL || pindexOldTip == NULL ||
+                pindexMostWork->GetAncestor(pindexOldTip->nHeight) != pindexOldTip) {
                 pindexMostWork = FindMostWorkChain();
             }
 
