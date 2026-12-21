@@ -864,6 +864,36 @@ BOOST_AUTO_TEST_CASE(mweb_stealth_payment)
     BOOST_CHECK(mw::Keys::PublicKeyFrom(spend) == sent.output.GetReceiverPubKey());
 }
 
+// MWEB: a stealth output is a switch commitment. Its blind is x + SHA256(xG+vH || xJ) with
+// x from the shared secret, which the receiver derives too. The three vectors are from a
+// separate implementation of that formula.
+BOOST_AUTO_TEST_CASE(mweb_stealth_output_is_a_switch_commitment)
+{
+    auto sk = [](uint8_t b) { return mw::SecretKey(std::vector<uint8_t>(32, b)); };
+    auto blind = [](const std::string& hex) { return mw::BlindingFactor(ParseHex(hex)); };
+
+    BOOST_CHECK(mw::Pedersen::BlindSwitch(blind(std::string(64, '1')), 1234) ==
+                blind("444c6c1453cd40fea5f4810960be5c301eeb2376c2b521020f6f22e7ff5dfcc5"));
+    BOOST_CHECK(mw::Pedersen::BlindSwitch(blind(std::string(64, '2')), 100000000) ==
+                blind("0ff8a33180a91d314dea4fc1e148be79c4cde5d7178ee06ef3c8534d80eb47c3"));
+    BOOST_CHECK(mw::Pedersen::BlindSwitch(blind(std::string(63, '0') + "1"), 0) ==
+                blind("da4ae30c2e534b4307c4813a5cb2bc39c3134e9ec3b4d89f0a54972c17fdabd1"));
+
+    const mw::SecretKey scanKey = sk(0x11), spendKey = sk(0x22), ephemeral = sk(0x33);
+    const mw::wallet::StealthAddress addr{
+        mw::Keys::PublicKeyFrom(scanKey), mw::Keys::PublicKeyFrom(spendKey) };
+    const mw::wallet::StealthResult sent = mw::wallet::Stealth::Send(addr, 500, ephemeral);
+
+    // the blind before the switch, which both sides have from the shared secret
+    const mw::BlindingFactor raw(mw::Keys::ECDH(ephemeral, addr.scan).vec());
+    BOOST_CHECK(raw == mw::BlindingFactor(mw::Keys::ECDH(scanKey, sent.output.GetSenderPubKey()).vec()));
+    BOOST_CHECK(sent.blind == mw::Pedersen::BlindSwitch(raw, 500));
+    BOOST_CHECK(sent.blind != mw::Pedersen::BlindSwitch(raw, 501));
+    BOOST_CHECK(mw::Pedersen::Commit(500, sent.blind) == sent.output.GetCommitment());
+    BOOST_CHECK(mw::Pedersen::Commit(500, raw) != sent.output.GetCommitment());
+    BOOST_CHECK(mw::wallet::Stealth::RecoverBlind(sent.output, scanKey) == sent.blind);
+}
+
 // MWEB: the full wallet lifecycle -- a coin received via a stealth payment can
 // be recovered and re-spent in a valid transaction.
 BOOST_AUTO_TEST_CASE(mweb_stealth_receive_and_spend)

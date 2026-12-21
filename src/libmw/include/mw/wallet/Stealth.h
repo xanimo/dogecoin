@@ -46,7 +46,8 @@ public:
     static StealthResult Send(const StealthAddress& address, uint64_t value, const SecretKey& ephemeralKey)
     {
         const SecretKey shared = Keys::ECDH(ephemeralKey, address.scan); // e*A
-        const BlindingFactor blind = ToBlind(shared);
+        // A switch commitment, as Litecoin's: the receiver derives the same blind.
+        const BlindingFactor blind = Pedersen::BlindSwitch(ToBlind(shared), value);
         const SecretKey tweak = Tweak(shared);
 
         // Ephemeral pubkey R = e*G goes in the output so the recipient can
@@ -96,7 +97,8 @@ public:
     // Recipient: recover the blinding factor (needed to spend / reconstruct).
     static BlindingFactor RecoverBlind(const Output& output, const SecretKey& scanKey)
     {
-        return ToBlind(Keys::ECDH(scanKey, output.GetSenderPubKey()));
+        const SecretKey shared = Keys::ECDH(scanKey, output.GetSenderPubKey());
+        return Pedersen::BlindSwitch(ToBlind(shared), output.GetOutputMessage().GetMaskedValue() ^ ValueMask(shared));
     }
 
     // Recipient: the private key that authorizes spending this output

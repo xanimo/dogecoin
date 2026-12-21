@@ -24,6 +24,10 @@ namespace Pedersen {
     // Throws std::runtime_error on failure.
     Commitment Commit(uint64_t value, const BlindingFactor& blind);
 
+    // The blind of a switch commitment: x + SHA256(xG+vH || xJ) for a third
+    // generator J. Whoever knows x can later show xJ, which binds v by the hash.
+    BlindingFactor BlindSwitch(const BlindingFactor& blind, uint64_t value);
+
     // Homomorphic sum: (sum of `positive`) - (sum of `negative`).
     Commitment AddCommitments(
         const std::vector<Commitment>& positive,
