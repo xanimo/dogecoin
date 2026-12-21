@@ -7,11 +7,17 @@
 // prefix.h renames every secp256k1_ identifier to mw_secp256k1_, matching the
 // isolated symbol-prefixed zkp library. Must precede the secp256k1 headers.
 #include "prefix.h"
-#include <secp256k1.h>
+// The zkp library's own secp256k1.h, named by path. <secp256k1.h> is the consensus
+// library's here, its include directory comes first, and the two declare
+// secp256k1_scratch_space_destroy differently: the consensus one takes a context and
+// then the scratch space, the zkp one this file links takes the scratch space alone,
+// so the call that compiles against the wrong header frees the context.
+#include "secp256k1-zkp/include/secp256k1.h"
 #include <secp256k1_generator.h>
 #include <secp256k1_commitment.h>
 #include <secp256k1_bulletproofs.h>
 
+#include <cassert>
 #include <stdexcept>
 #include <vector>
 
@@ -29,13 +35,31 @@ namespace {
         return ctx;
     }
 
-    // ~1 MiB scratch for the multi-exponentiation, created once.
-    secp256k1_scratch_space* Scratch()
+    // ~1 MiB of scratch for the multi-exponentiation, and each call has its own, as
+    // litecoin's does. A scratch space is a stack of at most five frames and nothing in it
+    // is locked. One kept for the life of the process was shared by every caller, and they
+    // are not all under cs_main: ProcessNewBlock checks a block before it takes the lock,
+    // and that check verifies the range proofs of any transaction in the block that carries
+    // extension data. It also kept whatever a call left behind, and a verification that
+    // returned early left a frame, so two refused proofs took the node down at the next
+    // valid one. Creating one allocates the 144 bytes of the stack itself and no frames.
+    class ScratchSpace
     {
-        static secp256k1_scratch_space* scratch =
-            secp256k1_scratch_space_create(Ctx(), 1024 * 1024);
-        return scratch;
-    }
+    public:
+        ScratchSpace() : m_scratch(secp256k1_scratch_space_create(Ctx(), 1024 * 1024))
+        {
+            // The context's error callback aborts when memory runs out, so this holds.
+            assert(m_scratch != nullptr);
+        }
+        ~ScratchSpace() { secp256k1_scratch_space_destroy(m_scratch); }
+        ScratchSpace(const ScratchSpace&) = delete;
+        ScratchSpace& operator=(const ScratchSpace&) = delete;
+
+        secp256k1_scratch_space* get() const { return m_scratch; }
+
+    private:
+        secp256k1_scratch_space* const m_scratch;
+    };
 
     // NUMS generators, blinding generator = G (matches mw::Pedersen's blind_gen),
     // created once.
@@ -57,8 +81,9 @@ RangeProof Prove(uint64_t value, const BlindingFactor& blind)
     const unsigned char* blind_ptr = blind.data();
     const unsigned char* const* blinds = &blind_ptr;
 
+    ScratchSpace scratch;
     if (!secp256k1_bulletproof_rangeproof_prove(
-            Ctx(), Scratch(), Gens(),
+            Ctx(), scratch.get(), Gens(),
             proof.data(), &plen,
             nullptr, nullptr, nullptr,   // tau_x, t_one, t_two (multiparty only)
             &val, nullptr,               // value, min_value (NULL -> 0)
@@ -81,8 +106,9 @@ bool Verify(const RangeProof& proof, const Commitment& commit)
     }
 
     const std::vector<uint8_t>& data = proof.GetProofData();
+    ScratchSpace scratch;
     return secp256k1_bulletproof_rangeproof_verify(
-        Ctx(), Scratch(), Gens(),
+        Ctx(), scratch.get(), Gens(),
         data.data(), data.size(),
         nullptr,          // min_value (NULL -> 0)
         &parsed, 1, NBITS,
