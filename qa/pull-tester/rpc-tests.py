@@ -159,6 +159,7 @@ testScripts = [
     'pqrescue-leak.py',
     'pqrescue-alias.py',
     'pqrescue-coinbase.py',
+    'pqrescue-rebuild.py',
     'checksigpq-signalling.py',
     'checksigpq-falcon.py',
     'nodehandling.py',

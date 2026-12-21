@@ -3641,6 +3641,55 @@ static int PQPublishedHeight(const std::vector<unsigned char>& x, const CBlockIn
     return -1;
 }
 
+/**
+ * Drop every entry of the index. An entry names its block and is taken when that block is on
+ * the chain being checked, which keeps out what a disconnected block left. It does not keep out
+ * what another set of rules wrote for a block that is still on the chain: a rebuild of the
+ * chain state connects every block again and writes what the rules now give, over the same
+ * keys, and an entry they no longer give stays and is read. A datadir indexed before a
+ * script-hash spend of a key's hash stopped giving the key kept that spend's entry through
+ * -reindex-chainstate, accepted a spend a new node refused, and left its chain when it mined it.
+ */
+static bool WipePQClaimIndex()
+{
+    std::unique_ptr<CDBIterator> it(pblocktree->NewIterator());
+    size_t nBatch = 0, nErased = 0;
+    std::unique_ptr<CDBBatch> batch(new CDBBatch(*pblocktree));
+    // in several batches: the index has an entry for every key ever put on chain
+    auto erased = [&]() {
+        nErased++;
+        if (++nBatch < 100000)
+            return true;
+        nBatch = 0;
+        const bool fWritten = pblocktree->WriteBatch(*batch, true);
+        batch.reset(new CDBBatch(*pblocktree));
+        return fWritten;
+    };
+
+    CPQClaimKey claim;
+    claim.tag.assign(PQ_CLAIM_TAG_SIZE, 0);
+    claim.nHeight = claim.nTx = claim.nOut = 0;
+    for (it->Seek(claim); it->Valid() && it->GetKey(claim); it->Next()) {
+        batch->Erase(claim);
+        if (!erased())
+            return false;
+    }
+    for (char chKind : {'k', 's'}) {
+        CPQPublishedKey key;
+        key.chKind = chKind;
+        key.nHeight = 0;
+        for (it->Seek(key); it->Valid() && it->GetKey(key); it->Next()) {
+            batch->Erase(key);
+            if (!erased())
+                return false;
+        }
+    }
+    batch->Erase('Q');
+    if (nErased > 0)
+        LogPrintf("%s: dropped %u entries of the post-quantum claim index\n", __func__, (unsigned int)nErased);
+    return pblocktree->WriteBatch(*batch, true);
+}
+
 static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const std::map<uint160, unsigned char>& mapPublished)
 {
     CDBBatch batch(*pblocktree);
@@ -4558,7 +4607,11 @@ bool InitBlockIndex(const CChainParams& chainparams)
     // Use the provided setting for -txindex in the new database
     fTxIndex = GetBoolArg("-txindex", DEFAULT_TXINDEX);
     pblocktree->WriteFlag("txindex", fTxIndex);
-    // Claims are indexed from the first block connected, so the index covers the chain.
+    // Claims are indexed from the first block connected, so the index covers the chain, and
+    // what was indexed before is dropped first. The chain state is empty here, on a new
+    // datadir and after -reindex-chainstate alike, and every block is about to be connected.
+    if (!WipePQClaimIndex())
+        return error("%s: failed to clear the post-quantum claim index", __func__);
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
     pblocktree->WriteFlag("pqclaimindex7", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");

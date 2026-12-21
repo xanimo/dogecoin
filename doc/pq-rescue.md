@@ -133,6 +133,14 @@ an index of the HASH160 of every x on chain, with the block that carries it,
 read the same way. the first entry on the chain being checked is the height x
 is on chain at. a key is three entries, one for each form.
 
+both are written as blocks connect and both are dropped when the chain state is
+rebuilt from empty, by -reindex or -reindex-chainstate. reading by ancestry
+keeps out what an abandoned branch left, and not what other rules wrote for a
+block that is still on the chain, which a rebuild would otherwise leave beside
+what the rules now give. the flag that says the index covers the chain is
+renamed whenever what is written changes, and a datadir under an older name is
+refused until its chain state is rebuilt.
+
 ## what it does not do
 
 it does not protect an output whose x is already on chain. no claim for it is
