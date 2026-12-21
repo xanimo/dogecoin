@@ -134,7 +134,9 @@ attacker's fees.
 
 an index of the HASH160 of every x on chain, with the block that carries it,
 read the same way. the first entry on the chain being checked is the height x
-is on chain at. a key is three entries, one for each form.
+is on chain at. a key is three entries, one for each form, in every block that
+pushes it, and six in every block below the height that spends from it, three
+for the push and three for the spend. a key spent from in 20 blocks is 120.
 
 both are written as blocks connect and both are dropped when the chain state is
 rebuilt from empty, by -reindex or -reindex-chainstate. reading by ancestry
