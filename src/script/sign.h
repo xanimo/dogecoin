@@ -140,6 +140,31 @@ void UnserializeFromVector(Stream& s, X&... args)
     }
 }
 
+// The unsigned transaction of a PSBT is in the serialization without witnesses. Where witnesses
+// are allowed the count of inputs is read first as the marker of the witness form, so a
+// transaction with no inputs is not read as itself, and one in the witness form, which BIP174
+// does not allow here, is.
+template<typename Stream, typename... X>
+void SerializeToVectorNoWitness(Stream& s, const X&... args)
+{
+    std::vector<unsigned char> ret;
+    CVectorWriter ss(SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS, ret, 0);
+    SerializeMany(ss, args...);
+    s << ret;
+}
+
+template<typename Stream, typename... X>
+void UnserializeFromVectorNoWitness(Stream& s, X&... args)
+{
+    std::vector<unsigned char> data;
+    s >> data;
+    CDataStream ss(data, SER_NETWORK, PROTOCOL_VERSION | SERIALIZE_TRANSACTION_NO_WITNESS);
+    UnserializeMany(ss, args...);
+    if (!ss.eof()) {
+        throw std::ios_base::failure("Size of value was not the stated size");
+    }
+}
+
 // Deserialize HD keypaths into a map
 template<typename Stream>
 void DeserializeHDKeypaths(Stream& s, const std::vector<unsigned char>& key, std::map<CPubKey, std::vector<uint32_t>>& hd_keypaths)
@@ -556,7 +581,7 @@ struct PartiallySignedTransaction
         SerializeToVector(s, PSBT_GLOBAL_UNSIGNED_TX);
 
         // Write serialized tx to a stream
-        SerializeToVector(s, *tx);
+        SerializeToVectorNoWitness(s, *tx);
 
         // Write the unknown things
         for (auto& entry : unknown) {
@@ -614,7 +639,7 @@ struct PartiallySignedTransaction
                         throw std::ios_base::failure("Global unsigned tx key is more than one byte type");
                     }
                     CMutableTransaction mtx;
-                    UnserializeFromVector(s, mtx);
+                    UnserializeFromVectorNoWitness(s, mtx);
                     tx = std::move(mtx);
                     // Make sure that all scriptSigs and scriptWitnesses are empty
                     for (const CTxIn& txin : tx->vin) {
