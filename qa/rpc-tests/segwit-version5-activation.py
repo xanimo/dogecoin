@@ -36,7 +36,9 @@
 #   version-5 gate directly, and via what the two RPCs report of it: the
 #   template's 'rules' name segwit once it is enforced, as '!segwit' for a
 #   client that asked for the rule and 'segwit' for one that did not, and
-#   getblockchaininfo's softforks give the deployment's status at each stage.
+#   getblockchaininfo's softforks give the deployment's status at each stage,
+#   with the count the status is read from and, once the threshold is met,
+#   the height it was met for and the height the rules apply from.
 #
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -95,6 +97,14 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
     def status(self):
         return [f for f in self.nodes[0].getblockchaininfo()["softforks"] if f["id"] == "segwit"][0]["status"]
 
+    def assert_counted(self, count, met_for=None):
+        # what the status is read from, and once the threshold is met where the rules start
+        f = [f for f in self.nodes[0].getblockchaininfo()["softforks"] if f["id"] == "segwit"][0]
+        assert_equal((f["window"], f["threshold"], f["lock_in"]), (MAJORITY_WINDOW, MAJORITY_ENFORCE, LOCK_IN))
+        assert_equal(f["count"], count)
+        assert_equal(f.get("locked_in_height"), met_for)
+        assert_equal(f.get("active_height"), None if met_for is None else met_for + LOCK_IN)
+
     def assert_segwit_inactive(self, where):
         # fPreSegWit = !IsWitnessEnabled(): pre-activation the template is
         # advertised with pre-segwit block limits and no weight limit at all.
@@ -127,6 +137,7 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), 50)
         self.assert_segwit_inactive("height 50")
         assert_equal(self.status(), "defined")
+        self.assert_counted(0)
         print("height 50 (< start %d): SegWit not active OK" % SEGWIT_START_HEIGHT)
 
         # 2. Every block so far is base-version 5 (-blockversion=5), and only
@@ -138,22 +149,30 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), last_short)
         self.assert_segwit_inactive("height %d" % last_short)
         assert_equal(self.status(), "started")
+        self.assert_counted(MAJORITY_ENFORCE - 1)
         print("height %d (%d v5 blocks from the start height < %d threshold): SegWit not active OK"
               % (last_short, MAJORITY_ENFORCE - 1, MAJORITY_ENFORCE))
 
         # 3. Cross the supermajority threshold: SegWit activates after the
         #    lock-in period and not a block before.
+        #    The threshold is met for the block after the 750th, and the rules
+        #    apply LOCK_IN blocks above that one.
+        met_for = last_short + 2
         node.generate(1)
         assert_equal(self.status(), "locked_in")
+        self.assert_counted(MAJORITY_ENFORCE, met_for)
         node.generate(LOCK_IN - 1)
         self.sync_all()
         self.assert_segwit_inactive("height %d" % node.getblockcount())
         assert_equal(self.status(), "locked_in")
+        self.assert_counted(MAJORITY_ENFORCE + LOCK_IN - 1, met_for)
         node.generate(1)
         self.sync_all()
         height = node.getblockcount()
         assert_equal(height, last_short + 1 + LOCK_IN)
+        assert_equal(height + 1, met_for + LOCK_IN)
         self.assert_segwit_active("height %d" % height)
+        self.assert_counted(MAJORITY_ENFORCE + LOCK_IN, met_for)
         print("height %d (%d v5 blocks from the start height): SegWit ACTIVE OK"
               % (height, MAJORITY_ENFORCE))
 
@@ -206,6 +225,7 @@ class Version5SegwitActivationTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), height + 300)
         assert_equal(node.getblock(node.getbestblockhash())["version"] % 256, 4)
         self.assert_segwit_active("height %d after 300 non-signalling blocks" % (height + 300))
+        self.assert_counted(MAJORITY_WINDOW - 300, met_for)
         print("height %d (last 1000 blocks: 700 v5 < %d threshold): SegWit STILL "
               "active, activation is latched OK" % (height + 300, MAJORITY_ENFORCE))
 

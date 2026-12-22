@@ -3119,9 +3119,35 @@ std::string SegwitDeploymentStatus(const CBlockIndex* pindexPrev, const Consensu
     LOCK(cs_main);
     if (IsSegwitLatched(pindexPrev, params))
         return "locked_in";
-    if (params.nSegwitExpiryHeight > 0 && pindexPrev->nHeight + 1 >= params.nSegwitExpiryHeight)
+    // The threshold was not met for the block after pindexPrev. The block after that is the
+    // last it can be met for, and only while that one is below the expiry height.
+    if (params.nSegwitExpiryHeight > 0 && pindexPrev->nHeight + 2 >= params.nSegwitExpiryHeight)
         return "failed";
     return "started";
+}
+
+void SegwitDeploymentCount(const CBlockIndex* pindexPrev, const Consensus::Params& params, int& nCount, int& nLockedInHeight)
+{
+    LOCK(cs_main);
+    nCount = 0;
+    nLockedInHeight = -1;
+    if (!params.IsSegwitConfigured() || pindexPrev == NULL)
+        return;
+    const CBlockIndex* pCounted = NULL;
+    LadderSuperMajority(params.nSegwitEnforceVersion, pindexPrev, params, params.nSegwitStartHeight, pCounted, nCount);
+    if (!IsSegwitLatched(pindexPrev, params))
+        return;
+    // The latch is inherited and every ancestor has it computed by now, so the first block
+    // that carries it is found by halving. The threshold was met for the block after it.
+    int nLow = 0, nHigh = pindexPrev->nHeight;
+    while (nLow < nHigh) {
+        const int nMid = nLow + (nHigh - nLow) / 2;
+        if (pindexPrev->GetAncestor(nMid)->fSegwitLatched)
+            nHigh = nMid;
+        else
+            nLow = nMid + 1;
+    }
+    nLockedInHeight = nLow + 1;
 }
 
 int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params)
