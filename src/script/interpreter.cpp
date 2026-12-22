@@ -518,8 +518,9 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                     if (memcmp(hashPubKey, &vchCommit[1], sizeof(hashPubKey)) != 0)
                         return set_error(serror, SCRIPT_ERR_PQ_PUBKEY);
 
-                    CScript scriptCode(pbegincodehash, pend);
-                    if (!checker.CheckPQSig(vchCommit[0], vchSig, vchPubKey, scriptCode))
+                    // No OP_CODESEPARATOR has been executed, so the script code is the script,
+                    // and is not copied for each run.
+                    if (!checker.CheckPQSig(vchCommit[0], vchSig, vchPubKey, script))
                         return set_error(serror, SCRIPT_ERR_PQ_SIG);
                 }
                 break;
@@ -1484,10 +1485,30 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
     if (txdata == NULL || !txdata->m_pq_ready)
         return false;
     uint256 sighash;
-    if (!PQSignatureHash(sighash, scriptCode, *txTo, nIn, vchSigIn.back(), *txdata))
+    if (!PQDigest(sighash, scriptCode, vchSigIn.back()))
         return false;
 
     return VerifyPQSignature(alg, vchSigIn, vchPubKey, sighash);
+}
+
+bool TransactionSignatureChecker::PQDigest(uint256& hash_out, const CScript& scriptCode, int nHashType) const
+{
+    const int nOutputType = nHashType & 0x03;
+    if ((nHashType & ~(0x03 | SIGHASH_ANYONECANPAY)) != 0 || nOutputType == 0)
+        return false;
+    const unsigned int n = (nOutputType - 1) + ((nHashType & SIGHASH_ANYONECANPAY) ? 3 : 0);
+
+    if (m_pq_code.size() != scriptCode.size() || memcmp(m_pq_code.data(), scriptCode.data(), scriptCode.size()) != 0) {
+        m_pq_code = scriptCode;
+        m_pq_have = 0;
+    }
+    if (!(m_pq_have & (1 << n))) {
+        if (!PQSignatureHash(m_pq_digest[n], scriptCode, *txTo, nIn, nHashType, *txdata))
+            return false;
+        m_pq_have |= (1 << n);
+    }
+    hash_out = m_pq_digest[n];
+    return true;
 }
 
 bool TransactionSignatureChecker::VerifyPQSignature(unsigned char alg, const vector<unsigned char>& vchSig, const vector<unsigned char>& vchPubKey, const uint256& sighash) const

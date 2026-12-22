@@ -29,6 +29,7 @@
 #include <univalue.h>
 
 #include <limits>
+#include <set>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -759,6 +760,100 @@ BOOST_AUTO_TEST_CASE(digest_vectors)
         BOOST_REQUIRE(PQSignatureHash(hash, scriptCode, tx, 0, v.first, txdata));
         BOOST_CHECK_EQUAL(HexStr(hash.begin(), hash.end()), v.second);
     }
+
+    // and at input 1, where SIGHASH_SINGLE signs the second output. These are from a second
+    // implementation of the digest, which gives the six above for input 0.
+    const std::pair<int, const char*> second[] = {
+        {0x01, "482562cfce9acf694b6592e04dc071573527afa3db34adb63a4c7f7ec552a0d9"},
+        {0x02, "65aa2f8b0a627b7b21f1c8ff12217a7693f7584a3c4de0a456583b39f9bd1e4a"},
+        {0x03, "ef9dae583f31fec63c75c0617fec81bcff549244e3f76bc1905632cbd22e4225"},
+        {0x81, "a22e836f5e79eec8ebcb55aef88cf569ac97f98769042c3811da25aa9d4ba074"},
+        {0x82, "38d634220881551be27caa27e90f75e96bacf853409ede02234670ae634b329c"},
+        {0x83, "109c71b75f6a607b85f3ae075834b380fd0534f1fec0fe6aac637ee51f6e730f"},
+    };
+    for (const std::pair<int, const char*>& v : second) {
+        uint256 hash;
+        BOOST_REQUIRE(PQSignatureHash(hash, scriptCode, tx, 1, v.first, txdata));
+        BOOST_CHECK_EQUAL(HexStr(hash.begin(), hash.end()), v.second);
+    }
+}
+
+// A script can run the opcode again on what the stack holds, as often as its opcode limit
+// allows, and the checker takes each digest of an input once. Every run is still given the
+// digest of its own hash type and its own script code, in whatever order they are asked for.
+BOOST_AUTO_TEST_CASE(a_digest_is_taken_once_for_an_input)
+{
+    // records the digest each verification is given, and verifies nothing
+    struct Recording : public TransactionSignatureChecker {
+        mutable std::vector<uint256> seen;
+        Recording(const CTransaction* tx, unsigned int n, const PrecomputedTransactionData& d) : TransactionSignatureChecker(tx, n, AMOUNT, d) {}
+        bool VerifyPQSignature(unsigned char, const valtype&, const valtype&, const uint256& sighash) const
+        {
+            seen.push_back(sighash);
+            return true;
+        }
+    };
+
+    PQSpend s;
+    s.tx.vin.push_back(CTxIn(COutPoint(uint256S("02"), 0)));
+    s.others.push_back(CTxOut(5 * COIN, CScript() << OP_TRUE));
+    s.tx.vout.push_back(CTxOut(2 * COIN, CScript() << OP_2));
+    const CTransaction ctx(s.tx);
+    PrecomputedTransactionData txdata(ctx);
+    txdata.InitPQ(ctx, s.SpentOutputs());
+
+    const CScript other = CScript() << OP_1 << OP_CHECKSIGPQVERIFY;
+    const valtype pubkey = s.key.GetPubKey();
+    valtype sig(PQ_FALCON512_SIG_SIZE + 1, 0);
+    const int types[] = {0x01, 0x02, 0x03, 0x81, 0x82, 0x83};
+
+    for (unsigned int nIn = 0; nIn < 2; nIn++) {
+        // each hash type under one script, the six again in the other order, another script,
+        // then the two scripts in turn
+        std::vector<std::pair<const CScript*, int> > asks;
+        for (int t : types) asks.push_back(std::make_pair(&s.redeemScript, t));
+        for (int i = 5; i >= 0; i--) asks.push_back(std::make_pair(&s.redeemScript, types[i]));
+        for (int t : types) asks.push_back(std::make_pair(&other, t));
+        for (int t : types) {
+            asks.push_back(std::make_pair(&s.redeemScript, t));
+            asks.push_back(std::make_pair(&other, t));
+            asks.push_back(std::make_pair(&other, t));
+        }
+
+        Recording checker(&ctx, nIn, txdata);
+        std::vector<uint256> expected;
+        for (const std::pair<const CScript*, int>& ask : asks) {
+            sig.back() = (unsigned char)ask.second;
+            BOOST_REQUIRE(checker.CheckPQSig(PQ_ALG_FALCON512, sig, pubkey, *ask.first));
+            uint256 hash;
+            BOOST_REQUIRE(PQSignatureHash(hash, *ask.first, ctx, nIn, ask.second, txdata));
+            expected.push_back(hash);
+        }
+        BOOST_CHECK_EQUAL(expected.size(), 36U);
+        BOOST_CHECK(checker.seen == expected);
+        BOOST_CHECK_EQUAL(std::set<uint256>(expected.begin(), expected.end()).size(), 12U);
+
+        // a hash type outside the six has no digest, with the six held
+        for (int bad : {0x00, 0x04, 0x41, 0x84, 0xff}) {
+            sig.back() = (unsigned char)bad;
+            BOOST_CHECK(!checker.CheckPQSig(PQ_ALG_FALCON512, sig, pubkey, s.redeemScript));
+        }
+        BOOST_CHECK_EQUAL(checker.seen.size(), 36U);
+    }
+
+    // SINGLE at an input with no output has no digest each time it is asked for, and the
+    // digest of another hash type is not given in its place
+    CMutableTransaction mtx(s.tx);
+    mtx.vout.resize(1);
+    const CTransaction one(mtx);
+    PrecomputedTransactionData onedata(one);
+    onedata.InitPQ(one, s.SpentOutputs());
+    Recording checker(&one, 1, onedata);
+    for (int t : {0x03, 0x01, 0x03, 0x83, 0x81, 0x83}) {
+        sig.back() = (unsigned char)t;
+        BOOST_CHECK_EQUAL(checker.CheckPQSig(PQ_ALG_FALCON512, sig, pubkey, s.redeemScript), (t & 3) != 3);
+    }
+    BOOST_CHECK_EQUAL(checker.seen.size(), 2U);
 }
 
 BOOST_AUTO_TEST_CASE(two_checks)

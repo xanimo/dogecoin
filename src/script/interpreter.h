@@ -195,14 +195,23 @@ private:
     const CAmount amount;
     const PrecomputedTransactionData* txdata;
 
+    // The digests OP_CHECKSIGPQVERIFY has taken for this input, one for each hash type, and
+    // the script code they are of. The opcode leaves the stack as it was, so a script can run
+    // it on one signature as often as its opcode limit allows, and every run of a script
+    // signs one of the same six digests. Each is computed once and not once a run.
+    mutable CScript m_pq_code;
+    mutable uint256 m_pq_digest[6];
+    mutable unsigned char m_pq_have;
+    bool PQDigest(uint256& hash_out, const CScript& scriptCode, int nHashType) const;
+
 protected:
     virtual bool VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
     /** vchSig is a signature of the algorithm's size, followed by the hash type byte */
     virtual bool VerifyPQSignature(unsigned char alg, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey, const uint256& sighash) const;
 
 public:
-    TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(NULL) {}
-    TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
+    TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(NULL), m_pq_have(0) {}
+    TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(&txdataIn), m_pq_have(0) {}
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const;
     bool CheckPQSig(unsigned char alg, const std::vector<unsigned char>& vchSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode) const;
     bool CheckLockTime(const CScriptNum& nLockTime) const;
