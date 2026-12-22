@@ -4021,12 +4021,12 @@ bool RewindBlockIndex(const CChainParams& params)
 {
     LOCK(cs_main);
 
-    // Dogecoin: SegWit is permanently disabled (see IsWitnessEnabled above),
-    // so every branch below - which exists only to re-validate blocks whose
-    // witness deployment status changed - is unreachable, and the closing
-    // mapBlockIndex scan just rebuilds setBlockIndexCandidates redundantly
-    // (LoadBlockIndexDB already built it). Skip the whole O(chain height)
-    // pass on every startup because it can never do anything.
+    // Until the rules hold for the block after the tip no block on this chain
+    // was stored under them, so there is nothing to fetch again and the pass
+    // over the chain is skipped. From then on it runs at every start: a node
+    // that followed the chain without the rules holds the blocks from the
+    // first one they hold for without their witnesses, and is taken back to
+    // the block before it to fetch them again from a peer that has them.
     if (!IsWitnessEnabled(chainActive.Tip(), params.GetConsensus(chainActive.Height()))) {
         return true;
     }
