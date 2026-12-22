@@ -3453,8 +3453,11 @@ bool FillPSBT(const CWallet* pwallet, PartiallySignedTransaction& psbtx, const C
         }
 
         // Keep the non-witness UTXO, which proves the amount to the next signer, and drop the
-        // witness one where the input is not a witness input
-        if (!sigdata.witness) {
+        // witness one where the input is not a witness input. An input that carries a witness
+        // script or a final witness keeps it: those fields with no witness UTXO are a PSBT no
+        // reader takes, this one included, and an input whose scripts do not match is left
+        // unsigned with them still in it.
+        if (!sigdata.witness && input.witness_script.empty() && input.final_script_witness.IsNull()) {
             input.witness_utxo.SetNull();
         }
 
