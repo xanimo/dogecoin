@@ -297,7 +297,7 @@ BOOST_AUTO_TEST_CASE(a_body_with_no_kernel_stealth_excess_is_refused_where_it_co
     const bool ownerSeesIt = mw::wallet::Stealth::IsMine(moved, k.scan, k.addr.spend);
 
     // with the address as well, the shared secret and so the blind
-    const mw::BlindingFactor blind = mw::Pedersen::BlindSwitch(mw::BlindingFactor(mw::Keys::ECDH(leaked, k.addr.scan).vec()), value);
+    const mw::BlindingFactor blind = mw::Pedersen::BlindSwitch(mw::wallet::Stealth::ToBlind(mw::Keys::ECDH(leaked, k.addr.scan)), value);
     const bool opened = (mw::Pedersen::Commit(value, blind) == out.GetCommitment());
 
     mw::MWEBState seed;

@@ -884,14 +884,52 @@ BOOST_AUTO_TEST_CASE(mweb_stealth_output_is_a_switch_commitment)
         mw::Keys::PublicKeyFrom(scanKey), mw::Keys::PublicKeyFrom(spendKey) };
     const mw::wallet::StealthResult sent = mw::wallet::Stealth::Send(addr, 500, ephemeral);
 
-    // the blind before the switch, which both sides have from the shared secret
-    const mw::BlindingFactor raw(mw::Keys::ECDH(ephemeral, addr.scan).vec());
-    BOOST_CHECK(raw == mw::BlindingFactor(mw::Keys::ECDH(scanKey, sent.output.GetSenderPubKey()).vec()));
+    // the blind before the switch, which both sides derive from the shared secret
+    const mw::BlindingFactor raw = mw::wallet::Stealth::ToBlind(mw::Keys::ECDH(ephemeral, addr.scan));
+    BOOST_CHECK(raw == mw::wallet::Stealth::ToBlind(mw::Keys::ECDH(scanKey, sent.output.GetSenderPubKey())));
     BOOST_CHECK(sent.blind == mw::Pedersen::BlindSwitch(raw, 500));
     BOOST_CHECK(sent.blind != mw::Pedersen::BlindSwitch(raw, 501));
     BOOST_CHECK(mw::Pedersen::Commit(500, sent.blind) == sent.output.GetCommitment());
     BOOST_CHECK(mw::Pedersen::Commit(500, raw) != sent.output.GetCommitment());
     BOOST_CHECK(mw::wallet::Stealth::RecoverBlind(sent.output, scanKey) == sent.blind);
+}
+
+// MWEB: what opens an output does not show whose it is. The blind before the switch is what an
+// owner shows with the amount to open a switch commitment. Were it the shared secret, whoever
+// saw an opening could derive the key tweak and take it from the output's key, which leaves
+// the public spend key of the address: the same key for every output that address is paid.
+BOOST_AUTO_TEST_CASE(mweb_opening_an_output_does_not_show_whose_it_is)
+{
+    auto sk = [](uint8_t b) { return mw::SecretKey(std::vector<uint8_t>(32, b)); };
+    const mw::SecretKey scanKey = sk(0x11), spendKey = sk(0x22);
+    const mw::PublicKey spendPub = mw::Keys::PublicKeyFrom(spendKey);
+    const mw::wallet::StealthAddress addr{ mw::Keys::PublicKeyFrom(scanKey), spendPub };
+
+    // the tweak as the wallet derives it from a secret, and the key an output would have
+    // were that secret the one its tweak came from
+    auto key_under = [&](const std::vector<uint8_t>& secret) {
+        CHashWriter ss(SER_GETHASH, 0);
+        ss.write(reinterpret_cast<const char*>(secret.data()), secret.size());
+        ss << static_cast<uint8_t>('T');
+        const uint256 h = ss.GetHash();
+        return mw::Keys::AddPublicKeys(spendPub, mw::Keys::PublicKeyFrom(mw::SecretKey(std::vector<uint8_t>(h.begin(), h.end()))));
+    };
+
+    for (uint8_t e : {0x33, 0x34, 0x35}) {
+        const uint64_t value = 700 + e;
+        const mw::wallet::StealthResult sent = mw::wallet::Stealth::Send(addr, value, sk(e));
+        const mw::SecretKey shared = mw::Keys::ECDH(scanKey, sent.output.GetSenderPubKey());
+        const mw::BlindingFactor opening = mw::wallet::Stealth::ToBlind(shared);
+
+        // the amount with the opening opens the commitment
+        BOOST_CHECK(mw::Pedersen::Commit(value, mw::Pedersen::BlindSwitch(opening, value)) == sent.output.GetCommitment());
+        // the shared secret gives the output's key from the address's, which is how the
+        // owner finds the output
+        BOOST_CHECK(key_under(shared.vec()) == sent.output.GetReceiverPubKey());
+        // and the opening does not
+        BOOST_CHECK(opening.vec() != shared.vec());
+        BOOST_CHECK(key_under(opening.vec()) != sent.output.GetReceiverPubKey());
+    }
 }
 
 // MWEB: the amount in an output's message is the sender's word. The sender signs the message

@@ -124,11 +124,21 @@ public:
         return Keys::AddSecretKeys(spendKey, Tweak(shared));
     }
 
-private:
-    static BlindingFactor ToBlind(const SecretKey& s)
+    // The blind before the switch, x of the wallet rule: a hash of the shared secret under
+    // its own tag, as the key tweak, the amount mask and the view tag each are. It is what an
+    // owner would show to open the output. Were it the shared secret itself, whoever saw an
+    // opening could derive the tweak, take it from the output's key, and be left with the
+    // public spend key of the address the output was paid to.
+    static BlindingFactor ToBlind(const SecretKey& shared)
     {
-        return BlindingFactor(std::vector<uint8_t>(s.data(), s.data() + SecretKey::SIZE));
+        CHashWriter ss(SER_GETHASH, 0);
+        ss.write(reinterpret_cast<const char*>(shared.data()), SecretKey::SIZE);
+        ss << static_cast<uint8_t>('B');
+        const uint256 h = ss.GetHash();
+        return BlindingFactor(std::vector<uint8_t>(h.begin(), h.end()));
     }
+
+private:
 
     // Domain-separated scalar derived from the shared secret, used to offset the
     // recipient's spend key into a fresh one-time key per output.
