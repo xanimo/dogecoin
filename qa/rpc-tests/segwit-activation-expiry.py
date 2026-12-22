@@ -42,6 +42,9 @@ class ActivationExpiryTest(BitcoinTestFramework):
         forks = self.nodes[n].getblockchaininfo()["softforks"]
         return any(f.get("id") == "mweb" and f.get("status") == "active" for f in forks)
 
+    def status(self, n):
+        return [f for f in self.nodes[n].getblockchaininfo()["softforks"] if f["id"] == "segwit"][0]["status"]
+
     def signal_from(self, n, height):
         # version 4 up to height, then the threshold of version 6 and no more
         peer = n + 1
@@ -51,7 +54,9 @@ class ActivationExpiryTest(BitcoinTestFramework):
         stop_node(self.nodes[n], n)
         self.nodes[n] = start_node(n, self.options.tmpdir, ["-blockversion=6"])
         connect_nodes_bi(self.nodes, n, peer)
-        self.nodes[n].generate(MAJORITY_ENFORCE)
+        self.nodes[n].generate(MAJORITY_ENFORCE - 1)
+        self.one_short = self.status(n)
+        self.nodes[n].generate(1)
         sync_blocks([self.nodes[n], self.nodes[peer]])
         tip = self.nodes[n].getblockcount()
         # nothing applies before the lock-in period ends
@@ -65,10 +70,17 @@ class ActivationExpiryTest(BitcoinTestFramework):
         tip = self.signal_from(0, EXPIRY_HEIGHT - 2 - MAJORITY_ENFORCE)
         assert_equal(tip + 1, EXPIRY_HEIGHT - 1)
         assert self.segwit_active(0)
+        # one block short it could still be met, for the last height below the expiry height
+        assert_equal(self.one_short, "started")
+        assert_equal(self.status(0), "active")
 
         tip = self.signal_from(2, EXPIRY_HEIGHT - 1 - MAJORITY_ENFORCE)
         assert_equal(tip + 1, EXPIRY_HEIGHT)
         assert not self.segwit_active(2)
+        # one block short here it had already failed: the block that would meet it is the
+        # one at the expiry height, and it is not below it
+        assert_equal(self.one_short, "failed")
+        assert_equal(self.status(2), "failed")
 
         # past the expiry height the first stays active and the second inactive,
         # with the threshold still met in both windows
@@ -77,6 +89,7 @@ class ActivationExpiryTest(BitcoinTestFramework):
             sync_blocks([self.nodes[n], self.nodes[n + 1]])
         assert self.segwit_active(0)
         assert not self.segwit_active(2)
+        assert_equal((self.status(0), self.status(2)), ("active", "failed"))
         # MWEB expires later and its own threshold is met on both, and it needs SegWit
         assert self.mweb_active(0)
         assert not self.mweb_active(2)

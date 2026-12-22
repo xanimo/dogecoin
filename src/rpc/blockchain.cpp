@@ -1198,6 +1198,18 @@ static UniValue SegwitSoftForkDesc(CBlockIndex* tip, const Consensus::Params& co
     rv.pushKV("start_height", consensusParams.nSegwitStartHeight);
     rv.pushKV("expiry_height", consensusParams.nSegwitExpiryHeight);
     rv.pushKV("enforce_version", consensusParams.nSegwitEnforceVersion);
+    // What the status is read from, so that it can be seen coming, and once the threshold is
+    // met the height the rules apply from, which is what the lock-in period is waited out for.
+    int nCount, nLockedInHeight;
+    SegwitDeploymentCount(tip, consensusParams, nCount, nLockedInHeight);
+    rv.pushKV("window", consensusParams.nMajorityWindow);
+    rv.pushKV("threshold", (int)consensusParams.nDeploymentThreshold);
+    rv.pushKV("count", nCount);
+    rv.pushKV("lock_in", consensusParams.nDeploymentLockIn);
+    if (nLockedInHeight >= 0) {
+        rv.pushKV("locked_in_height", nLockedInHeight);
+        rv.pushKV("active_height", nLockedInHeight + consensusParams.nDeploymentLockIn);
+    }
     return rv;
 }
 
@@ -1245,7 +1257,13 @@ UniValue getblockchaininfo(const JSONRPCRequest& request)
             "        \"status\": \"xxxx\",    (string) one of \"disabled\", \"defined\", \"started\", \"locked_in\", \"active\", \"failed\"\n"
             "        \"start_height\": xx,  (numeric) the first height counted\n"
             "        \"expiry_height\": xx, (numeric) the height from which it no longer locks in, 0 for none\n"
-            "        \"enforce_version\": xx (numeric) the base version that signals\n"
+            "        \"enforce_version\": xx, (numeric) the base version that signals\n"
+            "        \"window\": xx,        (numeric) the number of blocks counted over\n"
+            "        \"threshold\": xx,     (numeric) the number of them that have to signal\n"
+            "        \"count\": xx,         (numeric) the number that signal in the window ending at the tip\n"
+            "        \"lock_in\": xx,       (numeric) blocks between the threshold being met and the rules applying\n"
+            "        \"locked_in_height\": xx, (numeric) the first height the threshold was met for (once it has been)\n"
+            "        \"active_height\": xx  (numeric) the first height the rules apply to (once it has been)\n"
             "     }\n"
             "  ],\n"
             "  \"bip9_softforks\": {          (object) status of BIP9 softforks in progress\n"

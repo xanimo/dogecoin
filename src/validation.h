@@ -535,6 +535,10 @@ bool ReconcileMWEBState(const CChainParams& chainparams);
 /** Where SegWit's deployment stands for the block after pindexPrev: disabled, defined, started, locked_in, active or failed. */
 std::string SegwitDeploymentStatus(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 
+/** What that status is read from: the signalling blocks in the window ending at pindexPrev and,
+ *  once the threshold has been met, the first height it was met for, which is -1 until then. */
+void SegwitDeploymentCount(const CBlockIndex* pindexPrev, const Consensus::Params& params, int& nCount, int& nLockedInHeight);
+
 /** The base version of a created block: the highest rung that has locked in or still can, or 4. */
 int32_t DeploymentSignalVersion(const CBlockIndex* pindexPrev, const Consensus::Params& params, bool fSignalMweb);
 
