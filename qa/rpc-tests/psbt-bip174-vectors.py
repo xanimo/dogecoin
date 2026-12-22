@@ -12,6 +12,12 @@
 #
 # The creator vector is left out. It pays two bech32 addresses, which this tree cannot
 # encode, and gives its outputs as an array where createpsbt here takes an object.
+#
+# data/rpc_psbt.json is the vectors as BIP174 had them when Bitcoin Core first read PSBTs: five
+# invalid and five valid. data/psbt-bip174.json is the BIP's list as it is now, twenty invalid,
+# ten valid and four that a signer is to refuse, with four invalid ones of this branch's own:
+# a derivation path whose length is not a whole number of elements, one of no length, and a
+# last output map and a global map without their separators.
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
@@ -49,6 +55,27 @@ class PSBTVectorsTest(BitcoinTestFramework):
             assert_equal(self.nodes[2].finalizepsbt(extractor['extract'], True)['hex'], extractor['result'])
         print("BIP174 vectors: %d invalid refused, %d valid decoded, %d signed, %d combined, %d finalised, %d extracted" % (
             len(d['invalid']), len(d['valid']), len(d['signer']), len(d['combiner']), len(d['finalizer']), len(d['extractor'])))
+
+        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data/psbt-bip174.json'), encoding='utf-8') as f:
+            b = json.load(f)
+        for case in b['invalid'] + b['invalid_own']:
+            assert_raises_jsonrpc(-22, "TX decode failed", self.nodes[0].decodepsbt, case['psbt'])
+        for case in b['valid']:
+            self.nodes[0].decodepsbt(case['psbt'])
+
+        # Nodes 0 and 1 hold every key the BIP signs with. The input each of these cases is about
+        # comes back as it went in, with no signature added and no final script, in a PSBT that
+        # is not complete and that reads back.
+        def signatures(psbt, n):
+            inp = self.nodes[2].decodepsbt(psbt)['inputs'][n]
+            return sorted(inp.get('partial_signatures', {})), 'final_scriptSig' in inp or 'final_scriptwitness' in inp
+        for case in b['signer_refuses']:
+            for node in self.nodes[:2]:
+                out = node.walletprocesspsbt(case['psbt'])
+                assert not out['complete']
+                assert_equal(signatures(out['psbt'], case['input']), signatures(case['psbt'], case['input']))
+        print("BIP174 as it is now: %d invalid refused and %d of this branch's own, %d valid decoded, %d left unsigned" % (
+            len(b['invalid']), len(b['invalid_own']), len(b['valid']), len(b['signer_refuses'])))
 
 
 if __name__ == '__main__':
