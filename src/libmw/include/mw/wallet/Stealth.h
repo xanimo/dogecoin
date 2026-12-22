@@ -101,6 +101,21 @@ public:
         return Pedersen::BlindSwitch(ToBlind(shared), output.GetOutputMessage().GetMaskedValue() ^ ValueMask(shared));
     }
 
+    // Recipient: the amount and the blind of an output that IsMine, and whether the
+    // output's commitment is the one they open. The amount is what the sender wrote in
+    // the message and nothing in consensus compares it with the commitment, so until
+    // this has been checked a coin is worth whatever its sender says.
+    static bool Open(const Output& output, const SecretKey& scanKey, uint64_t& value, BlindingFactor& blind)
+    {
+        try {
+            value = RecoverValue(output, scanKey);
+            blind = RecoverBlind(output, scanKey);
+            return Pedersen::Commit(value, blind) == output.GetCommitment();
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+
     // Recipient: the private key that authorizes spending this output
     // (spendKey + tweak), whose public key is the output's one-time key.
     static SecretKey RecoverSpendKey(const Output& output, const SecretKey& scanKey, const SecretKey& spendKey)

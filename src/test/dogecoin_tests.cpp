@@ -894,6 +894,49 @@ BOOST_AUTO_TEST_CASE(mweb_stealth_output_is_a_switch_commitment)
     BOOST_CHECK(mw::wallet::Stealth::RecoverBlind(sent.output, scanKey) == sent.blind);
 }
 
+// MWEB: the amount in an output's message is the sender's word. The sender signs the message
+// and consensus compares it with nothing, so an output can commit to 5 and say 5,000,000,000,000.
+// The receiver opens the commitment before it counts the output as a coin.
+BOOST_AUTO_TEST_CASE(mweb_a_coin_is_an_output_whose_commitment_opens)
+{
+    auto sk = [](uint8_t b) { return mw::SecretKey(std::vector<uint8_t>(32, b)); };
+    const mw::SecretKey scanKey = sk(0x11), spendKey = sk(0x22), ephemeral = sk(0x33);
+    const mw::PublicKey spendPub = mw::Keys::PublicKeyFrom(spendKey);
+    const mw::wallet::StealthAddress addr{ mw::Keys::PublicKeyFrom(scanKey), spendPub };
+
+    // two outputs from one ephemeral key have one shared secret, so one key and one mask
+    const uint64_t held = 5, said = 5000000000000ULL;
+    const mw::wallet::StealthResult honest = mw::wallet::Stealth::Send(addr, held, ephemeral);
+    const mw::wallet::StealthResult other = mw::wallet::Stealth::Send(addr, said, ephemeral);
+    BOOST_REQUIRE(honest.output.GetReceiverPubKey() == other.output.GetReceiverPubKey());
+
+    // the commitment and range proof of the first under the message of the second, signed
+    // by the sender as every output is
+    const mw::Output unsigned_out(honest.output.GetCommitment(), honest.output.GetSenderPubKey(),
+                                  honest.output.GetReceiverPubKey(), other.output.GetOutputMessage(),
+                                  honest.output.GetRangeProof(), mw::Signature());
+    const mw::Output lying(honest.output.GetCommitment(), honest.output.GetSenderPubKey(),
+                           honest.output.GetReceiverPubKey(), other.output.GetOutputMessage(),
+                           honest.output.GetRangeProof(),
+                           mw::Schnorr::Sign(ephemeral, unsigned_out.GetSignatureMessage().data()));
+
+    // what consensus checks of an output holds: the sender's signature and the range proof
+    BOOST_CHECK(mw::Schnorr::Verify(lying.GetSignature(), lying.GetSenderPubKey(), lying.GetSignatureMessage().data()));
+    BOOST_CHECK(mw::Bulletproof::Verify(*lying.GetRangeProof(), lying.GetCommitment()));
+
+    // it is addressed to the wallet and its message says the larger amount
+    BOOST_CHECK(mw::wallet::Stealth::IsMine(lying, scanKey, spendPub));
+    BOOST_CHECK_EQUAL(mw::wallet::Stealth::RecoverValue(lying, scanKey), said);
+
+    // and it does not open, where the honest one does
+    uint64_t value = 0;
+    mw::BlindingFactor blind;
+    BOOST_CHECK(!mw::wallet::Stealth::Open(lying, scanKey, value, blind));
+    BOOST_CHECK(mw::wallet::Stealth::Open(honest.output, scanKey, value, blind));
+    BOOST_CHECK_EQUAL(value, held);
+    BOOST_CHECK(blind == honest.blind);
+}
+
 // MWEB: the full wallet lifecycle -- a coin received via a stealth payment can
 // be recovered and re-spent in a valid transaction.
 BOOST_AUTO_TEST_CASE(mweb_stealth_receive_and_spend)

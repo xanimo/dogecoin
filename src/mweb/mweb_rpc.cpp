@@ -74,8 +74,12 @@ static std::vector<MWEBWalletCoin> ScanMWEBCoins()
     const std::vector<mw::Output> utxos = g_mweb_state->GetUTXOs(0, /*max_count=*/1000000);
     for (const mw::Output& o : utxos) {
         if (!mw::wallet::Stealth::IsMine(o, scanKey, spendPub)) continue;
-        const uint64_t value = mw::wallet::Stealth::RecoverValue(o, scanKey);
-        const mw::BlindingFactor blind = mw::wallet::Stealth::RecoverBlind(o, scanKey);
+        // An output addressed to this wallet is a coin only if its commitment opens to the
+        // amount its message carries. One that does not cannot be spent, and counted as a
+        // coin it is worth what its sender wrote and is selected ahead of coins that are.
+        uint64_t value = 0;
+        mw::BlindingFactor blind;
+        if (!mw::wallet::Stealth::Open(o, scanKey, value, blind)) continue;
         // One-time private key for this output: spendKey + tweak. Its public key
         // is the output's receiver key, so a spend signed with it proves ownership.
         const mw::SecretKey oneTimeKey = mw::wallet::Stealth::RecoverSpendKey(o, scanKey, spendKey);
