@@ -12,6 +12,7 @@
 #include <mw/crypto/Bulletproof.h>
 #include <mw/crypto/Schnorr.h>
 
+#include <crypto/common.h>
 #include <hash.h>
 #include <uint256.h>
 
@@ -158,10 +159,9 @@ private:
         CHashWriter ss(SER_GETHASH, 0);
         ss.write(reinterpret_cast<const char*>(shared.data()), SecretKey::SIZE);
         ss << static_cast<uint8_t>('V');
+        // the first eight bytes of the hash as a little-endian number, on any machine
         const uint256 h = ss.GetHash();
-        uint64_t mask = 0;
-        memcpy(&mask, h.begin(), sizeof(mask));
-        return mask;
+        return ReadLE64(h.begin());
     }
 
     // One-byte scanning quick-reject tag derived from the shared secret.

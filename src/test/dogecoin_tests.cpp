@@ -878,6 +878,12 @@ BOOST_AUTO_TEST_CASE(mweb_stealth_output_is_a_switch_commitment)
                 blind("0ff8a33180a91d314dea4fc1e148be79c4cde5d7178ee06ef3c8534d80eb47c3"));
     BOOST_CHECK(mw::Pedersen::BlindSwitch(blind(std::string(63, '0') + "1"), 0) ==
                 blind("da4ae30c2e534b4307c4813a5cb2bc39c3134e9ec3b4d89f0a54972c17fdabd1"));
+    // the largest amount, a commitment that serializes with 09 and an xJ with 03: 5G + H and
+    // 2G + (2^64 - 1)H, from the same separate implementation
+    BOOST_CHECK(mw::Pedersen::BlindSwitch(blind(std::string(63, '0') + "5"), 1) ==
+                blind("0fb0b308ec32e4d3ba20901540cd9341f8b5a242bf15376c2e3c2506d1997046"));
+    BOOST_CHECK(mw::Pedersen::BlindSwitch(blind(std::string(63, '0') + "2"), std::numeric_limits<uint64_t>::max()) ==
+                blind("542a4b39de33ff77f83cead60531f9a2c20c9dfc8a59404ea581818ea8315303"));
 
     const mw::SecretKey scanKey = sk(0x11), spendKey = sk(0x22), ephemeral = sk(0x33);
     const mw::wallet::StealthAddress addr{
