@@ -127,6 +127,7 @@ testScripts = [
     'mweb-refused-spend.py',
     'mweb-rangeproof-refused.py',
     'mweb-scratch-race.py',
+    'mweb-getutxos.py',
     'mweb-restart.py',
     'witness-check-lifetime.py',
     'witness-mined.py',

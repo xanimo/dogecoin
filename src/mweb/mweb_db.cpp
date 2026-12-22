@@ -85,32 +85,40 @@ bool CMWEBStateDB::CheckInput(const mw::Input& input) const
     return true;
 }
 
-std::vector<mw::Output> CMWEBStateDB::GetUTXOs(uint64_t start_index, uint64_t max_count)
+std::vector<mw::Output> CMWEBStateDB::GetUTXOs(uint64_t start_index, uint64_t max_count, uint64_t max_bytes)
 {
+    // The unspent outputs at leaf start_index and above, in the order of their leaves. The leaf
+    // set says which leaves are unspent and the log gives the output at a leaf, so a call costs
+    // what it returns. This walked the table of outputs from its first entry and counted to
+    // start_index, for every call: a peer's getmwebutxos that began past the end read every
+    // output the node held and was answered with none.
     std::vector<mw::Output> results;
-
-    std::unique_ptr<CDBIterator> pcursor(db.NewIterator());
-    // Seek to the beginning of UTXO entries
-    std::pair<char, mw::Hash> seekKey(MWEBDBKeys::UTXO, mw::Hash());
-    pcursor->Seek(seekKey);
-
-    uint64_t index = 0;
-    while (pcursor->Valid() && results.size() < max_count) {
-        std::pair<char, mw::Hash> key;
-        if (!pcursor->GetKey(key) || key.first != MWEBDBKeys::UTXO)
-            break;
-
-        if (index >= start_index) {
+    const std::vector<uint8_t>& bits = m_state.GetLeafsetBytes();
+    const uint64_t nLeaves = m_state.NumOutputs();
+    uint64_t leaf = start_index;
+    uint64_t nBytes = 0;
+    while (leaf < nLeaves && results.size() < max_count) {
+        if (leaf / 8 >= bits.size())
+            break; // every leaf from here is spent
+        if (leaf % 8 == 0 && bits[leaf / 8] == 0) {
+            leaf += 8; // eight spent leaves
+            continue;
+        }
+        if (m_state.IsUnspent(leaf)) {
+            mw::Hash id;
             mw::Output output;
-            if (pcursor->GetValue(output)) {
+            if (db.Read(std::make_pair(MWEBDBKeys::OUTPUT_LOG, leaf), id) &&
+                db.Read(std::make_pair(MWEBDBKeys::UTXO, id), output)) {
+                // the first is given whatever its size, so that a caller always moves on
+                const uint64_t nSize = ::GetSerializeSize(output, SER_NETWORK, PROTOCOL_VERSION);
+                if (!results.empty() && (nSize > max_bytes || nBytes > max_bytes - nSize))
+                    break;
+                nBytes += nSize;
                 results.push_back(output);
             }
         }
-
-        ++index;
-        pcursor->Next();
+        ++leaf;
     }
-
     return results;
 }
 

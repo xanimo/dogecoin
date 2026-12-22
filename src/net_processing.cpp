@@ -1083,6 +1083,35 @@ static void RelayAddress(const CAddress& addr, bool fReachable, CConnman& connma
     connman.ForEachNodeThen(std::move(sortfunc), std::move(pushfunc));
 }
 
+/** The most outputs one getmwebutxos is answered with, as in Litecoin. */
+static const uint64_t MAX_REQUESTED_MWEB_UTXOS = 4096;
+/** And the most bytes of them. An output with no extra data is 892 bytes and 4096 of those
+ *  fit a message, but one may carry data of any length a block has room for, and a reply
+ *  longer than a message is built, queued and then refused by the peer it was built for. */
+static const uint64_t MAX_MWEB_UTXOS_BYTES = MAX_PROTOCOL_MESSAGE_LENGTH - 1000;
+/** What the node answers of getmwebutxos and of leaf set requests, from all peers together: a
+ *  burst of this many and then one every two seconds, as in Litecoin. A request is tens of bytes
+ *  and its answer can be megabytes, and it is answered on the thread every peer's messages are. */
+static const double MWEB_SERVE_MAX_TOKENS = 32.0;
+static const double MWEB_SERVE_REFILL_PER_SECOND = 0.5;
+
+static bool AllowMWEBServe(CNode* pfrom)
+{
+    AssertLockHeld(cs_main);
+    if (pfrom->fWhitelisted)
+        return true;
+    // one allowance for the node and not one a peer, so that reconnecting does not refill it
+    static double tokens = MWEB_SERVE_MAX_TOKENS;
+    static int64_t nLast = GetTimeMicros();
+    const int64_t nNow = GetTimeMicros();
+    tokens = std::min(MWEB_SERVE_MAX_TOKENS, tokens + std::max<int64_t>(nNow - nLast, 0) / 1000000.0 * MWEB_SERVE_REFILL_PER_SECOND);
+    nLast = nNow;
+    if (tokens < 1.0)
+        return false;
+    tokens -= 1.0;
+    return true;
+}
+
 void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParams, CConnman& connman, const std::atomic<bool>& interruptMsgProc)
 {
     std::deque<CInv>::iterator it = pfrom->vRecvGetData.begin();
@@ -1183,13 +1212,19 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                         // set that GETMWEBUTXOS returns, so it is the leafset as of the
                         // tip (the MWEB state DB keeps only the current state, not a
                         // per-block history).
-                        std::vector<uint8_t> leafset_bitmap;
-                        if (g_mweb_state) {
-                            leafset_bitmap = g_mweb_state->State().GetLeafsetBytes();
+                        // A bit for every output there has ever been, copied for each
+                        // request, so it is under the same allowance as getmwebutxos.
+                        if (!AllowMWEBServe(pfrom)) {
+                            LogPrint("mweb", "Rate-limiting MWEB leafset request from peer=%d\n", pfrom->id);
+                        } else {
+                            std::vector<uint8_t> leafset_bitmap;
+                            if (g_mweb_state) {
+                                leafset_bitmap = g_mweb_state->State().GetLeafsetBytes();
+                            }
+                            connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBLEAFSET, inv.hash, leafset_bitmap));
+                            LogPrint("mweb", "Sent MWEB leafset (%d bytes) for block %s to peer=%d\n",
+                                     leafset_bitmap.size(), inv.hash.ToString(), pfrom->id);
                         }
-                        connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBLEAFSET, inv.hash, leafset_bitmap));
-                        LogPrint("mweb", "Sent MWEB leafset (%d bytes) for block %s to peer=%d\n",
-                                 leafset_bitmap.size(), inv.hash.ToString(), pfrom->id);
                     }
                     else if (inv.type == MSG_FILTERED_BLOCK)
                     {
@@ -2908,21 +2943,27 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         uint64_t num_requested;
         vRecv >> block_hash >> start_index >> num_requested;
 
-        // Limit to reasonable size
-        if (num_requested > 10000) {
+        // As many as Litecoin serves, which with a range proof in each is the most one message
+        // holds: 10000 of them would be over MAX_PROTOCOL_MESSAGE_LENGTH and refused on arrival.
+        if (num_requested > MAX_REQUESTED_MWEB_UTXOS) {
             LOCK(cs_main);
             Misbehaving(pfrom->GetId(), 20);
             return error("getmwebutxos: num_requested=%d too large", num_requested);
         }
 
-        // Retrieve UTXOs from the MWEB state database
-        if (g_mweb_state) {
-            std::vector<mw::Output> utxos = g_mweb_state->GetUTXOs(start_index, num_requested);
+        // The leaf set is read under the lock that blocks are connected under.
+        LOCK(cs_main);
+        if (IsInitialBlockDownload()) {
+            LogPrint("mweb", "Ignoring getmwebutxos from peer=%d during initial block download\n", pfrom->id);
+        } else if (!g_mweb_state) {
+            LogPrint("mweb", "MWEB state DB not available for getmwebutxos from peer=%d\n", pfrom->id);
+        } else if (!AllowMWEBServe(pfrom)) {
+            LogPrint("mweb", "Rate-limiting getmwebutxos from peer=%d\n", pfrom->id);
+        } else {
+            std::vector<mw::Output> utxos = g_mweb_state->GetUTXOs(start_index, num_requested, MAX_MWEB_UTXOS_BYTES);
             connman.PushMessage(pfrom, msgMaker.Make(NetMsgType::MWEBUTXOS, block_hash, utxos));
             LogPrint("mweb", "Sent %d MWEB UTXOs to peer=%d for block %s\n",
                      utxos.size(), pfrom->id, block_hash.ToString());
-        } else {
-            LogPrint("mweb", "MWEB state DB not available for getmwebutxos from peer=%d\n", pfrom->id);
         }
     }
 

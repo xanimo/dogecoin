@@ -23,6 +23,7 @@
 #include "txmempool.h"
 #include "mweb/mweb_wallet.h"
 #include "mweb/mweb_db.h"
+#include "net.h"
 #include "policy/policy.h"
 #include "script/standard.h"
 #include "validation.h"
@@ -1314,6 +1315,64 @@ BOOST_AUTO_TEST_CASE(a_block_refuses_extension_data_before_validating_it)
     CValidationState state;
     BOOST_CHECK(!CheckBlock(block, state, false, false));
     BOOST_CHECK_EQUAL(state.GetRejectReason(), "unexpected-mweb-data");
+}
+
+// getmwebutxos is answered from here. The outputs are found by their leaves, so that a
+// request costs what it returns wherever it starts, and a reply is held to a size as well as
+// to a count, since an output may carry extra data.
+BOOST_AUTO_TEST_CASE(outputs_are_served_by_leaf_and_to_a_size)
+{
+    const Keys2 k;
+    mw::MWEBState seed;
+    CMWEBStateDB db(1 << 20, /*fMemory=*/true, /*fWipe=*/true);
+    std::vector<UTXO> spent;
+    std::vector<mw::Hash> added;
+    std::vector<mw::Output> made;
+    mw::Header::CPtr prev;
+    for (int height = 1; height <= 4; ++height) {
+        mw::wallet::StealthResult sr;
+        const mw::Transaction tx = PegInTo(k.addr, (5 + height) * COIN, sr);
+        const mw::Block::Ptr block = BlockOf(height, prev, seed, tx);
+        BOOST_REQUIRE(db.ConnectBlock(*block, prev, spent, added) == CMWEBStateDB::ConnectResult::OK);
+        BOOST_REQUIRE(seed.ApplyBlock(*block));
+        prev = block->GetHeader();
+        made.push_back(sr.output);
+    }
+    BOOST_REQUIRE_EQUAL(db.State().NumOutputs(), 4u);
+
+    auto ids = [](const std::vector<mw::Output>& outputs) {
+        std::vector<mw::Hash> v;
+        for (const mw::Output& o : outputs) v.push_back(o.GetOutputID());
+        return v;
+    };
+    const std::vector<mw::Hash> all = ids(made);
+    auto from = [&](size_t first, size_t count) {
+        return std::vector<mw::Hash>(all.begin() + first, all.begin() + first + count);
+    };
+
+    // in the order of their leaves, from the leaf asked for
+    BOOST_CHECK(ids(db.GetUTXOs(0, 10)) == all);
+    BOOST_CHECK(ids(db.GetUTXOs(1, 10)) == from(1, 3));
+    BOOST_CHECK(ids(db.GetUTXOs(3, 10)) == from(3, 1));
+    BOOST_CHECK(ids(db.GetUTXOs(1, 2)) == from(1, 2));
+    BOOST_CHECK(db.GetUTXOs(0, 0).empty());
+    // past the last leaf, and far past the leaf set
+    BOOST_CHECK(db.GetUTXOs(4, 10).empty());
+    BOOST_CHECK(db.GetUTXOs(uint64_t(1) << 40, 10).empty());
+    BOOST_CHECK(db.GetUTXOs(std::numeric_limits<uint64_t>::max(), 10).empty());
+
+    // to a size: what fits, and one whatever its size
+    const uint64_t one = ::GetSerializeSize(made[0], SER_NETWORK, PROTOCOL_VERSION);
+    for (const mw::Output& o : made)
+        BOOST_REQUIRE_EQUAL(::GetSerializeSize(o, SER_NETWORK, PROTOCOL_VERSION), one);
+    BOOST_CHECK(ids(db.GetUTXOs(0, 10, 4 * one)) == all);
+    BOOST_CHECK(ids(db.GetUTXOs(0, 10, 4 * one - 1)) == from(0, 3));
+    BOOST_CHECK(ids(db.GetUTXOs(1, 10, 2 * one)) == from(1, 2));
+    BOOST_CHECK(ids(db.GetUTXOs(1, 10, one - 1)) == from(1, 1));
+    BOOST_CHECK(ids(db.GetUTXOs(2, 10, 0)) == from(2, 1));
+    printf("[serve] an output is %llu bytes: 4096 of them are %llu, and a message holds %u\n",
+           (unsigned long long)one, (unsigned long long)(4096 * one), MAX_PROTOCOL_MESSAGE_LENGTH);
+    BOOST_CHECK(4096 * one + 1000 <= MAX_PROTOCOL_MESSAGE_LENGTH);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -13,6 +13,7 @@
 #include <mw/models/tx/UTXO.h>
 #include <mw/node/MWEBState.h>
 
+#include <limits>
 #include <memory>
 #include <set>
 #include <vector>
@@ -58,9 +59,12 @@ public:
     /// that nothing is accepted for relay and mining that a block cannot connect with.
     bool CheckInput(const mw::Input& input) const;
 
-    /// Retrieve a range of UTXOs starting at a given leaf index.
-    /// Returns up to max_count UTXOs ordered by their output IDs.
-    std::vector<mw::Output> GetUTXOs(uint64_t start_index, uint64_t max_count);
+    /// The unspent outputs at leaf start_index and above, in leaf order, max_count
+    /// at most and, after the first, max_bytes at most as they are serialized: an
+    /// output may carry data of any length a block has room for. Reads the leaf
+    /// set, so the caller holds cs_main.
+    std::vector<mw::Output> GetUTXOs(uint64_t start_index, uint64_t max_count,
+                                     uint64_t max_bytes = std::numeric_limits<uint64_t>::max());
 
     /// Why a connect did not happen. INVALID means the block is wrong and must
     /// be rejected as such; DB_ERROR means this node could not write and is the
