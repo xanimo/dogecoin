@@ -8,6 +8,7 @@
 #define BITCOIN_CONSENSUS_PARAMS_H
 
 #include "uint256.h"
+#include <limits>
 #include <map>
 #include <string>
 
@@ -106,6 +107,17 @@ struct Params {
     int nCheckSigPQLockIn = 0;
     /** A configured flag gives at least one window of notice. Regtest is exempt. */
     bool HasCheckSigPQLockInFloor() const { return nCheckSigPQSignalFlag == 0 || nCheckSigPQLockIn >= nMajorityWindow; }
+    /**
+     * Rescue of hashed outputs, doc/pq-rescue.md. Claims are indexed where
+     * fPQClaimIndex is set. From nPQRescueHeight a spend of a hashed output
+     * needs a claim at least twice nPQRescueClaimDepth blocks deep, and may leave at
+     * most nPQRescueMaxFeePerInput of the claimed value unpaid per rescued
+     * input and no more than the input holds, as fee. These are read from the parameters at height 0.
+     */
+    bool fPQClaimIndex = false;
+    int nPQRescueHeight = std::numeric_limits<int>::max();
+    int nPQRescueClaimDepth = 1440;
+    int64_t nPQRescueMaxFeePerInput = 100000000;
 
     /** Height-aware consensus parameters */
     uint32_t nHeightEffective; // When these parameters come into use

@@ -140,4 +140,9 @@ void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
  */
 void UpdateRegtestCheckSigPQShrincs(bool fShrincs);
 
+/**
+ * Enforce the rescue rule of doc/pq-rescue.md on regtest from the given height, with claims needing the given depth.
+ */
+void UpdateRegtestPQRescue(int nHeight, int nClaimDepth);
+
 #endif // BITCOIN_CHAINPARAMS_H

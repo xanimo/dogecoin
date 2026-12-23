@@ -392,6 +392,13 @@ public:
         consensus.fCheckSigPQShrincs = fShrincs;
     }
 
+    // The rescue rule reads the parameters at height 0
+    void UpdatePQRescue(int nHeight, int nClaimDepth)
+    {
+        consensus.nPQRescueHeight = nHeight;
+        consensus.nPQRescueClaimDepth = nClaimDepth;
+    }
+
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
     // parameter change, or from genesis again when the height is 0.
     void UpdateCheckSigPQHeight(uint32_t nHeight)
@@ -458,6 +465,8 @@ public:
         consensus.nCheckSigPQSignalFlag = 0x40;
         consensus.nCheckSigPQExpiryHeight = 2000;
         consensus.nCheckSigPQLockIn = 100;
+        // claims are indexed, and the rescue rule is off unless -pqrescueheight sets it
+        consensus.fPQClaimIndex = true;
 
         // Dogecoin parameters
         consensus.fSimplifiedRewards = true;
@@ -582,4 +591,9 @@ void UpdateRegtestCheckSigPQFalcon(bool fFalcon)
 void UpdateRegtestCheckSigPQShrincs(bool fShrincs)
 {
     regTestParams.UpdateCheckSigPQShrincs(fShrincs);
+}
+
+void UpdateRegtestPQRescue(int nHeight, int nClaimDepth)
+{
+    regTestParams.UpdatePQRescue(nHeight, nClaimDepth);
 }
