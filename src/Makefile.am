@@ -125,6 +125,7 @@ BITCOIN_CORE_H = \
   policy/policy.h \
   policy/rbf.h \
   pow.h \
+  pqrescue.h \
   primitives/block.h \
   primitives/pureheader.h \
   protocol.h \
@@ -209,6 +210,7 @@ libdogecoin_server_a_SOURCES = \
   policy/fees.cpp \
   policy/policy.cpp \
   pow.cpp \
+  pqrescue.cpp \
   rest.cpp \
   rpc/auxcache.cpp \
   rpc/auxpow.cpp \

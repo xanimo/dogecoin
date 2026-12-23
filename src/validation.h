@@ -357,6 +357,15 @@ int VersionBitsTipStateSinceHeight(const Consensus::Params& params, Consensus::D
  * @return number of sigops this transaction's outputs will produce when spent
  * @see CTransaction::FetchInputs
  */
+/** Whether the claim index covers the chain, written when the block database is created */
+extern bool fPQClaimIndexed;
+/**
+ * From the rescue height, an input spending a hashed output that is not
+ * post-quantum needs a claim of sufficient depth, and the transaction has to
+ * pay the destination the claim names. See doc/pq-rescue.md.
+ */
+bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const CBlockIndex* pindexPrev, const CChainParams& chainparams, CValidationState& state, bool fMempool);
+
 /** Whether OP_CHECKSIGPQVERIFY is enforced in the block that follows pindexPrev, by height or by signalling */
 bool IsCheckSigPQEnabled(const CBlockIndex* pindexPrev, const CChainParams& chainparams);
 
