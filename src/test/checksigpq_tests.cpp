@@ -28,6 +28,7 @@
 
 #include <univalue.h>
 
+#include <deque>
 #include <limits>
 #include <set>
 #include <vector>
@@ -1790,6 +1791,162 @@ BOOST_AUTO_TEST_CASE(lock_in_floor)
     BOOST_CHECK(!params.HasCheckSigPQLockInFloor());
     params.nCheckSigPQLockIn = params.nMajorityWindow;
     BOOST_CHECK(params.HasCheckSigPQLockInFloor());
+}
+
+namespace {
+struct RegtestSetup : public BasicTestingSetup {
+    RegtestSetup() : BasicTestingSetup(CBaseChainParams::REGTEST) {}
+};
+
+// A block as the count sees it, and the state counted afresh from its own window
+struct SignalBlock {
+    int nParent;
+    int nHeight;
+    bool fSignals;
+    bool fMetBy; // the threshold has been met at the height above this block or at one before it
+};
+}
+
+// The state is kept as a running count and cached on the block index. Here it is counted afresh
+// for every block of a tree of branches, a window at a time, and the cached answers are asked
+// for from an empty cache four times: for blocks at random, for every block from the tips down
+// as after a restart, for every block from the first up as blocks arrive, and at random again.
+BOOST_FIXTURE_TEST_CASE(activation_state_on_random_branches, RegtestSetup)
+{
+    UpdateRegtestCheckSigPQHeight(std::numeric_limits<int>::max());
+    const Consensus::Params& base = Params().GetConsensus(0);
+    const int nStart = base.nCheckSigPQStartHeight;
+    const int nExpiry = base.nCheckSigPQExpiryHeight;
+    const int nLockIn = base.nCheckSigPQLockIn;
+    const int nFlag = base.nCheckSigPQSignalFlag;
+    const int nWindow = Params().GetConsensus(nStart).nMajorityWindow;
+    const int nThreshold = Params().GetConsensus(nStart).nDeploymentThreshold;
+    BOOST_REQUIRE(nFlag == 0x40 && nStart > 0 && nExpiry > nStart + nWindow && nThreshold < nWindow);
+    const int nTrunk = nExpiry + nLockIn + 400;
+
+    uint64_t nState = 0x9e3779b97f4a7c15ULL;
+    auto rnd = [&nState](uint64_t n) {
+        nState ^= nState << 13; nState ^= nState >> 7; nState ^= nState << 17;
+        return (nState >> 11) % n;
+    };
+    static const int anDensity[] = {0, 500, 700, 740, 750, 760, 800, 1000}; // signalling blocks in a thousand
+
+    int nAsked = 0, nWrong = 0, nLatchedBranches = 0, nUnlatchedBranches = 0;
+    for (int nTrial = 0; nTrial < 12; nTrial++) {
+        std::deque<CBlockIndex> vIndex;
+        std::vector<SignalBlock> vBlock;
+        auto add = [&](int nParent, bool fSignals) {
+            vIndex.emplace_back();
+            CBlockIndex& index = vIndex.back();
+            index.pprev = nParent < 0 ? NULL : &vIndex[nParent];
+            index.nHeight = nParent < 0 ? 0 : vIndex[nParent].nHeight + 1;
+            // the flag is tested alone: every other bit of the base version, the AuxPoW flag and the chain ID are at random
+            index.nVersion = (int32_t)(rnd(256) & ~nFlag) | (fSignals ? nFlag : 0) | (rnd(2) ? CPureBlockHeader::VERSION_AUXPOW : 0)
+                             | (rnd(2) ? 0x62 * CPureBlockHeader::VERSION_CHAIN_START : 0);
+            index.BuildSkip();
+            SignalBlock block;
+            block.nParent = nParent;
+            block.nHeight = index.nHeight;
+            block.fSignals = fSignals;
+            // the window that ends at this block, which is the count for the block above it
+            int nCount = 0;
+            if (block.nHeight >= nStart) {
+                if (fSignals)
+                    nCount++;
+                int nWalk = nParent;
+                for (int i = 1; i < nWindow && nWalk >= 0 && vBlock[nWalk].nHeight >= nStart; i++) {
+                    if (vBlock[nWalk].fSignals)
+                        nCount++;
+                    nWalk = vBlock[nWalk].nParent;
+                }
+            }
+            block.fMetBy = (nCount >= nThreshold && block.nHeight + 1 < nExpiry) || (nParent >= 0 && vBlock[nParent].fMetBy);
+            vBlock.push_back(block);
+            return (int)vBlock.size() - 1;
+        };
+
+        // the trunk: four that sit on a boundary, then segments of random density
+        int nTip = -1;
+        int nSegment = 0, nDensity = 0;
+        for (int nHeight = 0; nHeight < nTrunk; nHeight++) {
+            bool fSignals;
+            if (nTrial == 0)        // the threshold exactly, as early as it can be met
+                fSignals = nHeight >= nStart && nHeight < nStart + nThreshold;
+            else if (nTrial == 1)   // one short of it
+                fSignals = nHeight >= nStart && nHeight < nStart + nThreshold - 1;
+            else if (nTrial == 2)   // met at the last height below the expiry height
+                fSignals = nHeight >= nExpiry - 1 - nThreshold && nHeight < nExpiry - 1;
+            else if (nTrial == 3)   // and one block too late
+                fSignals = nHeight >= nExpiry - nThreshold && nHeight < nExpiry;
+            else {
+                if (nSegment == 0) {
+                    nSegment = 20 + rnd(400);
+                    nDensity = anDensity[rnd(8)];
+                }
+                nSegment--;
+                fSignals = (int)rnd(1000) < nDensity;
+            }
+            nTip = add(nTip, fSignals);
+        }
+        // branches off any block, and off each other
+        for (int nBranch = 0; nBranch < 14; nBranch++) {
+            int nAt = rnd(vBlock.size());
+            const int nLength = 1 + rnd(1200);
+            nDensity = anDensity[rnd(8)];
+            for (int i = 0; i < nLength; i++)
+                nAt = add(nAt, (int)rnd(1000) < nDensity);
+        }
+
+        const int nBlocks = (int)vBlock.size();
+        auto ask = [&](int i) {
+            const SignalBlock& block = vBlock[i];
+            // enforced for the block above this one: the threshold met by the height nLockIn below it
+            int nBack = i;
+            for (int k = 0; k < nLockIn && nBack >= 0; k++)
+                nBack = vBlock[nBack].nParent;
+            const bool fEnabled = nBack >= 0 && vBlock[nBack].fMetBy;
+            const int nHeight = block.nHeight + 1;
+            const int nSignal = (nHeight < nStart || (nHeight >= nExpiry && !block.fMetBy)) ? 0 : nFlag;
+            nAsked += 2;
+            if (IsCheckSigPQEnabled(&vIndex[i], Params()) != fEnabled) {
+                if (nWrong++ == 0)
+                    BOOST_ERROR("trial " << nTrial << ": enforcement above height " << block.nHeight << " is not " << fEnabled);
+            }
+            if (CheckSigPQSignalFlag(&vIndex[i], Params()) != nSignal) {
+                if (nWrong++ == 0)
+                    BOOST_ERROR("trial " << nTrial << ": the flag of a block above height " << block.nHeight << " is not " << nSignal);
+            }
+        };
+        auto forget = [&]() {
+            for (CBlockIndex& index : vIndex)
+                index.fCheckSigPQLatched = index.fCheckSigPQLatchComputed = false;
+        };
+
+        for (int i = 0; i < nBlocks; i++)       // blocks at random
+            ask(rnd(nBlocks));
+        forget();
+        for (int i = nBlocks - 1; i >= 0; i--)  // from the tips down, so that each branch is counted in one run
+            ask(i);
+        forget();
+        for (int i = 0; i < nBlocks; i++)       // from the first block up, one window for each
+            ask(i);
+        forget();
+        for (int i = 0; i < nBlocks; i++)       // at random again
+            ask(rnd(nBlocks));
+
+        std::vector<bool> vfParent(nBlocks, false);
+        for (int i = 1; i < nBlocks; i++)
+            vfParent[vBlock[i].nParent] = true;
+        for (int i = 0; i < nBlocks; i++) {
+            if (!vfParent[i])
+                (vBlock[i].fMetBy ? nLatchedBranches : nUnlatchedBranches)++;
+        }
+    }
+    BOOST_CHECK_EQUAL(nWrong, 0);
+    // both outcomes are among the branches
+    BOOST_CHECK(nLatchedBranches > 10 && nUnlatchedBranches > 10);
+    BOOST_TEST_MESSAGE("asked " << nAsked << " times, " << nLatchedBranches << " branches met the threshold and " << nUnlatchedBranches << " did not");
+    UpdateRegtestCheckSigPQHeight(0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
