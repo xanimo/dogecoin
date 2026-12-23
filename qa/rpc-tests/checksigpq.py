@@ -70,9 +70,9 @@ class CheckSigPQTest(BitcoinTestFramework):
         return len(signed) // 2
 
     def unknown_algorithm(self):
-        # an algorithm byte no node knows passes in a block and is not relayed
+        # an algorithm byte left for a soft fork passes in a block and is not relayed
         node = self.nodes[0]
-        redeem = CScript([bytes([0x06]) + bytes(32), OP_NOP9])
+        redeem = CScript([bytes([0x80]) + bytes(32), OP_NOP9])
         address = node.decodescript(bytes_to_hex_str(redeem))['p2sh']
         txid = node.sendtoaddress(address, 100)
         node.generate(1)

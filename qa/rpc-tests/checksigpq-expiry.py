@@ -42,7 +42,7 @@ class CheckSigPQExpiryTest(BitcoinTestFramework):
 
     def spend(self, node):
         # an output that only the opcode treats as a key commitment
-        redeem = CScript([bytes([0x06]) + bytes(32), OP_NOP9])
+        redeem = CScript([bytes([0x80]) + bytes(32), OP_NOP9])
         address = node.decodescript(bytes_to_hex_str(redeem))['p2sh']
         txid = node.sendtoaddress(address, 100)
         node.generate(1)

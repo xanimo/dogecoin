@@ -42,7 +42,7 @@ namespace {
 
 const unsigned int PQ_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
 const CAmount AMOUNT = 0;
-const unsigned int SPEND_VECTORS = 49, SPEND_VECTORS_ACCEPTED = 24;
+const unsigned int SPEND_VECTORS = 50, SPEND_VECTORS_ACCEPTED = 23;
 
 struct PQSpend {
     CFalcon512KeyPair key;
@@ -475,7 +475,7 @@ BOOST_AUTO_TEST_CASE(codeseparator)
 
     // a commitment that is not accepted still passes
     valtype unknown(33, 0x22);
-    unknown[0] = 0x7f;
+    unknown[0] = 0x80;
     const CScript later = CScript() << OP_CODESEPARATOR << unknown << OP_CHECKSIGPQVERIFY << OP_DROP << OP_1;
     s.scriptPubKey = GetScriptForDestination(CScriptID(later));
     BOOST_CHECK_EQUAL(s.Run(CScript() << valtype(later.begin(), later.end())), SCRIPT_ERR_OK);
@@ -486,8 +486,8 @@ BOOST_AUTO_TEST_CASE(commitment)
     PQSpend s;
     valtype pubkey = s.key.GetPubKey();
 
-    // unknown algorithm bytes pass and are refused by policy
-    for (unsigned char alg : {0x00, 0x06, 0xff}) {
+    // a first byte left for a soft fork passes and is refused by policy
+    for (unsigned char alg : {0x80, 0x81, 0xff}) {
         CScript redeem = PQSpend::Redeem(alg, pubkey);
         s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
         BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_OK);
@@ -497,15 +497,22 @@ BOOST_AUTO_TEST_CASE(commitment)
     }
     CScript redeem;
 
-    // a commitment of another size is unknown too, and an empty one fails
-    redeem = CScript() << valtype(32, 1) << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
-    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
-    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_OK);
-    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem), PQ_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ),
-                      SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
-    redeem = CScript() << OP_0 << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
-    s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
-    BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
+    // any other first byte that names no algorithm fails, with or without the policy flag
+    for (unsigned char alg : {0x00, 0x06, 0x20, 0x7f}) {
+        CScript redeem = PQSpend::Redeem(alg, pubkey);
+        s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
+        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem), PQ_FLAGS | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ),
+                          SCRIPT_ERR_PQ_COMMITMENT);
+    }
+
+    // a commitment of any other size fails, whatever its first byte: the hash alone, one byte
+    // more than a commitment, one byte, and none
+    for (const valtype& other : {valtype(32, 1), valtype(32, 0x80), valtype(34, 0x80), valtype(34, PQ_ALG_MLDSA44), valtype(1, 0x80), valtype()}) {
+        redeem = CScript() << other << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_DROP << OP_1;
+        s.scriptPubKey = GetScriptForDestination(CScriptID(redeem));
+        BOOST_CHECK_EQUAL(s.Run(PQSpend::ScriptSig(s.sig, pubkey, redeem)), SCRIPT_ERR_PQ_COMMITMENT);
+    }
 
     // too few items under the commitment
     redeem = s.redeemScript;
@@ -1526,7 +1533,7 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
     // whose output holds OP_CHECKSIG for the rest of n. With the coinbase's one sigop, nLimit is
     // one over and nLimit - 1 is at the limit.
     const unsigned int nPQ = (nLimit - 1) / PQ_SPHINCS128S_SIGOPS;
-    const unsigned int nPerOutput = 200; // under the 201 opcodes a script may run
+    const unsigned int nPerOutput = 200; // with the OP_NOP, the 201 opcodes a script may run
     for (int i = 0; i < 2; i++) {
         const unsigned int n = nLimit - i;
         CMutableTransaction create;
@@ -1536,8 +1543,9 @@ BOOST_FIXTURE_TEST_CASE(block_sigop_limit, TestChain240Setup)
         for (unsigned int left = nPQ; left > 0;) {
             const unsigned int here = std::min(left, nPerOutput);
             left -= here;
-            // a one-byte commitment is an unknown one, which every check passes
-            CScript script = CScript() << OP_1;
+            // a commitment left for a soft fork, which every check passes. The OP_NOP is
+            // there so that the first check is counted as the others are.
+            CScript script = CScript() << valtype(33, PQ_ALG_UPGRADE_MIN) << OP_NOP;
             for (unsigned int k = 0; k < here; k++) script << OP_CHECKSIGPQVERIFY;
             create.vout.push_back(CTxOut(COIN, script));
         }

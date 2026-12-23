@@ -473,9 +473,15 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                         nSigSize = PQ_SHRINCS_SIG_SIZE_MAX + 1;
                         fShrincs = true;
                     } else {
-                        if (vchCommit.empty())
+                        // A commitment is 33 bytes. One that names no accepted algorithm passes, so
+                        // that a soft fork can give it a meaning, only if its first byte is in the
+                        // range left for that, or is Falcon-512's or SHRINCS's where the chain does
+                        // not accept them. Any other fails: a hash pushed without its algorithm
+                        // byte would otherwise lock nothing.
+                        const bool fReserved = vchCommit.size() == 33 &&
+                            (vchCommit[0] >= PQ_ALG_UPGRADE_MIN || vchCommit[0] == PQ_ALG_FALCON512 || vchCommit[0] == PQ_ALG_SHRINCS);
+                        if (!fReserved)
                             return set_error(serror, SCRIPT_ERR_PQ_COMMITMENT);
-                        // Any other commitment passes, so a soft fork can give it a meaning.
                         if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ)
                             return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ);
                         break;

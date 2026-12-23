@@ -37,6 +37,8 @@ static const unsigned char PQ_ALG_SHRINCS = 0x04;
 static const unsigned int PQ_SHRINCS_PUBKEY_SIZE = 48;
 static const unsigned int PQ_SHRINCS_SIG_SIZE_MAX = 5777;
 static const unsigned char PQ_ALG_MLDSA87 = 0x05;
+/** A 33-byte commitment whose first byte is this or above is left for a soft fork to define. */
+static const unsigned char PQ_ALG_UPGRADE_MIN = 0x80;
 static const unsigned int PQ_MLDSA87_PUBKEY_SIZE = 2592;
 static const unsigned int PQ_MLDSA87_SIG_SIZE = 4627;
 // The context string of FIPS 204 and 205 that the signatures are made under. Falcon-512 has none

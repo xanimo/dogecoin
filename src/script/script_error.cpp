@@ -88,7 +88,7 @@ const char* ScriptErrorString(const ScriptError serror)
         case SCRIPT_ERR_WITNESS_PUBKEYTYPE:
             return "Using non-compressed keys in segwit";
         case SCRIPT_ERR_PQ_COMMITMENT:
-            return "Empty key commitment";
+            return "Key commitment is not 33 bytes or names no algorithm";
         case SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PQ:
             return "Key commitment reserved for soft-fork upgrades";
         case SCRIPT_ERR_PQ_ENCODING:
