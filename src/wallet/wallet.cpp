@@ -3368,9 +3368,46 @@ static uint32_t GetLocktimeForNewTransaction()
     return locktime;
 }
 
+/** Take the largest spendable outputs until they cover the amount. */
+static bool SelectLargestFirst(const vector<COutput>& vAvailableCoins, const CAmount& nTargetValue,
+                               set<pair<const CWalletTx*,unsigned int> >& setCoinsRet, CAmount& nValueRet)
+{
+    vector<COutput> vCoins;
+    for (const COutput& out : vAvailableCoins) {
+        if (out.fSpendable && (out.nDepth > 0 || bSpendZeroConfChange))
+            vCoins.push_back(out);
+    }
+    std::sort(vCoins.begin(), vCoins.end(), [](const COutput& a, const COutput& b) {
+        return a.tx->tx->vout[a.i].nValue > b.tx->tx->vout[b.i].nValue;
+    });
+    for (const COutput& out : vCoins) {
+        if (nValueRet >= nTargetValue)
+            break;
+        nValueRet += out.tx->tx->vout[out.i].nValue;
+        setCoinsRet.insert(make_pair(out.tx, out.i));
+    }
+    return nValueRet >= nTargetValue;
+}
+
 bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,
                                 int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign)
 {
+    const int nChangePosRequest = nChangePosInOut;
+    bool fTooLarge = false;
+    if (CreateTransactionFrom(vecSend, wtxNew, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, sign, false, fTooLarge))
+        return true;
+    // Many small outputs that cover the amount may not fit where fewer large ones do.
+    if (!fTooLarge || (coinControl && coinControl->HasSelected()))
+        return false;
+    nChangePosInOut = nChangePosRequest;
+    return CreateTransactionFrom(vecSend, wtxNew, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, sign, true, fTooLarge);
+}
+
+bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,
+                                    int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign,
+                                    bool fLargestFirst, bool& fTooLarge)
+{
+    fTooLarge = false;
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
     unsigned int nSubtractFeeFromAmount = 0;
@@ -3462,7 +3499,8 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                 // Choose coins to use
                 CAmount nValueIn = 0;
                 setCoins.clear();
-                if (!SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, coinControl))
+                if (!(fLargestFirst ? SelectLargestFirst(vAvailableCoins, nValueToSelect, setCoins, nValueIn)
+                                    : SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, coinControl)))
                 {
                     strFailReason = _("Insufficient funds");
                     return false;
@@ -3748,6 +3786,7 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
         if (GetTransactionWeight(wtxNew) >= MAX_STANDARD_TX_WEIGHT)
         {
             strFailReason = _("Transaction too large");
+            fTooLarge = true;
             return false;
         }
     }
