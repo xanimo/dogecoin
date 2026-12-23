@@ -122,6 +122,12 @@ enum
     // Accept a SHRINCS commitment in OP_CHECKSIGPQVERIFY
     //
     SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS = (1U << 19),
+
+    // Hold the scriptSig of a script that has OP_CHECKSIGPQVERIFY in it to the rule the opcode
+    // brings (push only, minimal pushes, one item left) where the opcode is not yet enforced.
+    // Policy: a spend taken before enforcement is then still valid in the first enforced block.
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG = (1U << 20),
 };
 
 /** What a Falcon-512 key signs for OP_CHECKSIGPQVERIFY: the digest framed with PQ_SIG_CONTEXT */

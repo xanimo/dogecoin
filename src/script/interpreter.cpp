@@ -1726,7 +1726,9 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
     if (CastToBool(stack.back()) == false)
         return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
 
-    bool fPQ = (flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(scriptPubKey);
+    // The scriptSig rule goes with the opcode, and relay applies it ahead of the opcode.
+    const bool fPQRule = (flags & (SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG)) != 0;
+    bool fPQ = fPQRule && HasCheckSigPQ(scriptPubKey);
 
     // Bare witness programs
     int witnessversion;
@@ -1774,7 +1776,7 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         if (!CastToBool(stack.back()))
             return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
 
-        fPQ = fPQ || ((flags & SCRIPT_VERIFY_CHECKSIGPQ) && HasCheckSigPQ(pubKey2));
+        fPQ = fPQ || (fPQRule && HasCheckSigPQ(pubKey2));
 
         // P2SH witness program
         if (flags & SCRIPT_VERIFY_WITNESS) {

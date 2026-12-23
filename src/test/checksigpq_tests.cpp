@@ -433,7 +433,17 @@ BOOST_AUTO_TEST_CASE(scriptsig_is_fixed)
         BOOST_CHECK_EQUAL(s.Run(wide, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
         BOOST_CHECK_EQUAL(s.Run(extra, SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
         BOOST_CHECK_EQUAL(s.Run(nop, SCRIPT_VERIFY_P2SH), bare ? SCRIPT_ERR_OK : SCRIPT_ERR_SIG_PUSHONLY);
+
+        // and relay asks for the rule there already, so that a spend it takes before the
+        // opcode is enforced is not refused by the first block that enforces it
+        const unsigned int RELAY = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG;
+        BOOST_CHECK_EQUAL(s.Run(normal, RELAY), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(s.Run(wide, RELAY), SCRIPT_ERR_MINIMALDATA);
+        BOOST_CHECK_EQUAL(s.Run(extra, RELAY), SCRIPT_ERR_CLEANSTACK);
+        BOOST_CHECK_EQUAL(s.Run(nop, RELAY), SCRIPT_ERR_SIG_PUSHONLY);
     }
+    BOOST_CHECK(STANDARD_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG);
+    BOOST_CHECK(!(MANDATORY_SCRIPT_VERIFY_FLAGS & SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG));
 
     // a script without the opcode is spent as before
     PQSpend plain;
@@ -442,6 +452,7 @@ BOOST_AUTO_TEST_CASE(scriptsig_is_fixed)
     BOOST_CHECK_EQUAL(plain.Run(CScript() << OP_1 << valtype(one.begin(), one.end())), SCRIPT_ERR_OK);
     plain.scriptPubKey = one;
     BOOST_CHECK_EQUAL(plain.Run(CScript() << OP_NOP << OP_1), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(plain.Run(CScript() << OP_NOP << OP_1, SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG), SCRIPT_ERR_OK);
 }
 
 // The check fails once an OP_CODESEPARATOR has run, so a signature covers the whole script.
