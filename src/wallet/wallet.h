@@ -722,6 +722,8 @@ public:
     CPubKey vchDefaultKey;
 
     std::set<COutPoint> setLockedCoins;
+    /** Outputs of a payment whose signatures are being made. Not selected, and not lockunspent's to list or release. */
+    std::set<COutPoint> setSigningCoins;
 
     const CWalletTx* GetWalletTx(const uint256& hash) const;
 

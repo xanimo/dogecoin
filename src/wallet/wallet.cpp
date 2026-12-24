@@ -3028,7 +3028,7 @@ void CWallet::AvailableCoins(vector<COutput> &vCoins, bool fOnlyConfirmed, const
                 if (coinControl && coinControl->HasSelected() && !coinControl->fAllowOtherInputs && !coinControl->IsSelected(COutPoint((*it).first, i)))
                     continue;
 
-                if (IsLockedCoin((*it).first, i))
+                if (IsLockedCoin((*it).first, i) || setSigningCoins.count(COutPoint((*it).first, i)))
                     continue;
 
                 if (IsSpent(wtxid, i))
@@ -3837,7 +3837,7 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                 // Nothing else selects these while the locks are released
                 for (const auto& coin : setCoins) {
                     vHeld.push_back(COutPoint(coin.first->GetHash(), coin.second));
-                    LockCoin(vHeld.back());
+                    setSigningCoins.insert(vHeld.back());
                 }
                 fPQPending = true;
             } else if (!MakePQSignatures(vPQJobs)) {
@@ -3858,7 +3858,7 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
         ENTER_CRITICAL_SECTION(cs_main);
         ENTER_CRITICAL_SECTION(cs_wallet);
         for (const COutPoint& outpoint : vHeld)
-            UnlockCoin(outpoint);
+            setSigningCoins.erase(outpoint);
         if (!fSigned) {
             strFailReason = _("Signing transaction failed");
             return false;
