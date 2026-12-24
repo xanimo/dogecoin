@@ -1060,7 +1060,7 @@ EXPERIMENTAL_FEATURE
     /** The key pair of a commitment given out before. The wallet must be unlocked. */
     bool GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
     /** Sign every input that spends an output locked to one of this wallet's post-quantum keys. spent is the output of each input, in order. */
-    bool SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent) const;
+    bool SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent, const std::vector<bool>& vfSigned = std::vector<bool>()) const;
     /** Whether a script is the bare output of one of this wallet's post-quantum keys */
     bool IsMinePQ(const CScript& scriptPubKey, std::vector<unsigned char>& commit) const;
 
