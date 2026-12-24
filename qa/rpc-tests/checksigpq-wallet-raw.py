@@ -109,6 +109,19 @@ class CheckSigPQWalletRawTest(BitcoinTestFramework):
         signed = wallet.signrawtransaction(raw, [dict(theirs, amount=5)])
         assert_equal([e['txid'] for e in signed['errors']], [unknown['txid']])
 
+        # an output the node sees keeps its amount, whatever prevtxs says of it or leaves out
+        seen, seen_script = self.paid(wallet.getnewpqaddress('mldsa44'), 10)
+        beside, beside_script = self.paid(wallet.getnewaddress(), 10)
+        both = wallet.createrawtransaction([seen, beside], {back: 19})
+        assert_equal(wallet.signrawtransaction(both, [dict(beside, scriptPubKey=beside_script)])['complete'], True)
+        signed = wallet.signrawtransaction(both, [dict(beside, scriptPubKey=beside_script, amount=1000),
+                                                  dict(seen, scriptPubKey=seen_script, amount=1000)])
+        assert_equal(signed['complete'], True)
+        wallet.sendrawtransaction(signed['hex'])
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+
         # a key handed in signs no post-quantum input
         raw = wallet.createrawtransaction([pq, plain], {back: 19})
         key = wallet.dumpprivkey(wallet.getnewaddress())
