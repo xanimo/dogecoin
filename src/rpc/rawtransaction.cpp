@@ -642,7 +642,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             "         \"vout\":n,                  (numeric, required) The output number\n"
             "         \"scriptPubKey\": \"hex\",   (string, required) script key\n"
             "         \"redeemScript\": \"hex\",   (string, required for P2SH or P2WSH) redeem script\n"
-            "         \"amount\": value            (numeric, required) The amount spent\n"
+            "         \"amount\": value            (numeric, required) The amount spent. An output in the chain or the mempool keeps its own\n"
             "       }\n"
             "       ,...\n"
             "    ]\n"
@@ -789,14 +789,19 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
                         ScriptToAsmStr(scriptPubKey);
                     throw JSONRPCError(RPC_DESERIALIZATION_ERROR, err);
                 }
+                // An output the node sees keeps the amount the node sees. Named here with no
+                // amount, as a script-hash output is for its redeem script, it was left with
+                // none, and named with another it took that one. A post-quantum signature
+                // commits to the amount, so the first stopped it and the second made it wrong.
+                const bool fSeen = coins->IsAvailable(nOut);
+                const CAmount nGiven = prevOut.exists("amount") ? AmountFromValue(find_value(prevOut, "amount")) : 0;
                 if ((unsigned int)nOut >= coins->vout.size())
                     coins->vout.resize(nOut+1);
                 coins->vout[nOut].scriptPubKey = scriptPubKey;
-                coins->vout[nOut].nValue = 0;
-                setNoAmount.insert(COutPoint(txid, nOut));
-                if (prevOut.exists("amount")) {
-                    coins->vout[nOut].nValue = AmountFromValue(find_value(prevOut, "amount"));
-                    setNoAmount.erase(COutPoint(txid, nOut));
+                if (!fSeen) {
+                    coins->vout[nOut].nValue = nGiven;
+                    if (!prevOut.exists("amount"))
+                        setNoAmount.insert(COutPoint(txid, nOut));
                 }
             }
 
