@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Dogecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+import threading
+import time
+
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import *
+
+
+class Call(threading.Thread):
+    """One RPC on a connection of its own, with when it returned."""
+
+    def __init__(self, node_number, method, *args):
+        super().__init__()
+        self.rpc = get_rpc_proxy(rpc_url(node_number), node_number, timeout=600)
+        self.method, self.args = method, args
+        self.result = self.error = None
+
+    def run(self):
+        try:
+            self.result = getattr(self.rpc, self.method)(*self.args)
+        except Exception as e:
+            self.error = e
+        self.done = time.time()
+
+
+class CheckSigPQWalletLockTest(BitcoinTestFramework):
+    """The node answers while a wallet makes post-quantum signatures, and two payments made at once spend different outputs."""
+
+    def __init__(self):
+        super().__init__()
+        self.setup_clean_chain = True
+        self.num_nodes = 2
+
+    def setup_network(self, split=False):
+        self.nodes = start_nodes(2, self.options.tmpdir, [["-acceptnonstdtxn=0"]] * 2)
+        connect_nodes_bi(self.nodes, 0, 1)
+        self.is_network_split = False
+
+    def fund(self, count):
+        address = self.nodes[1].getnewpqaddress('slhdsa128s')
+        for _ in range(count):
+            self.nodes[0].sendtoaddress(address, 1)
+        self.nodes[0].generate(1)
+        self.sync_all()
+
+    def answered_while(self, slow):
+        """Start a slow call, ask the node its height on another connection and return how long before the slow call ended it answered."""
+        slow.start()
+        time.sleep(0.5)
+        quick = Call(1, 'getblockcount')
+        quick.start()
+        quick.join()
+        slow.join()
+        assert quick.error is None and slow.error is None, (quick.error, slow.error)
+        return slow.done - quick.done
+
+    def run_test(self):
+        payer, wallet = self.nodes
+        payer.generate(200)
+        back = payer.getnewaddress()
+
+        # twelve SLH-DSA signatures take seconds, and the height is answered at once
+        self.fund(12)
+        send = Call(1, 'sendtoaddress', back, 11)
+        ahead = self.answered_while(send)
+        assert_equal(len(wallet.decoderawtransaction(wallet.gettransaction(send.result)['hex'])['vin']), 12)
+        assert ahead > 1, ahead
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+
+        # the same through signrawtransaction
+        self.fund(12)
+        inputs = [{'txid': u['txid'], 'vout': u['vout']} for u in wallet.listunspent() if u['amount'] == 1]
+        assert_equal(len(inputs), 12)
+        sign = Call(1, 'signrawtransaction', wallet.createrawtransaction(inputs, {back: 11}))
+        ahead = self.answered_while(sign)
+        assert_equal(sign.result['complete'], True)
+        assert ahead > 1, ahead
+        wallet.sendrawtransaction(sign.result['hex'])
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+
+        # two payments at once: the second selects while the first signs, and takes other outputs
+        self.fund(8)
+        first = Call(1, 'sendtoaddress', back, 3)
+        second = Call(1, 'sendtoaddress', back, 3)
+        first.start()
+        time.sleep(0.3)
+        second.start()
+        first.join()
+        second.join()
+        assert first.error is None and second.error is None, (first.error, second.error)
+        ins = [(i['txid'], i['vout']) for call in (first, second)
+               for i in wallet.decoderawtransaction(wallet.gettransaction(call.result)['hex'])['vin']]
+        assert_equal(len(ins), len(set(ins)))
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.gettransaction(first.result)['confirmations'], 1)
+        assert_equal(wallet.gettransaction(second.result)['confirmations'], 1)
+        # nothing is left locked
+        assert_equal(wallet.listlockunspent(), [])
+
+
+if __name__ == '__main__':
+    CheckSigPQWalletLockTest().main()

@@ -2307,15 +2307,16 @@ bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<uns
     return fMade;
 }
 
-bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent, const std::vector<bool>& vfSigned) const
+bool CWallet::PreparePQSignatures(const CMutableTransaction& tx, const std::vector<CTxOut>& spent, std::vector<CPQSignJob>& jobs, const std::vector<bool>& vfSigned) const
 {
+    jobs.clear();
     if (spent.size() != tx.vin.size())
         return false;
     const CTransaction txConst(tx);
     PrecomputedTransactionData txdata(txConst);
     bool fReady = false;
     for (unsigned int nIn = 0; nIn < tx.vin.size(); nIn++) {
-        std::vector<unsigned char> commit, pubkey, seckey, sig;
+        std::vector<unsigned char> commit;
         if (!IsMinePQ(spent[nIn].scriptPubKey, commit))
             continue;
         // an input the caller found a valid signature on keeps it
@@ -2325,16 +2326,52 @@ bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& s
             txdata.InitPQ(txConst, std::vector<CTxOut>(spent));
             fReady = true;
         }
-        uint256 hash;
-        if (!GetPQKey(commit, pubkey, seckey) || !PQSignatureHash(hash, spent[nIn].scriptPubKey, txConst, nIn, SIGHASH_ALL, txdata))
+        CPQSignJob job;
+        job.nIn = nIn;
+        job.alg = commit[0];
+        const bool fHave = GetPQKey(commit, job.pubkey, job.seckey) && PQSignatureHash(job.hash, spent[nIn].scriptPubKey, txConst, nIn, SIGHASH_ALL, txdata);
+        jobs.push_back(job);
+        memory_cleanse(job.seckey.data(), job.seckey.size());
+        if (!fHave) {
+            for (CPQSignJob& made : jobs)
+                memory_cleanse(made.seckey.data(), made.seckey.size());
+            jobs.clear();
             return false;
-        const bool fSigned = PQSignHash(commit[0], pubkey, seckey, hash, sig);
-        memory_cleanse(seckey.data(), seckey.size());
-        if (!fSigned)
-            return false;
-        sig.push_back(SIGHASH_ALL);
-        tx.vin[nIn].scriptSig = PQSpendScriptSig(commit[0], sig, pubkey);
+        }
     }
+    return true;
+}
+
+/** One signature is made at a time, whichever thread asks. */
+static CCriticalSection cs_pqsign;
+
+bool CWallet::MakePQSignatures(std::vector<CPQSignJob>& jobs)
+{
+    LOCK(cs_pqsign);
+    bool fSigned = true;
+    for (CPQSignJob& job : jobs) {
+        if (fSigned && PQSignHash(job.alg, job.pubkey, job.seckey, job.hash, job.sig))
+            job.sig.push_back(SIGHASH_ALL);
+        else
+            fSigned = false;
+        memory_cleanse(job.seckey.data(), job.seckey.size());
+        job.seckey.clear();
+    }
+    return fSigned;
+}
+
+void CWallet::ApplyPQSignatures(CMutableTransaction& tx, const std::vector<CPQSignJob>& jobs)
+{
+    for (const CPQSignJob& job : jobs)
+        tx.vin[job.nIn].scriptSig = PQSpendScriptSig(job.alg, job.sig, job.pubkey);
+}
+
+bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent, const std::vector<bool>& vfSigned) const
+{
+    std::vector<CPQSignJob> jobs;
+    if (!PreparePQSignatures(tx, spent, jobs, vfSigned) || !MakePQSignatures(jobs))
+        return false;
+    ApplyPQSignatures(tx, jobs);
     return true;
 }
 
@@ -3393,24 +3430,28 @@ static bool SelectLargestFirst(const vector<COutput>& vAvailableCoins, const CAm
 }
 
 bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,
-                                int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign)
+                                int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign, bool fUnlockToSign)
 {
     const int nChangePosRequest = nChangePosInOut;
     bool fTooLarge = false;
-    if (CreateTransactionFrom(vecSend, wtxNew, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, sign, false, fTooLarge))
+    if (CreateTransactionFrom(vecSend, wtxNew, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, sign, false, fTooLarge, fUnlockToSign))
         return true;
     // Many small outputs that cover the amount may not fit where fewer large ones do.
     if (!fTooLarge || (coinControl && coinControl->HasSelected()))
         return false;
     nChangePosInOut = nChangePosRequest;
-    return CreateTransactionFrom(vecSend, wtxNew, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, sign, true, fTooLarge);
+    return CreateTransactionFrom(vecSend, wtxNew, reservekey, nFeeRet, nChangePosInOut, strFailReason, coinControl, sign, true, fTooLarge, fUnlockToSign);
 }
 
 bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,
                                     int& nChangePosInOut, std::string& strFailReason, const CCoinControl* coinControl, bool sign,
-                                    bool fLargestFirst, bool& fTooLarge)
+                                    bool fLargestFirst, bool& fTooLarge, bool fUnlockToSign)
 {
     fTooLarge = false;
+    // Post-quantum signatures left to make once the locks below are released
+    std::vector<CPQSignJob> vPQJobs;
+    std::vector<COutPoint> vHeld;
+    bool fPQPending = false;
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
     unsigned int nSubtractFeeFromAmount = 0;
@@ -3787,23 +3828,53 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
 
                 nIn++;
             }
-            if (!SignPQInputs(txNew, vSpent))
+            if (!PreparePQSignatures(txNew, vSpent, vPQJobs))
             {
                 strFailReason = _("Signing transaction failed");
                 return false;
             }
+            if (fUnlockToSign && !vPQJobs.empty()) {
+                // Nothing else selects these while the locks are released
+                for (const auto& coin : setCoins) {
+                    vHeld.push_back(COutPoint(coin.first->GetHash(), coin.second));
+                    LockCoin(vHeld.back());
+                }
+                fPQPending = true;
+            } else if (!MakePQSignatures(vPQJobs)) {
+                strFailReason = _("Signing transaction failed");
+                return false;
+            } else {
+                ApplyPQSignatures(txNew, vPQJobs);
+            }
         }
+    }
 
-        // Embed the constructed transaction data in wtxNew.
-        wtxNew.SetTx(MakeTransactionRef(std::move(txNew)));
-
-        // Limit size
-        if (GetTransactionWeight(wtxNew) >= MAX_STANDARD_TX_WEIGHT)
-        {
-            strFailReason = _("Transaction too large");
-            fTooLarge = true;
+    if (fPQPending) {
+        // A signature takes up to a second and reads nothing of the chain or the wallet: the
+        // keys and digests were copied out above. The caller holds each lock once.
+        LEAVE_CRITICAL_SECTION(cs_wallet);
+        LEAVE_CRITICAL_SECTION(cs_main);
+        const bool fSigned = MakePQSignatures(vPQJobs);
+        ENTER_CRITICAL_SECTION(cs_main);
+        ENTER_CRITICAL_SECTION(cs_wallet);
+        for (const COutPoint& outpoint : vHeld)
+            UnlockCoin(outpoint);
+        if (!fSigned) {
+            strFailReason = _("Signing transaction failed");
             return false;
         }
+        ApplyPQSignatures(txNew, vPQJobs);
+    }
+
+    // Embed the constructed transaction data in wtxNew.
+    wtxNew.SetTx(MakeTransactionRef(std::move(txNew)));
+
+    // Limit size
+    if (GetTransactionWeight(wtxNew) >= MAX_STANDARD_TX_WEIGHT)
+    {
+        strFailReason = _("Transaction too large");
+        fTooLarge = true;
+        return false;
     }
 
     if (GetBoolArg("-walletrejectlongchains", DEFAULT_WALLET_REJECT_LONG_CHAINS)) {
