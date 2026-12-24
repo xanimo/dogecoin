@@ -677,6 +677,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
 
             "\nAn input that spends a post-quantum output of the wallet is signed with ALL, by the wallet's key only, and only\n"
             "when every output the transaction spends is in the chain, the mempool or prevtxs with its amount.\n"
+            "A valid signature that such an input already carries is kept.\n"
 
             "\nExamples:\n"
             + HelpExampleCli("signrawtransaction", "\"myhex\"")
@@ -855,7 +856,7 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     // A post-quantum signature commits to every output the transaction spends, so the wallet's
     // inputs of that kind are signed together, and any such input is checked, only where each
     // of those outputs is known.
-    std::vector<bool> vfPQ(mergedTx.vin.size(), false);
+    std::vector<bool> vfPQ(mergedTx.vin.size(), false), vfPQValid(mergedTx.vin.size(), false);
     bool fPQSeen = true, fPQSigned = false, fAnyPQ = false;
     PrecomputedTransactionData txdataPQ(txConst);
     unsigned int nPQFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ;
@@ -884,8 +885,24 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     if (fPQSeen)
         txdataPQ.InitPQ(txConst, std::vector<CTxOut>(vSpent));
 #ifdef ENABLE_WALLET
-    if (fAnyPQ && fPQSeen && nHashType == SIGHASH_ALL)
-        fPQSigned = pwalletMain->SignPQInputs(mergedTx, vSpent);
+    if (fAnyPQ && fPQSeen) {
+        // A signature that is there and valid is kept, whichever variant carries it. These
+        // signatures are randomized: one made again is another, and changes the transaction's id.
+        for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
+            if (!vfPQ[i])
+                continue;
+            BOOST_FOREACH(const CMutableTransaction& txv, txVariants) {
+                if (txv.vin.size() > i && !txv.vin[i].scriptSig.empty() &&
+                    VerifyScript(txv.vin[i].scriptSig, vSpent[i].scriptPubKey, NULL, nPQFlags, TransactionSignatureChecker(&txConst, i, vSpent[i].nValue, txdataPQ))) {
+                    mergedTx.vin[i].scriptSig = txv.vin[i].scriptSig;
+                    vfPQValid[i] = true;
+                    break;
+                }
+            }
+        }
+        if (nHashType == SIGHASH_ALL)
+            fPQSigned = pwalletMain->SignPQInputs(mergedTx, vSpent, vfPQValid);
+    }
 #endif
     // Another signer's post-quantum input is checked as the mempool checks it, where the opcode
     // is enforced. Checked as any other script it runs a reserved opcode, and a transaction that
@@ -905,6 +922,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
 
         if (vfPQ[i]) {
             ScriptError serror = SCRIPT_ERR_OK;
+            if (vfPQValid[i])
+                continue;
             if (nHashType != SIGHASH_ALL)
                 TxInErrorToJSON(txin, vErrors, "A post-quantum input is signed with ALL only");
             else if (!fPQSeen)

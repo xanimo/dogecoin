@@ -72,6 +72,11 @@ class CheckSigPQWalletRawTest(BitcoinTestFramework):
         signed = payer.signrawtransaction(signed['hex'])
         assert_equal(signed['complete'], True)
         assert_equal(wallet.signrawtransaction(signed['hex'], [], [])['complete'], True)
+        # signed again by either, with ALL or with another hash type, it is the same transaction
+        assert_equal(wallet.signrawtransaction(signed['hex']), signed)
+        assert_equal(payer.signrawtransaction(signed['hex'], [], None, "NONE"), signed)
+        # as it is where the signed and the unsigned are handed in together
+        assert_equal(wallet.signrawtransaction(raw + signed['hex']), signed)
         wallet.sendrawtransaction(signed['hex'])
         sync_mempools(self.nodes)
         payer.generate(1)

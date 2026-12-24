@@ -2307,7 +2307,7 @@ bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<uns
     return fMade;
 }
 
-bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent) const
+bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent, const std::vector<bool>& vfSigned) const
 {
     if (spent.size() != tx.vin.size())
         return false;
@@ -2317,6 +2317,9 @@ bool CWallet::SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& s
     for (unsigned int nIn = 0; nIn < tx.vin.size(); nIn++) {
         std::vector<unsigned char> commit, pubkey, seckey, sig;
         if (!IsMinePQ(spent[nIn].scriptPubKey, commit))
+            continue;
+        // an input the caller found a valid signature on keeps it
+        if (nIn < vfSigned.size() && vfSigned[nIn])
             continue;
         if (!fReady) {
             txdata.InitPQ(txConst, std::vector<CTxOut>(spent));
