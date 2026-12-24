@@ -62,6 +62,21 @@ class CheckSigPQWalletRawTest(BitcoinTestFramework):
         payer.generate(1)
         self.sync_all()
 
+        # an input of another wallet: each signs its own, and finds the other's signature valid
+        mine, _ = self.paid(wallet.getnewpqaddress('mldsa44'), 10)
+        theirs, _ = self.paid(payer.getnewpqaddress('mldsa44'), 10)
+        raw = wallet.createrawtransaction([mine, theirs], {back: 19})
+        signed = wallet.signrawtransaction(raw)
+        assert_equal(signed['complete'], False)
+        assert_equal([e['txid'] for e in signed['errors']], [theirs['txid']])
+        signed = payer.signrawtransaction(signed['hex'])
+        assert_equal(signed['complete'], True)
+        assert_equal(wallet.signrawtransaction(signed['hex'], [], [])['complete'], True)
+        wallet.sendrawtransaction(signed['hex'])
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+
         pq, pq_script = self.paid(wallet.getnewpqaddress('mldsa44'), 10)
         plain, _ = self.paid(wallet.getnewaddress(), 10)
         raw = wallet.createrawtransaction([pq, plain], {back: 19})
