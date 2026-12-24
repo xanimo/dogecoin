@@ -675,6 +675,9 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             "  ]\n"
             "}\n"
 
+            "\nAn input that spends a post-quantum output of the wallet is signed with ALL, by the wallet's key only, and only\n"
+            "when every output the transaction spends is in the chain, the mempool or prevtxs with its amount.\n"
+
             "\nExamples:\n"
             + HelpExampleCli("signrawtransaction", "\"myhex\"")
             + HelpExampleRpc("signrawtransaction", "\"myhex\"")
@@ -748,6 +751,9 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         EnsureWalletIsUnlocked();
 #endif
 
+    // Outputs given in the RPC call with no amount
+    std::set<COutPoint> setNoAmount;
+
     // Add previous txouts given in the RPC call:
     if (request.params.size() > 1 && !request.params[1].isNull()) {
         UniValue prevTxs = request.params[1].get_array();
@@ -786,8 +792,10 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
                     coins->vout.resize(nOut+1);
                 coins->vout[nOut].scriptPubKey = scriptPubKey;
                 coins->vout[nOut].nValue = 0;
+                setNoAmount.insert(COutPoint(txid, nOut));
                 if (prevOut.exists("amount")) {
                     coins->vout[nOut].nValue = AmountFromValue(find_value(prevOut, "amount"));
+                    setNoAmount.erase(COutPoint(txid, nOut));
                 }
             }
 
@@ -843,6 +851,46 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     // Use CTransaction for the constant parts of the
     // transaction to avoid rehashing.
     const CTransaction txConst(mergedTx);
+
+    // A post-quantum signature commits to every output the transaction spends, so the wallet's
+    // inputs of that kind are signed together, and only where each of those outputs is known.
+    std::vector<bool> vfPQ(mergedTx.vin.size(), false);
+    bool fPQSeen = true, fPQSigned = false;
+    PrecomputedTransactionData txdataPQ(txConst);
+    unsigned int nPQFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ;
+#ifdef ENABLE_WALLET
+    if (pwalletMain && !fGivenKeys) {
+        const Consensus::Params& consensus = Params().GetConsensus(0);
+        if (consensus.fCheckSigPQFalcon)
+            nPQFlags |= SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
+        if (consensus.fCheckSigPQShrincs)
+            nPQFlags |= SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS;
+        std::vector<CTxOut> vSpent;
+        bool fAnyPQ = false;
+        for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
+            const COutPoint& prevout = mergedTx.vin[i].prevout;
+            const CCoins* coins = view.AccessCoins(prevout.hash);
+            if (coins == NULL || !coins->IsAvailable(prevout.n) || setNoAmount.count(prevout)) {
+                fPQSeen = false;
+                // an output that is known and has no amount can still be the wallet's
+                if (coins == NULL || !coins->IsAvailable(prevout.n))
+                    continue;
+            } else {
+                vSpent.push_back(coins->vout[prevout.n]);
+            }
+            std::vector<unsigned char> vchCommit;
+            if (pwalletMain->IsMinePQ(coins->vout[prevout.n].scriptPubKey, vchCommit)) {
+                vfPQ[i] = true;
+                fAnyPQ = true;
+            }
+        }
+        if (fAnyPQ && fPQSeen && nHashType == SIGHASH_ALL) {
+            fPQSigned = pwalletMain->SignPQInputs(mergedTx, vSpent);
+            txdataPQ.InitPQ(txConst, std::move(vSpent));
+        }
+    }
+#endif
+
     // Sign what we can:
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
         CTxIn& txin = mergedTx.vin[i];
@@ -853,6 +901,19 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         }
         const CScript& prevPubKey = coins->vout[txin.prevout.n].scriptPubKey;
         const CAmount& amount = coins->vout[txin.prevout.n].nValue;
+
+        if (vfPQ[i]) {
+            ScriptError serror = SCRIPT_ERR_OK;
+            if (nHashType != SIGHASH_ALL)
+                TxInErrorToJSON(txin, vErrors, "A post-quantum input is signed with ALL only");
+            else if (!fPQSeen)
+                TxInErrorToJSON(txin, vErrors, "A post-quantum signature commits to every output the transaction spends: give each one that is not in the chain or the mempool in prevtxs, with its amount");
+            else if (!fPQSigned)
+                TxInErrorToJSON(txin, vErrors, "Signing the post-quantum input failed");
+            else if (!VerifyScript(txin.scriptSig, prevPubKey, NULL, nPQFlags, TransactionSignatureChecker(&txConst, i, amount, txdataPQ), &serror))
+                TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
+            continue;
+        }
 
         SignatureData sigdata;
         // Only sign SIGHASH_SINGLE if there's a corresponding output:
