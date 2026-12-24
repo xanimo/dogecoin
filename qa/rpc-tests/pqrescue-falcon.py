@@ -72,8 +72,8 @@ class PQRescueFalconTest(BitcoinTestFramework):
         slh = off.pqkeygen('slhdsa128s')
         dest = on.getnewaddress()
         thief = on.getnewaddress()
-        falcon_coin = self.fund(falcon['address'])
-        slh_coin = self.fund(slh['address'])
+        falcon_coin, falcon_second = self.fund(falcon['address']), self.fund(falcon['address'])
+        slh_coin, slh_second = self.fund(slh['address']), self.fund(slh['address'])
         off.generate(RESCUE_HEIGHT - off.getblockcount())
         self.sync_all()
 
@@ -119,6 +119,23 @@ class PQRescueFalconTest(BitcoinTestFramework):
         assert_equal(result, None)
         assert_equal(off.getbestblockhash(), blockhash)
         assert_equal(off.getrawtransaction(rescue.hash, 1)['confirmations'], 1)
+
+        # beside a rescued input an exempt one is under no rule: its value goes anywhere, and no
+        # more than its value does, so what the rescued input may leave unpaid is fee and nothing else
+        def both(elsewhere):
+            raw = off.createrawtransaction([falcon_second, slh_second], {dest: 999, thief: elsewhere})
+            raw = on.pqsignrawtransaction(raw, 0, 'falcon512', falcon['pubkey'], falcon['seckey'])
+            return off.pqsignrawtransaction(raw, 1, 'slhdsa128s', slh['pubkey'], slh['seckey'])
+        over = both(1000.5)
+        assert_raises_jsonrpc(-26, "bad-txns-pqrescue-destination", off.sendrawtransaction, over)
+        result, _ = self.submit(off, FromHex(CTransaction(), over))
+        assert_equal(result, "bad-txns-pqrescue-destination")
+        exact = FromHex(CTransaction(), both(1000))
+        result, blockhash = self.submit(off, exact)
+        assert_equal(result, None)
+        assert_equal(off.getbestblockhash(), blockhash)
+        exact.rehash()
+        assert_equal(off.getrawtransaction(exact.hash, 1)['confirmations'], 1)
 
 
 if __name__ == '__main__':
