@@ -270,6 +270,17 @@ void mw::Transaction::Validate() const
         }
     }
 
+    // Nor two inputs that name one output: an input's hash covers its key and signature, so
+    // the order above does not see the pair. A block refuses it (Duplicate input).
+    {
+        std::set<mw::Hash> input_ids;
+        for (const auto& input : m_body.GetInputs()) {
+            if (!input_ids.insert(input.GetOutputID()).second) {
+                throw std::runtime_error("Duplicate input");
+            }
+        }
+    }
+
     // Cryptographic soundness: range proofs, kernel + input owner signatures, and
     // the value + stealth balances (shared with Block::Validate).
     mw::ValidateBodyCrypto(m_body, m_kernelOffset, m_stealthOffset);
