@@ -905,8 +905,18 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
                 }
             }
         }
-        if (nHashType == SIGHASH_ALL)
-            fPQSigned = pwalletMain->SignPQInputs(mergedTx, vSpent, vfPQValid);
+        std::vector<CPQSignJob> vPQJobs;
+        if (nHashType == SIGHASH_ALL && pwalletMain->PreparePQSignatures(mergedTx, vSpent, vPQJobs, vfPQValid)) {
+            // The keys and digests are copied out and every output is in the view above, so the
+            // signatures are made with the locks released. This RPC holds each of them once.
+            LEAVE_CRITICAL_SECTION(pwalletMain->cs_wallet);
+            LEAVE_CRITICAL_SECTION(cs_main);
+            fPQSigned = CWallet::MakePQSignatures(vPQJobs);
+            ENTER_CRITICAL_SECTION(cs_main);
+            ENTER_CRITICAL_SECTION(pwalletMain->cs_wallet);
+            if (fPQSigned)
+                CWallet::ApplyPQSignatures(mergedTx, vPQJobs);
+        }
     }
 #endif
     // Another signer's post-quantum input is checked as the mempool checks it, where the opcode

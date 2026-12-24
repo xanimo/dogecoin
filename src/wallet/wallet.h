@@ -566,6 +566,15 @@ struct SweepReport {
  * A CWallet is an extension of a keystore, which also maintains a set of transactions and balances,
  * and provides the ability to create new transactions.
  */
+/** One post-quantum signature to make */
+struct CPQSignJob
+{
+    unsigned int nIn;
+    unsigned char alg;
+    std::vector<unsigned char> pubkey, seckey, sig;
+    uint256 hash;
+};
+
 class CWallet : public CCryptoKeyStore, public CValidationInterface
 {
 private:
@@ -848,11 +857,15 @@ EXPERIMENTAL_FEATURE
      * selected by SelectCoins(); Also create the change output, when needed
      * @note passing nChangePosInOut as -1 will result in setting a random position
      */
+    /**
+     * @param fUnlockToSign the caller holds cs_main and cs_wallet once each, and they are released
+     * while post-quantum signatures are made. The coins selected are locked for that time.
+     */
     bool CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet, int& nChangePosInOut,
-                           std::string& strFailReason, const CCoinControl *coinControl = NULL, bool sign = true);
+                           std::string& strFailReason, const CCoinControl *coinControl = NULL, bool sign = true, bool fUnlockToSign = false);
     /** CreateTransaction with one way of selecting coins; fTooLarge is set when the result is over the standard size. */
     bool CreateTransactionFrom(const std::vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet, int& nChangePosInOut,
-                               std::string& strFailReason, const CCoinControl *coinControl, bool sign, bool fLargestFirst, bool& fTooLarge);
+                               std::string& strFailReason, const CCoinControl *coinControl, bool sign, bool fLargestFirst, bool& fTooLarge, bool fUnlockToSign);
     bool CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, CConnman* connman, CValidationState& state);
 
     void ListAccountCreditDebit(const std::string& strAccount, std::list<CAccountingEntry>& entries);
@@ -1059,6 +1072,12 @@ EXPERIMENTAL_FEATURE
     bool HavePQCachedKey(const std::vector<unsigned char>& commit) const;
     /** The key pair of a commitment given out before. The wallet must be unlocked. */
     bool GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const;
+    /** The key and digest of each of this wallet's post-quantum inputs that has no signature, copied out so that they can be signed with no lock held. */
+    bool PreparePQSignatures(const CMutableTransaction& tx, const std::vector<CTxOut>& spent, std::vector<CPQSignJob>& jobs, const std::vector<bool>& vfSigned = std::vector<bool>()) const;
+    /** Make the signatures and wipe the keys. Needs neither cs_main nor cs_wallet. */
+    static bool MakePQSignatures(std::vector<CPQSignJob>& jobs);
+    /** Set the scriptSig of each input a signature was made for. */
+    static void ApplyPQSignatures(CMutableTransaction& tx, const std::vector<CPQSignJob>& jobs);
     /** Sign every input that spends an output locked to one of this wallet's post-quantum keys. spent is the output of each input, in order. */
     bool SignPQInputs(CMutableTransaction& tx, const std::vector<CTxOut>& spent, const std::vector<bool>& vfSigned = std::vector<bool>()) const;
     /** Whether a script is the bare output of one of this wallet's post-quantum keys */
