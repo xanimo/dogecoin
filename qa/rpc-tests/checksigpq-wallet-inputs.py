@@ -48,12 +48,17 @@ class CheckSigPQWalletInputsTest(BitcoinTestFramework):
 
         # 26 ML-DSA-44 inputs fit a standard transaction and 30 do not
         assert_equal(self.pay(30), "Transaction too large")
+        # a transaction that is funded and not signed is held to the size it will have once signed
+        unfunded = wallet.createrawtransaction([], {self.back: 30})
+        assert_raises_jsonrpc(-4, "Transaction too large", wallet.fundrawtransaction, unfunded)
 
         payer.sendtoaddress(wallet.getnewpqaddress('mldsa44'), 1000)
         payer.generate(1)
         self.sync_all()
 
         # the small outputs cover these and do not fit, and the large one does
+        funded = wallet.fundrawtransaction(unfunded)
+        assert_equal(len(wallet.decoderawtransaction(funded['hex'])['vin']), 1)
         assert_equal(self.pay(30), 1)
         assert_equal(self.pay(35), 1)
         # the 40 small outputs are still there, beside the change

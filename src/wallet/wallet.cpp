@@ -3435,6 +3435,7 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
 
     {
         set<pair<const CWalletTx*,unsigned int> > setCoins;
+        int64_t nWeightWithDummies = 0;
         LOCK2(cs_main, cs_wallet);
         {
             txNew.nLockTime = GetLocktimeForNewTransaction();
@@ -3650,6 +3651,7 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                 unsigned int nBytes = GetVirtualTransactionSize(txNew);
 
                 CTransaction txNewConst(txNew);
+                nWeightWithDummies = GetTransactionWeight(txNewConst);
                 dPriority = txNewConst.ComputePriority(dPriority, nBytes);
 
                 // Remove scriptSigs to eliminate the fee calculation dummy signatures
@@ -3742,6 +3744,16 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                 nFeeRet = nFeeNeeded;
                 continue;
             }
+        }
+
+        // The dummy signatures are as long as the real ones can be, so what was over the standard
+        // size with them is over it once signed. Nothing has been signed yet, and a transaction
+        // that is funded and not signed is measured here or nowhere.
+        if (nWeightWithDummies >= MAX_STANDARD_TX_WEIGHT)
+        {
+            strFailReason = _("Transaction too large");
+            fTooLarge = true;
+            return false;
         }
 
         if (sign)
