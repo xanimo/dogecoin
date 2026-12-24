@@ -127,6 +127,26 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         assert second.error is not None and 'Insufficient funds' in str(second.error), (second.error, second.result)
         assert_equal(wallet.listlockunspent(), [mine[0]])
         wallet.lockunspent(True)
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+
+        # an account that holds enough for one payment makes one, of two asked for at once
+        self.fund(20)
+        wallet.move("", "a", 8)
+        first = Call(1, 'sendfrom', "a", back, 7)
+        second = Call(1, 'sendfrom', "a", back, 7)
+        first.start()
+        time.sleep(1)
+        second.start()
+        first.join()
+        second.join()
+        assert first.error is None, first.error
+        assert second.error is not None and 'Account has insufficient funds' in str(second.error), (second.error, second.result)
+        assert wallet.getbalance("a") > 0
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
 
 
 if __name__ == '__main__':
