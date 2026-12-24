@@ -166,6 +166,7 @@ testScripts = [
     'pqrescue-rebuild.py',
     'pqrescue-rewritten-spend.py',
     'pqrescue-forms.py',
+    'pqrescue-early-confirm.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',

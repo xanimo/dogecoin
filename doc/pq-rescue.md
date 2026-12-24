@@ -84,7 +84,10 @@ broadcast, would otherwise void a matured claim and leave the output to a
 signature alone. a spend that gives x is valid from the height only under a
 claim that has matured, so nobody can put x on chain that way ahead of the
 owner. before the height, where a spend needs no claim, a wallet that has
-claimed waits N blocks before it broadcasts a spend that gives x. an x on chain
+claimed waits N blocks before it broadcasts a spend that gives x, and as many
+more as it would wait for a payment: broadcast at N, the spend can confirm one
+block lower in a block that replaces the tip, where it is less than N above the
+claim and voids it. from the height it is not valid any lower. an x on chain
 with no claim that counts is spent as it always was, and
 that includes an x someone else pushed in an OP_RETURN before any claim. from the height a spend gives x only in the form it carries: the other two forms
 of a key go on chain with it and move no claim, since a spend of another form's
