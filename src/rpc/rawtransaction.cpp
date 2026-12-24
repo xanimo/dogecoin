@@ -914,6 +914,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
             fPQSigned = CWallet::MakePQSignatures(vPQJobs);
             ENTER_CRITICAL_SECTION(cs_main);
             ENTER_CRITICAL_SECTION(pwalletMain->cs_wallet);
+            // The inputs below are signed from the wallet, which may have been locked meanwhile
+            EnsureWalletIsUnlocked();
             if (fPQSigned)
                 CWallet::ApplyPQSignatures(mergedTx, vPQJobs);
         }
