@@ -148,6 +148,30 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         payer.generate(1)
         self.sync_all()
 
+        # a wallet locked while signrawtransaction signs says so, and signs nothing by halves
+        wallet.encryptwallet("pass")
+        dogecoind_processes[1].wait()
+        self.nodes[1] = wallet = start_node(1, self.options.tmpdir, ["-acceptnonstdtxn=0"])
+        connect_nodes_bi(self.nodes, 0, 1)
+        wallet.walletpassphrase("pass", 600)
+        for u in wallet.listunspent():
+            wallet.lockunspent(False, [{'txid': u['txid'], 'vout': u['vout']}])
+        self.fund(8)
+        payer.sendtoaddress(wallet.getnewaddress(), 2)
+        payer.generate(1)
+        self.sync_all()
+        inputs = [{'txid': u['txid'], 'vout': u['vout']} for u in wallet.listunspent()]
+        assert_equal(len(inputs), 9)
+        raw = wallet.createrawtransaction(inputs, {back: 9})
+        sign = Call(1, 'signrawtransaction', raw)
+        sign.start()
+        time.sleep(1)
+        wallet.walletlock()
+        sign.join()
+        assert sign.result is None and 'walletpassphrase' in str(sign.error), (sign.error, sign.result)
+        wallet.walletpassphrase("pass", 600)
+        assert_equal(wallet.signrawtransaction(raw)['complete'], True)
+
 
 if __name__ == '__main__':
     CheckSigPQWalletLockTest().main()
