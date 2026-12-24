@@ -107,6 +107,27 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         # nothing is left locked
         assert_equal(wallet.listlockunspent(), [])
 
+        # what a payment holds is not lockunspent's: unlocking everything while it signs does
+        # not let a second payment take its outputs, and a lock the user sets then stays
+        self.fund(12)
+        mine = [{'txid': u['txid'], 'vout': u['vout']} for u in wallet.listunspent() if u['amount'] == 1]
+        assert_equal(len(mine), 12)
+        first = Call(1, 'sendtoaddress', back, 11)
+        second = Call(1, 'sendtoaddress', back, 11)
+        first.start()
+        time.sleep(1)
+        assert_equal(wallet.listlockunspent(), [])
+        wallet.lockunspent(True)
+        second.start()
+        time.sleep(1)
+        wallet.lockunspent(False, [mine[0]])
+        first.join()
+        second.join()
+        assert first.error is None, first.error
+        assert second.error is not None and 'Insufficient funds' in str(second.error), (second.error, second.result)
+        assert_equal(wallet.listlockunspent(), [mine[0]])
+        wallet.lockunspent(True)
+
 
 if __name__ == '__main__':
     CheckSigPQWalletLockTest().main()
