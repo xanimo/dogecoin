@@ -2347,13 +2347,22 @@ static CCriticalSection cs_pqsign;
 
 bool CWallet::MakePQSignatures(std::vector<CPQSignJob>& jobs)
 {
-    LOCK(cs_pqsign);
     bool fSigned = true;
+    // Nothing is thrown past here: the callers have released locks they take again by hand
+    try {
+        LOCK(cs_pqsign);
+        for (CPQSignJob& job : jobs) {
+            if (!fSigned || !PQSignHash(job.alg, job.pubkey, job.seckey, job.hash, job.sig))
+                fSigned = false;
+            else
+                job.sig.push_back(SIGHASH_ALL);
+            memory_cleanse(job.seckey.data(), job.seckey.size());
+            job.seckey.clear();
+        }
+    } catch (const std::exception&) {
+        fSigned = false;
+    }
     for (CPQSignJob& job : jobs) {
-        if (fSigned && PQSignHash(job.alg, job.pubkey, job.seckey, job.hash, job.sig))
-            job.sig.push_back(SIGHASH_ALL);
-        else
-            fSigned = false;
         memory_cleanse(job.seckey.data(), job.seckey.size());
         job.seckey.clear();
     }
