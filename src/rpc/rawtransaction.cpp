@@ -853,43 +853,44 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
     const CTransaction txConst(mergedTx);
 
     // A post-quantum signature commits to every output the transaction spends, so the wallet's
-    // inputs of that kind are signed together, and only where each of those outputs is known.
+    // inputs of that kind are signed together, and any such input is checked, only where each
+    // of those outputs is known.
     std::vector<bool> vfPQ(mergedTx.vin.size(), false);
-    bool fPQSeen = true, fPQSigned = false;
+    bool fPQSeen = true, fPQSigned = false, fAnyPQ = false;
     PrecomputedTransactionData txdataPQ(txConst);
     unsigned int nPQFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSIGPQ;
+    if (Params().GetConsensus(0).fCheckSigPQFalcon)
+        nPQFlags |= SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
+    if (Params().GetConsensus(0).fCheckSigPQShrincs)
+        nPQFlags |= SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS;
+    std::vector<CTxOut> vSpent;
+    for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
+        const COutPoint& prevout = mergedTx.vin[i].prevout;
+        const CCoins* coins = view.AccessCoins(prevout.hash);
+        const bool fAvailable = coins != NULL && coins->IsAvailable(prevout.n);
+        if (!fAvailable || setNoAmount.count(prevout))
+            fPQSeen = false;
+        else
+            vSpent.push_back(coins->vout[prevout.n]);
 #ifdef ENABLE_WALLET
-    if (pwalletMain && !fGivenKeys) {
-        const Consensus::Params& consensus = Params().GetConsensus(0);
-        if (consensus.fCheckSigPQFalcon)
-            nPQFlags |= SCRIPT_VERIFY_CHECKSIGPQ_FALCON;
-        if (consensus.fCheckSigPQShrincs)
-            nPQFlags |= SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS;
-        std::vector<CTxOut> vSpent;
-        bool fAnyPQ = false;
-        for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
-            const COutPoint& prevout = mergedTx.vin[i].prevout;
-            const CCoins* coins = view.AccessCoins(prevout.hash);
-            if (coins == NULL || !coins->IsAvailable(prevout.n) || setNoAmount.count(prevout)) {
-                fPQSeen = false;
-                // an output that is known and has no amount can still be the wallet's
-                if (coins == NULL || !coins->IsAvailable(prevout.n))
-                    continue;
-            } else {
-                vSpent.push_back(coins->vout[prevout.n]);
-            }
-            std::vector<unsigned char> vchCommit;
-            if (pwalletMain->IsMinePQ(coins->vout[prevout.n].scriptPubKey, vchCommit)) {
-                vfPQ[i] = true;
-                fAnyPQ = true;
-            }
+        // an output that is known and has no amount can still be the wallet's
+        std::vector<unsigned char> vchCommit;
+        if (fAvailable && pwalletMain && !fGivenKeys && pwalletMain->IsMinePQ(coins->vout[prevout.n].scriptPubKey, vchCommit)) {
+            vfPQ[i] = true;
+            fAnyPQ = true;
         }
-        if (fAnyPQ && fPQSeen && nHashType == SIGHASH_ALL) {
-            fPQSigned = pwalletMain->SignPQInputs(mergedTx, vSpent);
-            txdataPQ.InitPQ(txConst, std::move(vSpent));
-        }
-    }
 #endif
+    }
+    if (fPQSeen)
+        txdataPQ.InitPQ(txConst, std::vector<CTxOut>(vSpent));
+#ifdef ENABLE_WALLET
+    if (fAnyPQ && fPQSeen && nHashType == SIGHASH_ALL)
+        fPQSigned = pwalletMain->SignPQInputs(mergedTx, vSpent);
+#endif
+    // Another signer's post-quantum input is checked as the mempool checks it, where the opcode
+    // is enforced. Checked as any other script it runs a reserved opcode, and a transaction that
+    // two wallets signed would never be complete.
+    const bool fCheckPQ = fPQSeen && IsCheckSigPQEnabled(chainActive.Tip(), Params());
 
     // Sign what we can:
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
@@ -930,7 +931,10 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         UpdateTransaction(mergedTx, i, sigdata);
 
         ScriptError serror = SCRIPT_ERR_OK;
-        if (!VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txConst, i, amount), &serror)) {
+        const bool fVerified = fCheckPQ
+            ? VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, nPQFlags, TransactionSignatureChecker(&txConst, i, amount, txdataPQ), &serror)
+            : VerifyScript(txin.scriptSig, prevPubKey, &txin.scriptWitness, STANDARD_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txConst, i, amount), &serror);
+        if (!fVerified) {
             TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));
         }
     }
