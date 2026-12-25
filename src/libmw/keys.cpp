@@ -69,6 +69,12 @@ PublicKey PublicKeyFrom(const SecretKey& key)
     return Serialize(pubkey);
 }
 
+bool IsValidPublicKey(const PublicKey& pubkey) noexcept
+{
+    secp256k1_pubkey parsed;
+    return secp256k1_ec_pubkey_parse(Ctx(), &parsed, pubkey.data(), PublicKey::SIZE) != 0;
+}
+
 SecretKey AddSecretKeys(const SecretKey& a, const SecretKey& b)
 {
     std::vector<uint8_t> sum(a.data(), a.data() + SecretKey::SIZE);

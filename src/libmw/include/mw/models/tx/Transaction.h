@@ -119,6 +119,11 @@ public:
         for (const auto& input : m_body.GetInputs()) {
             if (!input.IsStandard()) return false;
         }
+        // An output has the standard fields and no other feature, as upstream,
+        // so one that carries extra data is not relayed.
+        for (const auto& output : m_body.GetOutputs()) {
+            if (!output.IsStandard()) return false;
+        }
         return true;
     }
 

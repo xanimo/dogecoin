@@ -24,6 +24,9 @@ namespace Keys {
     // Public key P = k*G for secret key k.
     PublicKey PublicKeyFrom(const SecretKey& key);
 
+    // Whether the 33 bytes are a point on the curve. Does not throw.
+    bool IsValidPublicKey(const PublicKey& pubkey) noexcept;
+
     // Scalar sum (a + b) mod n. Used to combine blinding factors / derive keys.
     SecretKey AddSecretKeys(const SecretKey& a, const SecretKey& b);
 

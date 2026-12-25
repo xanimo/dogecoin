@@ -8,6 +8,7 @@
 
 #include <mw/common/Deserialize.h>
 #include <mw/common/Traits.h>
+#include <mw/crypto/Keys.h>
 #include <mw/models/crypto/Commitment.h>
 #include <mw/models/crypto/PublicKey.h>
 #include <mw/models/crypto/Signature.h>
@@ -120,6 +121,11 @@ public:
     const Signature& GetSignature() const { return m_signature; }
 
     bool HasStandardFields() const { return m_message.HasStandardFields(); }
+    bool IsStandard() const noexcept {
+        return m_message.GetFeatures() == OutputMessage::STANDARD_FIELDS_FEATURE_BIT
+            && Keys::IsValidPublicKey(m_message.GetKeyExchangePubKey())
+            && Keys::IsValidPublicKey(m_receiverPubKey);
+    }
     const std::vector<uint8_t>& GetExtraData() const { return m_message.GetExtraData(); }
 
     /// The output ID is a hash of the output (excluding the full range proof data,

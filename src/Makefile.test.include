@@ -99,6 +99,7 @@ BITCOIN_TESTS =\
   test/DoS_tests.cpp \
   test/dogecoin_tests.cpp \
   test/mweb_round2_tests.cpp \
+  test/mweb_output_standard_tests.cpp \
   test/mweb_pegin_count_tests.cpp \
   test/mweb_twice_tests.cpp \
   test/mweb_scratch_tests.cpp \

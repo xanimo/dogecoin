@@ -2363,10 +2363,10 @@ BOOST_AUTO_TEST_CASE(mweb_body_added_to_is_refused_as_a_copy)
 // consensus limits so a peer cannot buy a block's worth of verification free.
 BOOST_AUTO_TEST_CASE(mweb_policy_standardness)
 {
-    auto blind = [](uint8_t b) { return mw::BlindingFactor(std::vector<uint8_t>(32, b)); };
-
-    const mw::Transaction mwtx =
-        mw::wallet::TxBuilder::Build({}, {{90, blind(0xB1)}}, 10, /*pegin=*/100, blind(0xB2));
+    // a stealth output, since relay asks an output for the standard fields
+    const mw::wallet::StealthAddress addr{mw::Keys::PublicKeyFrom(mw::SecretKey(std::vector<uint8_t>(32, 0xB1))),
+                                          mw::Keys::PublicKeyFrom(mw::SecretKey(std::vector<uint8_t>(32, 0xB2)))};
+    const mw::Transaction mwtx = MWEB::Wallet::BuildPegIn(100, 10, addr).tx;
     const CTransaction peginTx =
         MWEB::Wallet::CreatePegInTransaction(mwtx, std::vector<CTxIn>(1));
 
