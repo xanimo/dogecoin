@@ -383,6 +383,20 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state, c
                     false, "MWEB input does not match the output it spends");
             }
         }
+        // Nor may it carry a kernel that a transaction in the pool carries, as on Litecoin
+        // (mweb-kernel-conflict). A kernel is under neither inputs nor outputs, so another
+        // transaction can carry it, a block takes it once, and mining one removed the other.
+        // A transaction the pool has is told so by its txid further on.
+        if (pool != NULL && pool->exists(tx.GetHash()))
+            pool = NULL;
+        if (pool != NULL) {
+            for (const mw::Hash& id : tx.mweb_tx.GetKernelIDs()) {
+                if (pool->HasMWEBKernel(id)) {
+                    return state.DoS(0, false, REJECT_NONSTANDARD, "mweb-kernel-conflict",
+                        false, "MWEB kernel is carried by a transaction in the mempool");
+                }
+            }
+        }
         // Nor may it create an output the state already holds, spent or not. A block that
         // does is refused (MWEBState::ApplyBlock) and the builder leaves the transaction out,
         // so it would keep a place here at a fee it could never be charged. Not scored, for

@@ -536,6 +536,8 @@ public:
     /** MWEB: the pool transaction that makes each extension-block output, the first seen if
      *  several do. A pool transaction that spends the output is that transaction's child. */
     std::map<mw::Hash, const CTransaction*> mapMWEBOutputs;
+    /** MWEB: the pool transaction that carries each kernel. A block takes a kernel once. */
+    std::map<mw::Hash, const CTransaction*> mapMWEBKernels;
     std::map<uint256, std::pair<double, CAmount> > mapDeltas;
 
     /** Create a new CTxMemPool.
@@ -575,6 +577,8 @@ public:
                             const std::vector<mw::Hash>& blockOutputIDs);
     /** MWEB: the pool transaction that spends this extension-block output, or NULL. */
     const CTransaction* GetMWEBConflict(const mw::Hash& outputID) const;
+    /** MWEB: whether a pool transaction carries the kernel. */
+    bool HasMWEBKernel(const mw::Hash& kernelID) const;
     /** MWEB: the extension-block output a pool transaction makes, if one makes it. */
     bool GetMWEBOutput(const mw::Hash& outputID, mw::Output& output) const;
 

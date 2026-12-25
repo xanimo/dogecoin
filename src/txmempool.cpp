@@ -444,6 +444,8 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
         // the first to make an output stays its maker
         for (const mw::Output& output : tx.mweb_tx.m_transaction->GetOutputs())
             mapMWEBOutputs.insert(std::make_pair(output.GetOutputID(), &tx));
+        for (const mw::Hash& id : tx.mweb_tx.GetKernelIDs())
+            mapMWEBKernels.insert(std::make_pair(id, &tx));
     }
     // Don't bother worrying about child transactions of this one.
     // Normal case of a new transaction arriving is that there can't be any
@@ -488,6 +490,11 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
             std::map<mw::Hash, const CTransaction*>::iterator made = mapMWEBOutputs.find(output.GetOutputID());
             if (made != mapMWEBOutputs.end() && made->second == &it->GetTx())
                 mapMWEBOutputs.erase(made);
+        }
+        for (const mw::Hash& id : it->GetTx().mweb_tx.GetKernelIDs()) {
+            std::map<mw::Hash, const CTransaction*>::iterator carried = mapMWEBKernels.find(id);
+            if (carried != mapMWEBKernels.end() && carried->second == &it->GetTx())
+                mapMWEBKernels.erase(carried);
         }
     }
 
@@ -707,6 +714,12 @@ CTxMemPool::setEntries CTxMemPool::GetMWEBChildren(const CTransaction& tx) const
     return children;
 }
 
+bool CTxMemPool::HasMWEBKernel(const mw::Hash& kernelID) const
+{
+    LOCK(cs);
+    return mapMWEBKernels.count(kernelID) > 0;
+}
+
 const CTransaction* CTxMemPool::GetMWEBConflict(const mw::Hash& outputID) const
 {
     LOCK(cs);
@@ -840,6 +853,7 @@ void CTxMemPool::_clear()
     mapNextTx.clear();
     mapNextMWEB.clear();
     mapMWEBOutputs.clear();
+    mapMWEBKernels.clear();
     totalTxSize = 0;
     cachedInnerUsage = 0;
     lastRollingFeeUpdate = GetTime();

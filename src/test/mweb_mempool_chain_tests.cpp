@@ -105,10 +105,15 @@ BOOST_AUTO_TEST_CASE(a_spend_of_what_the_mempool_makes)
     BOOST_CHECK_EQUAL(Refusal(Alone(MWEB::Wallet::BuildStealthSpend(other, FEE, addr)), &pool, &score), "bad-mweb-input-mismatch");
     BOOST_CHECK_EQUAL(score, 10);
 
-    // a second transaction that makes the parent's output is refused
+    // a second transaction that carries the parent's kernel is refused, and is not when the
+    // parent is not there. mweb-refused-spend.py has one that makes its output under another
     score = -1;
-    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN), &pool, &score), "mweb-output-already-in-mempool");
+    BOOST_CHECK(pool.HasMWEBKernel(paid.tx.GetKernels()[0].GetKernelID()));
+    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN), &pool, &score), "mweb-kernel-conflict");
     BOOST_CHECK_EQUAL(score, 0);
+    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN), NULL), "");
+    // the parent itself is left to be told that the pool has it
+    BOOST_CHECK_EQUAL(Refusal(parent, &pool), "");
 
     // the child is the parent's child and the grandchild the child's
     pool.addUnchecked(child.GetHash(), entry.FromTx(child));
@@ -172,6 +177,7 @@ BOOST_AUTO_TEST_CASE(a_spend_of_what_the_mempool_makes)
     BOOST_CHECK_EQUAL(pool.size(), 0U);
     BOOST_CHECK(pool.mapMWEBOutputs.empty());
     BOOST_CHECK(pool.mapNextMWEB.empty());
+    BOOST_CHECK(pool.mapMWEBKernels.empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
