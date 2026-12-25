@@ -6,6 +6,8 @@
 #include "mweb/mweb_db.h"
 #include "util.h"
 
+#include <map>
+
 std::unique_ptr<CMWEBStateDB> g_mweb_state;
 
 CMWEBStateDB::CMWEBStateDB(size_t nCacheSize, bool fMemory, bool fWipe)
@@ -72,6 +74,11 @@ bool CMWEBStateDB::CheckInput(const mw::Input& input) const
     if (!GetOutput(input.GetOutputID(), spentOutput)) {
         return false; // spends an unknown or already-spent output
     }
+    return InputBindsOutput(input, spentOutput);
+}
+
+bool CMWEBStateDB::InputBindsOutput(const mw::Input& input, const mw::Output& spentOutput)
+{
     /* Reject null keys first: a null owner key compares equal to a null
        receiver key, so the comparison below would bind nothing. */
     if (input.GetOutputPubKey() == mw::PublicKey() ||
@@ -136,8 +143,21 @@ CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
     // this proves the spender owns the specific output it references -- not merely
     // that it knows some key. Checked before the accumulator advances so a bad
     // spend rejects the block without leaving state half-applied.
+    //
+    // The output may be one this block makes, as on Litecoin, whose view takes a
+    // block's outputs before it spends its inputs. It is held to the same binding.
+    std::map<mw::Hash, const mw::Output*> made;
+    for (const auto& output : block.GetOutputs()) {
+        made[output.GetOutputID()] = &output;
+    }
+    std::set<mw::Hash> spentHere; // made and spent by this block
     for (const auto& input : block.GetInputs()) {
-        if (!CheckInput(input)) {
+        const auto it = made.find(input.GetOutputID());
+        if (it == made.end()) {
+            if (!CheckInput(input)) {
+                return ConnectResult::INVALID;
+            }
+        } else if (!InputBindsOutput(input, *it->second) || !spentHere.insert(it->first).second) {
             return ConnectResult::INVALID;
         }
     }
@@ -155,7 +175,10 @@ CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
         blockAddedIDs.push_back(output.GetOutputID());
     }
     for (const auto& input : block.GetInputs()) {
-        blockSpentIDs.push_back(input.GetOutputID());
+        // one the block made goes with the rewind and has no bit to set again
+        if (spentHere.count(input.GetOutputID()) == 0) {
+            blockSpentIDs.push_back(input.GetOutputID());
+        }
     }
 
     // Drive the in-memory accumulator forward, then confirm the resulting roots are
@@ -183,6 +206,12 @@ CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
     for (const auto& input : block.GetInputs()) {
         const mw::Hash& output_id = input.GetOutputID();
 
+        // An output this block made was never in the set, so there is no row to
+        // erase and nothing for a disconnect to put back.
+        if (spentHere.count(output_id) > 0) {
+            continue;
+        }
+
         // Retrieve the full output for undo data
         mw::Output spentOutput;
         if (GetOutput(output_id, spentOutput)) {
@@ -195,7 +224,9 @@ CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
 
     // Add new outputs
     for (const auto& output : block.GetOutputs()) {
-        batch.Write(std::make_pair(MWEBDBKeys::UTXO, output.GetOutputID()), output);
+        if (spentHere.count(output.GetOutputID()) == 0) {
+            batch.Write(std::make_pair(MWEBDBKeys::UTXO, output.GetOutputID()), output);
+        }
         addedOutputIDs.push_back(output.GetOutputID());
     }
 

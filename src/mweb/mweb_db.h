@@ -59,6 +59,9 @@ public:
     /// that nothing is accepted for relay and mining that a block cannot connect with.
     bool CheckInput(const mw::Input& input) const;
 
+    /// Whether `input` carries the commitment and the one-time key of `output`.
+    static bool InputBindsOutput(const mw::Input& input, const mw::Output& output);
+
     /// The unspent outputs at leaf start_index and above, in leaf order, max_count
     /// at most and, after the first, max_bytes at most as they are serialized: an
     /// output may carry data of any length a block has room for. Reads the leaf

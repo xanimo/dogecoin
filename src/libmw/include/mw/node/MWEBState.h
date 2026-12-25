@@ -63,8 +63,9 @@ public:
     }
 
     // Apply a connected block: append its outputs and kernels, then spend the
-    // outputs its inputs reference. Returns false, having changed nothing, if an
-    // output id already exists or an input does not spend a known unspent output.
+    // outputs its inputs reference, which may be outputs of this block as on
+    // Litecoin. Returns false, having changed nothing, if an output id already
+    // exists or an input spends neither a known unspent output nor one of these.
     // Everything is checked before anything changes so that a refused block needs
     // no rollback: the caller's rollback used to run on a state this function had
     // not touched, and undid things the block never did.
@@ -76,14 +77,16 @@ public:
         // the row and drops the index entry outright, so a node that saw the
         // block and reorged away loses a coin a node that never saw it still has.
         // Only the block builder refused this before, which a miner need not use.
+        std::set<mw::Hash> making;
         for (const Output& output : block.GetOutputs()) {
             if (HasOutput(output.GetOutputID())) {
                 return false;
             }
+            making.insert(output.GetOutputID());
         }
         std::set<mw::Hash> spending;
         for (const Input& input : block.GetInputs()) {
-            if (!IsUnspentByOutputID(input.GetOutputID())) {
+            if (!IsUnspentByOutputID(input.GetOutputID()) && making.count(input.GetOutputID()) == 0) {
                 return false;
             }
             if (!spending.insert(input.GetOutputID()).second) {
@@ -108,8 +111,9 @@ public:
     // counts (dropping the outputs/kernels the block appended); the block's own
     // outputs are dropped from the index; and the outputs the block spent — which
     // were added by earlier blocks and so survive the rewind — are re-marked
-    // unspent from the undo data. Returns false if a spent output is unknown (undo
-    // data inconsistent with state).
+    // unspent from the undo data. An output the block both made and spent is not
+    // among them. Returns false if a spent output is unknown (undo data
+    // inconsistent with state).
     bool UndoBlock(uint64_t prevNumOutputs,
                    uint64_t prevNumKernels,
                    const std::vector<mw::Hash>& addedOutputIDs,
