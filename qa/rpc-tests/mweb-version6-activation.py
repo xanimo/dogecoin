@@ -181,11 +181,22 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         # that the new stealth output was recognised and confirmed.
         sp2 = node.mwebspend()
         assert_equal(sp2["spent_output"], sp["new_output"])
-        # A reorg that takes away the block with the output sp2 spends takes sp2 out of the
-        # mempool; left in, every template charged its weight and then dropped it.
+        # A reorg that takes away the block with the output sp2 spends gives sp back to the
+        # mempool, which remembers what the block took from it, and sp2 stays as its child.
         created = node.getbestblockhash()
         node.invalidateblock(created)
-        assert sp2["txid"] not in node.getrawmempool(), "MWEB spend of a reorged-out output kept"
+        assert_equal(sorted(node.getrawmempool()), sorted([sp["txid"], sp2["txid"]]))
+        assert_equal(node.getmempoolentry(sp2["txid"])["depends"], [sp["txid"]])
+        node.reconsiderblock(created)
+        assert_equal(node.getbestblockhash(), created)
+        assert_equal(node.getrawmempool(), [sp2["txid"]])
+        # A node that was restarted remembers nothing: the block's spend does not come back
+        # and sp2 goes, which left in would be charged to every template and then dropped.
+        stop_node(self.nodes[0], 0)
+        self.nodes[0] = node = start_node(0, self.options.tmpdir, ["-blockversion=6", "-fallbackfee=0.001"])
+        assert_equal(node.getrawmempool(), [sp2["txid"]])
+        node.invalidateblock(created)
+        assert_equal(node.getrawmempool(), [])
         node.reconsiderblock(created)
         assert_equal(node.getbestblockhash(), created)
         sp2 = node.mwebspend()

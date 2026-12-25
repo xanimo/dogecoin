@@ -10,6 +10,8 @@
 #include "clientversion.h"
 #include "consensus/consensus.h"
 #include "consensus/validation.h"
+#include "core_memusage.h"
+#include "memusage.h"
 #include "validation.h"
 #include "policy/policy.h"
 #include "policy/fees.h"
@@ -166,6 +168,13 @@ void CTxMemPool::UpdateTransactionsFromBlock(const std::vector<uint256> &vHashes
             // We can skip updating entries we've encountered before or that
             // are in the block (which are already accounted for).
             if (setChildren.insert(childIter).second && !setAlreadyIncluded.count(childHash)) {
+                UpdateChild(it, childIter, true);
+                UpdateParent(childIter, it, true);
+            }
+        }
+        // MWEB: and what spends an extension-block output it makes
+        BOOST_FOREACH(txiter childIter, GetMWEBChildren(it->GetTx())) {
+            if (setChildren.insert(childIter).second && !setAlreadyIncluded.count(childIter->GetTx().GetHash())) {
                 UpdateChild(it, childIter, true);
                 UpdateParent(childIter, it, true);
             }
@@ -361,8 +370,74 @@ void CTxMemPoolEntry::UpdateAncestorState(int64_t modifySize, CAmount modifyFee,
     assert(int(nSigOpCostWithAncestors) >= 0);
 }
 
+void RecentMWEBTxCache::Put(const mw::Hash& kernel_id, const CTransactionRef& tx)
+{
+    const auto it = m_index.find(kernel_id);
+    if (it != m_index.end()) {
+        // the kernel keeps its place: it is as old as it was
+        if (it->second->tx == tx)
+            return;
+        Release(it->second->tx);
+        it->second->tx = tx;
+    } else {
+        m_index.emplace(kernel_id, m_queue.insert(m_queue.end(), Entry{kernel_id, tx}));
+    }
+
+    const auto usage = m_tx_usage.emplace(tx.get(), TxUsage{0, 0});
+    if (usage.second) {
+        usage.first->second.bytes = memusage::MallocUsage(sizeof(CTransaction)) + RecursiveDynamicUsage(*tx) +
+                                    ::GetSerializeSize(*tx, SER_NETWORK, PROTOCOL_VERSION);
+        m_tx_bytes += usage.first->second.bytes;
+    }
+    ++usage.first->second.kernels;
+
+    while (m_queue.size() > m_max_kernels || m_tx_bytes > m_max_bytes)
+        EvictOldest();
+}
+
+CTransactionRef RecentMWEBTxCache::Get(const mw::Hash& kernel_id) const
+{
+    const auto it = m_index.find(kernel_id);
+    return it == m_index.end() ? nullptr : it->second->tx;
+}
+
+bool RecentMWEBTxCache::EvictOldest()
+{
+    if (m_queue.empty())
+        return false;
+    Release(m_queue.front().tx);
+    m_index.erase(m_queue.front().kernel_id);
+    m_queue.pop_front();
+    return true;
+}
+
+void RecentMWEBTxCache::Clear()
+{
+    m_queue.clear();
+    m_index.clear();
+    m_tx_usage.clear();
+    m_tx_bytes = 0;
+}
+
+size_t RecentMWEBTxCache::DynamicMemoryUsage() const
+{
+    return m_tx_bytes + memusage::MallocUsage(sizeof(Entry) + 2 * sizeof(void*)) * m_queue.size() +
+           memusage::DynamicUsage(m_index) + memusage::DynamicUsage(m_tx_usage);
+}
+
+void RecentMWEBTxCache::Release(const CTransactionRef& tx)
+{
+    const auto usage = m_tx_usage.find(tx.get());
+    assert(usage != m_tx_usage.end());
+    if (--usage->second.kernels == 0) {
+        m_tx_bytes -= usage->second.bytes;
+        m_tx_usage.erase(usage);
+    }
+}
+
 CTxMemPool::CTxMemPool(const CFeeRate& _minReasonableRelayFee) :
-    nTransactionsUpdated(0)
+    nTransactionsUpdated(0),
+    recentMWEBTxs(DEFAULT_MEMPOOL_MWEB_CACHE_SIZE, MAX_MEMPOOL_MWEB_CACHE_BYTES)
 {
     _clear(); //lock free clear
 
@@ -496,6 +571,11 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
             if (carried != mapMWEBKernels.end() && carried->second == &it->GetTx())
                 mapMWEBKernels.erase(carried);
         }
+        // kept in case the block that took it leaves the chain
+        if (reason == MemPoolRemovalReason::BLOCK || reason == MemPoolRemovalReason::REORG) {
+            for (const mw::Hash& id : it->GetTx().mweb_tx.GetKernelIDs())
+                recentMWEBTxs.Put(id, it->GetSharedTx());
+        }
     }
 
     if (vTxHashes.size() > 1) {
@@ -566,6 +646,19 @@ void CTxMemPool::removeRecursive(const CTransaction &origTx, MemPoolRemovalReaso
                 txiter nextit = mapTx.find(it->second->GetHash());
                 assert(nextit != mapTx.end());
                 txToRemove.insert(nextit);
+            }
+            // MWEB: and what spends an extension-block output it makes and nothing here does
+            if (origTx.HasMWEBTx()) {
+                for (const mw::Output& output : origTx.mweb_tx.m_transaction->GetOutputs()) {
+                    if (mapMWEBOutputs.count(output.GetOutputID()))
+                        continue;
+                    std::map<mw::Hash, const CTransaction*>::const_iterator it = mapNextMWEB.find(output.GetOutputID());
+                    if (it == mapNextMWEB.end())
+                        continue;
+                    txiter nextit = mapTx.find(it->second->GetHash());
+                    assert(nextit != mapTx.end());
+                    txToRemove.insert(nextit);
+                }
             }
         }
         setEntries setAllRemoves;
@@ -720,6 +813,22 @@ bool CTxMemPool::HasMWEBKernel(const mw::Hash& kernelID) const
     return mapMWEBKernels.count(kernelID) > 0;
 }
 
+CTransactionRef CTxMemPool::GetMWEBMaker(const mw::Hash& outputID) const
+{
+    LOCK(cs);
+    std::map<mw::Hash, const CTransaction*>::const_iterator made = mapMWEBOutputs.find(outputID);
+    if (made == mapMWEBOutputs.end())
+        return nullptr;
+    indexed_transaction_set::const_iterator it = mapTx.find(made->second->GetHash());
+    return it == mapTx.end() ? nullptr : it->GetSharedTx();
+}
+
+CTransactionRef CTxMemPool::GetRecentMWEBTx(const mw::Hash& kernelID) const
+{
+    LOCK(cs);
+    return recentMWEBTxs.Get(kernelID);
+}
+
 const CTransaction* CTxMemPool::GetMWEBConflict(const mw::Hash& outputID) const
 {
     LOCK(cs);
@@ -854,6 +963,7 @@ void CTxMemPool::_clear()
     mapNextMWEB.clear();
     mapMWEBOutputs.clear();
     mapMWEBKernels.clear();
+    recentMWEBTxs.Clear();
     totalTxSize = 0;
     cachedInnerUsage = 0;
     lastRollingFeeUpdate = GetTime();
@@ -1245,7 +1355,7 @@ bool CCoinsViewMemPool::HaveCoins(const uint256 &txid) const {
 size_t CTxMemPool::DynamicMemoryUsage() const {
     LOCK(cs);
     // Estimate the overhead of mapTx to be 15 pointers + an allocation, as no exact formula for boost::multi_index_contained is implemented.
-    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(mapLinks) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage;
+    return memusage::MallocUsage(sizeof(CTxMemPoolEntry) + 15 * sizeof(void*)) * mapTx.size() + memusage::DynamicUsage(mapNextTx) + memusage::DynamicUsage(mapDeltas) + memusage::DynamicUsage(mapLinks) + memusage::DynamicUsage(vTxHashes) + cachedInnerUsage + recentMWEBTxs.DynamicMemoryUsage();
 }
 
 void CTxMemPool::RemoveStaged(setEntries &stage, bool updateDescendants, MemPoolRemovalReason reason) {
@@ -1352,6 +1462,9 @@ void CTxMemPool::trackPackageRemoved(const CFeeRate& rate) {
 
 void CTxMemPool::TrimToSize(size_t sizelimit, std::vector<uint256>* pvNoSpendsRemaining) {
     LOCK(cs);
+
+    // MWEB: what is remembered of mined transactions goes before anything that can be mined
+    while (DynamicMemoryUsage() > sizelimit && recentMWEBTxs.EvictOldest()) {}
 
     unsigned nTxnRemoved = 0;
     CFeeRate maxFeeRateRemoved(0);

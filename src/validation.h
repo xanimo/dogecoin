@@ -517,6 +517,15 @@ bool DisconnectBlock(const CBlock& block, CValidationState& state, const CBlockI
 /** Check a block is completely valid from start to finish (only works on top of our current best block, with cs_main held) */
 bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams, const CBlock& block, CBlockIndex* pindexPrev, bool fCheckPOW = true, bool fCheckMerkleRoot = true);
 
+/** MWEB: what a disconnected block gives back to the mempool, parents first: what the mempool
+ *  remembers by the block's kernels and then the block's own transactions. */
+std::vector<CTransactionRef> DisconnectedTransactions(const CBlock& block);
+
+/** MWEB: whether a transaction of a disconnected block may return to the mempool, after
+ *  removing a mempool parent that makes again an output the state has unspent. `resurrected`
+ *  is what has returned so far. cs_main must be held. */
+bool ResolveMempoolParentsForReorg(const CTransaction& tx, const std::set<uint256>& resurrected);
+
 /** Check whether witness commitments are required for block. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 

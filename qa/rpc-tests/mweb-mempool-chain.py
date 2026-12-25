@@ -91,10 +91,12 @@ class MwebMempoolChainTest(BitcoinTestFramework):
         wallet.generate(1)
         self.sync_all()
 
-        # a block that held a peg-in leaves the chain: a block does not keep the extension half
-        # of its transactions, so the peg-in does not come back and the spend of its output
-        # goes. the spend of an output that is still in the state stays
+        # a block that held a peg-in leaves the chain. the block has the peg-in without its
+        # extension data and the mempool remembers the transaction it took by its kernel, so the
+        # peg-in comes back whole and the spend of its output stays as its child. the spend
+        # of an output that is still in the state stays as well
         peg2 = wallet.pegin(10)
+        sync_mempools(self.nodes)
         held = wallet.generate(1)[0]
         self.sync_all()
         e = wallet.mwebspend()
@@ -103,16 +105,17 @@ class MwebMempoolChainTest(BitcoinTestFramework):
         assert_equal(f['spent_output'], peg2['mweb_output_id'])
         assert_equal(self.depends(wallet, f['txid']), [])
         sync_mempools(self.nodes)
-        wallet.invalidateblock(held)
-        assert_equal(wallet.getrawmempool(), [e['txid']])
-        wallet.reconsiderblock(held)
-        assert_equal(wallet.getbestblockhash(), held)
-        assert_equal(wallet.getrawmempool(), [e['txid']])
+        for n in self.nodes:
+            n.invalidateblock(held)
+            assert_equal(sorted(n.getrawmempool()), sorted([peg2['txid'], e['txid'], f['txid']]))
+            assert_equal(self.depends(n, f['txid']), [peg2['txid']])
+            assert_equal(n.getmempoolentry(f['txid'])['ancestorcount'], 2)
+            assert_equal(n.getmempoolentry(peg2['txid'])['descendantcount'], 2)
+            n.reconsiderblock(held)
+            assert_equal(n.getbestblockhash(), held)
+            assert_equal(sorted(n.getrawmempool()), sorted([e['txid'], f['txid']]))
+            assert_equal(self.depends(n, f['txid']), [])
         wallet.generate(1)
-        sync_blocks(self.nodes)
-        # the other node still has the spend of the peg-in's output, which this block leaves out
-        assert_equal(node.getrawmempool(), [f['txid']])
-        node.generate(1)
         self.sync_all()
         assert_equal(node.getrawmempool(), [])
         # two outputs are unspent now, and one is pegged out so that the next spend has one to take
@@ -120,17 +123,45 @@ class MwebMempoolChainTest(BitcoinTestFramework):
         wallet.generate(1)
         self.sync_all()
 
-        # a block that held a spend with no canonical half leaves the chain: the spend is not
-        # in the block's transactions and does not come back, and a spend of its output goes
+        # two blocks leave the chain, the first with a spend that has no canonical half and
+        # the second with a spend of its output. neither is in a block's transactions. both
+        # come back, the second before the first, and are a chain of three with what was here
         g = wallet.mwebspend()
-        held = wallet.generate(1)[0]
-        self.sync_all()
+        sync_mempools(self.nodes)
+        first = wallet.generate(1)[0]
         h = wallet.mwebspend()
         assert_equal(h['spent_output'], g['new_output'])
-        wallet.invalidateblock(held)
+        sync_mempools(self.nodes)
+        second = wallet.generate(1)[0]
+        self.sync_all()
+        x = wallet.mwebspend()
+        assert_equal(x['spent_output'], h['new_output'])
+        sync_mempools(self.nodes)
+        for n in self.nodes:
+            n.invalidateblock(first)
+            assert_equal(sorted(n.getrawmempool()), sorted([g['txid'], h['txid'], x['txid']]))
+            assert_equal(self.depends(n, h['txid']), [g['txid']])
+            assert_equal(self.depends(n, x['txid']), [h['txid']])
+            assert_equal(n.getmempoolentry(x['txid'])['ancestorcount'], 3)
+            assert_equal(n.getmempoolentry(g['txid'])['descendantcount'], 3)
+            n.reconsiderblock(first)
+            assert_equal(n.getbestblockhash(), second)
+            assert_equal(n.getrawmempool(), [x['txid']])
+            assert_equal(n.getmempoolentry(x['txid'])['ancestorcount'], 1)
+        # a node that mines on the shorter chain takes all three into one block
+        wallet.invalidateblock(first)
+        made = wallet.generate(1)[0]
         assert_equal(wallet.getrawmempool(), [])
-        wallet.reconsiderblock(held)
-        assert_equal(wallet.getbestblockhash(), held)
+        # and that block gives them back in the order they depend, whatever order its kernels are in
+        wallet.invalidateblock(made)
+        assert_equal(sorted(wallet.getrawmempool()), sorted([g['txid'], h['txid'], x['txid']]))
+        assert_equal(wallet.getmempoolentry(x['txid'])['ancestorcount'], 3)
+        wallet.reconsiderblock(first)
+        assert_equal(wallet.getbestblockhash(), second)
+        assert_equal(wallet.getrawmempool(), [x['txid']])
+        wallet.generate(1)
+        self.sync_all()
+        assert_equal(node.getrawmempool(), [])
 
         # a spend that names an output of the mempool and is not its owner's is refused: the
         # other node does not have the spend that follows, and makes its own of the same output
@@ -142,7 +173,6 @@ class MwebMempoolChainTest(BitcoinTestFramework):
         raw_j = wallet.getrawtransaction(j['txid'])
         # the child before its parent
         assert_raises_jsonrpc(-26, "bad-mweb-missing-input", node.sendrawtransaction, raw_j)
-        node.sendrawtransaction(raw_i)
         k = node.mwebspend()
         assert_equal(k['spent_output'], i['new_output'])
         # and now the wallet's spend of that output conflicts with the node's

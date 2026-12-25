@@ -210,11 +210,15 @@ BLOCK, and MemPoolConflictRemovalTracker passes only CONFLICT on to the wallet,
 so the wallet was never told. it now leaves as CONFLICT, and
 partly_mined_is_a_conflict fails with every shared kernel counted as mined.
 
-not ported: upstream's cache of the extension half of mined transactions
-(`RecentMWEBTxCache`). a block does not keep that half, so a peg-in whose block
-leaves the chain does not return to the mempool, and what spends its output is
-removed. upstream's refusal of a second transaction that carries a kernel of a
-mempool transaction (mweb-kernel-conflict) is not ported either.
+upstream's cache of mined transactions by kernel (`RecentMWEBTxCache`, 1000
+kernels and 20 MB) is ported. a block does not keep the transactions its
+extension block came from, so when a block leaves the chain `DisconnectTip`
+takes them from the cache, parents first, and a peg-in returns whole and keeps
+the spend of its output as its child. `ResolveMempoolParentsForReorg` is
+upstream's. the cache is in memory and a restart empties it.
+
+upstream's refusal of a transaction that carries the kernel of a mempool
+transaction (mweb-kernel-conflict) is ported.
 
 ## order
 

@@ -2604,6 +2604,106 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
 }
 
 /** Disconnect chainActive's tip. You probably want to call mempool.removeForReorg and manually re-limit mempool size after this, with cs_main held. */
+/**
+ * MWEB: what a disconnected block gives back to the mempool, parents first. A block keeps
+ * the kernels of its extension block and not the transactions they came in, so those come
+ * from what the mempool remembers by kernel, as on Litecoin, and a remembered transaction
+ * stands in for the copy in vtx that has its txid and no extension data.
+ */
+std::vector<CTransactionRef> DisconnectedTransactions(const CBlock& block)
+{
+    std::vector<CTransactionRef> found;
+    std::set<uint256> seen;
+    if (!block.mweb_block.IsNull()) {
+        for (const mw::Hash& id : block.mweb_block.GetKernelIDs()) {
+            CTransactionRef ptx = mempool.GetRecentMWEBTx(id);
+            if (ptx && seen.insert(ptx->GetHash()).second)
+                found.push_back(ptx);
+        }
+    }
+    for (const CTransactionRef& ptx : block.vtx) {
+        if (seen.insert(ptx->GetHash()).second)
+            found.push_back(ptx);
+    }
+
+    std::map<uint256, size_t> byTxid;
+    std::map<mw::Hash, size_t> byOutput;
+    for (size_t i = 0; i < found.size(); i++) {
+        byTxid.emplace(found[i]->GetHash(), i);
+        for (const mw::Hash& id : found[i]->mweb_tx.GetOutputIDs())
+            byOutput.emplace(id, i);
+    }
+    std::vector<CTransactionRef> ordered;
+    std::vector<bool> visited(found.size(), false);
+    std::vector<std::pair<size_t, bool> > pending;
+    for (size_t root = 0; root < found.size(); root++) {
+        pending.emplace_back(root, false);
+        while (!pending.empty()) {
+            const std::pair<size_t, bool> at = pending.back();
+            pending.pop_back();
+            if (at.second) {
+                ordered.push_back(found[at.first]);
+                continue;
+            }
+            if (visited[at.first])
+                continue;
+            visited[at.first] = true;
+            pending.emplace_back(at.first, true);
+            const CTransaction& tx = *found[at.first];
+            for (const CTxIn& txin : tx.vin) {
+                auto parent = byTxid.find(txin.prevout.hash);
+                if (parent != byTxid.end())
+                    pending.emplace_back(parent->second, false);
+            }
+            for (const mw::Hash& id : tx.mweb_tx.GetSpentIDs()) {
+                auto parent = byOutput.find(id);
+                if (parent != byOutput.end())
+                    pending.emplace_back(parent->second, false);
+            }
+        }
+    }
+    return ordered;
+}
+
+/**
+ * MWEB: Litecoin's ResolveMempoolParentsForReorg. UpdateTransactionsFromBlock takes every
+ * mempool ancestor of a transaction that returns to have returned with it. An outpoint names
+ * its parent's txid, so that holds of a canonical input. An output id does not name what
+ * makes the output, and a kernel is under no input: a transaction that stayed in the mempool
+ * can make again an output the block spent, and the transaction remembered for a kernel can
+ * be one the block never held, which spends an output of an unconfirmed transaction.
+ *
+ * A parent that makes again an output that is unspent in the state cannot be mined while the
+ * output is there, so it is removed with its descendants. Any other parent that did not
+ * return with tx is one tx can only be mined after, and tx does not return.
+ */
+bool ResolveMempoolParentsForReorg(const CTransaction& tx, const std::set<uint256>& resurrected)
+{
+    AssertLockHeld(cs_main);
+    bool fResurrect = true;
+    for (const CTxIn& txin : tx.vin) {
+        if (mempool.exists(txin.prevout.hash) && !resurrected.count(txin.prevout.hash))
+            fResurrect = false;
+    }
+    if (!tx.HasMWEBTx() || !g_mweb_state)
+        return fResurrect;
+    for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+        CTransactionRef parent = mempool.GetMWEBMaker(input.GetOutputID());
+        if (!parent || resurrected.count(parent->GetHash()))
+            continue;
+        if (g_mweb_state->State().IsUnspentByOutputID(input.GetOutputID())) {
+            LogPrint("mempool", "%s: removing %s, which makes again MWEB output %s that is unspent in the state\n",
+                __func__, parent->GetHash().ToString(), uint256(input.GetOutputID().vec()).ToString());
+            mempool.removeRecursive(*parent, MemPoolRemovalReason::REORG);
+        } else {
+            LogPrint("mempool", "%s: not restoring %s, which spends mempool transaction %s that was not restored with it\n",
+                __func__, tx.GetHash().ToString(), parent->GetHash().ToString());
+            fResurrect = false;
+        }
+    }
+    return fResurrect;
+}
+
 bool static DisconnectTip(CValidationState& state, const CChainParams& chainparams, bool fBare = false)
 {
     CBlockIndex *pindexDelete = chainActive.Tip();
@@ -2629,14 +2729,17 @@ bool static DisconnectTip(CValidationState& state, const CChainParams& chainpara
     if (!fBare) {
         // Resurrect mempool transactions from the disconnected block.
         std::vector<uint256> vHashUpdate;
-        for (const auto& it : block.vtx) {
+        std::set<uint256> resurrected;
+        for (const auto& it : DisconnectedTransactions(block)) {
             const CTransaction& tx = *it;
             // ignore validation errors in resurrected transactions
             CValidationState stateDummy;
-            if (tx.IsCoinBase() || !AcceptToMemoryPool(mempool, stateDummy, it, false, NULL, NULL, true)) {
+            if (tx.IsCoinBase() || tx.IsHogEx() || !ResolveMempoolParentsForReorg(tx, resurrected) ||
+                !AcceptToMemoryPool(mempool, stateDummy, it, false, NULL, NULL, true)) {
                 mempool.removeRecursive(tx, MemPoolRemovalReason::REORG);
             } else if (mempool.exists(tx.GetHash())) {
                 vHashUpdate.push_back(tx.GetHash());
+                resurrected.insert(tx.GetHash());
             }
         }
         // AcceptToMemoryPool/addUnchecked all assume that new mempool entries have

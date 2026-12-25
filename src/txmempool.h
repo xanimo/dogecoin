@@ -7,6 +7,7 @@
 #ifndef BITCOIN_TXMEMPOOL_H
 #define BITCOIN_TXMEMPOOL_H
 
+#include <list>
 #include <memory>
 #include <set>
 #include <map>
@@ -360,6 +361,54 @@ enum class MemPoolRemovalReason {
     REPLACED     //! Removed for replacement
 };
 
+/** MWEB: how many kernels CTxMemPool remembers the transactions of, as in Litecoin. */
+static const size_t DEFAULT_MEMPOOL_MWEB_CACHE_SIZE = 1000;
+/** MWEB: the most memory those transactions may use, as in Litecoin. */
+static const size_t MAX_MEMPOOL_MWEB_CACHE_BYTES = 20 * 1000 * 1000;
+
+/**
+ * MWEB: the transactions a block took from the pool, by kernel, as Litecoin's
+ * RecentMWEBTxCache. A block keeps the kernels of its extension block and not the
+ * transactions they came in, so when it leaves the chain this is where those are found.
+ *
+ * The oldest kernels are dropped when there are more than max_kernels of them or when the
+ * transactions use more than max_bytes. A transaction is counted once however many of its
+ * kernels are here, and one larger than max_bytes is not kept.
+ */
+class RecentMWEBTxCache
+{
+public:
+    RecentMWEBTxCache(size_t max_kernels, size_t max_bytes)
+        : m_max_kernels(max_kernels), m_max_bytes(max_bytes), m_tx_bytes(0) {}
+
+    void Put(const mw::Hash& kernel_id, const CTransactionRef& tx);
+    CTransactionRef Get(const mw::Hash& kernel_id) const;
+    bool EvictOldest();
+    void Clear();
+    size_t Size() const { return m_queue.size(); }
+    size_t DynamicMemoryUsage() const;
+
+private:
+    struct Entry {
+        mw::Hash kernel_id;
+        CTransactionRef tx;
+    };
+    struct TxUsage {
+        size_t kernels;
+        size_t bytes;
+    };
+
+    void Release(const CTransactionRef& tx);
+
+    const size_t m_max_kernels;
+    const size_t m_max_bytes;
+    //! Oldest first.
+    std::list<Entry> m_queue;
+    std::map<mw::Hash, std::list<Entry>::iterator> m_index;
+    std::map<const CTransaction*, TxUsage> m_tx_usage;
+    size_t m_tx_bytes;
+};
+
 /**
  * CTxMemPool stores valid-according-to-the-current-best-chain transactions
  * that may be included in the next block.
@@ -538,6 +587,8 @@ public:
     std::map<mw::Hash, const CTransaction*> mapMWEBOutputs;
     /** MWEB: the pool transaction that carries each kernel. A block takes a kernel once. */
     std::map<mw::Hash, const CTransaction*> mapMWEBKernels;
+    /** MWEB: what left the pool for a block or a reorganisation, by kernel. */
+    RecentMWEBTxCache recentMWEBTxs;
     std::map<uint256, std::pair<double, CAmount> > mapDeltas;
 
     /** Create a new CTxMemPool.
@@ -579,6 +630,10 @@ public:
     const CTransaction* GetMWEBConflict(const mw::Hash& outputID) const;
     /** MWEB: whether a pool transaction carries the kernel. */
     bool HasMWEBKernel(const mw::Hash& kernelID) const;
+    /** MWEB: the pool transaction that makes the extension-block output, or null. */
+    CTransactionRef GetMWEBMaker(const mw::Hash& outputID) const;
+    /** MWEB: the transaction that left the pool with the kernel, or null. */
+    CTransactionRef GetRecentMWEBTx(const mw::Hash& kernelID) const;
     /** MWEB: the extension-block output a pool transaction makes, if one makes it. */
     bool GetMWEBOutput(const mw::Hash& outputID, mw::Output& output) const;
 

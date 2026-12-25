@@ -7,7 +7,10 @@
 #include "test/test_bitcoin.h"
 
 #include <mw/crypto/Keys.h>
+#include <mw/models/block/Block.h>
 #include <mw/models/tx/Transaction.h>
+#include <mw/node/BlockBuilder.h>
+#include <mw/node/MWEBState.h>
 #include <mw/wallet/Stealth.h>
 #include <mw/wallet/TxBuilder.h>
 
@@ -17,6 +20,7 @@
 #include "mweb/mweb_wallet.h"
 #include "script/standard.h"
 #include "txmempool.h"
+#include "validation.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -178,6 +182,185 @@ BOOST_AUTO_TEST_CASE(a_spend_of_what_the_mempool_makes)
     BOOST_CHECK(pool.mapMWEBOutputs.empty());
     BOOST_CHECK(pool.mapNextMWEB.empty());
     BOOST_CHECK(pool.mapMWEBKernels.empty());
+
+    // what a block took is remembered by kernel, and what was removed for another reason is not
+    BOOST_CHECK(pool.GetRecentMWEBTx(paid.tx.GetKernels()[0].GetKernelID()) != nullptr);
+    BOOST_CHECK(pool.GetRecentMWEBTx(paid.tx.GetKernels()[0].GetKernelID())->GetHash() == parent.GetHash());
+    BOOST_CHECK(pool.GetRecentMWEBTx(paid.tx.GetKernels()[0].GetKernelID())->HasMWEBTx());
+    BOOST_CHECK(pool.GetRecentMWEBTx(childTx.GetKernels()[0].GetKernelID()) != nullptr);
+    BOOST_CHECK(pool.GetRecentMWEBTx(grand.mweb_tx.m_transaction->GetKernels()[0].GetKernelID()) == nullptr);
+    pool.clear();
+    BOOST_CHECK(pool.GetRecentMWEBTx(childTx.GetKernels()[0].GetKernelID()) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(what_returns_from_a_block_and_its_mempool_parent)
+{
+    const mw::SecretKey scan(std::vector<uint8_t>(32, 0x55)), spend(std::vector<uint8_t>(32, 0x56));
+    const mw::wallet::StealthAddress addr{mw::Keys::PublicKeyFrom(scan), mw::Keys::PublicKeyFrom(spend)};
+
+    std::unique_ptr<CMWEBStateDB> previous = std::move(g_mweb_state);
+    g_mweb_state.reset(new CMWEBStateDB(1 << 20, /*fMemory=*/true, /*fWipe=*/true));
+    struct Restore {
+        std::unique_ptr<CMWEBStateDB>& slot;
+        std::unique_ptr<CMWEBStateDB> saved;
+        ~Restore() { slot = std::move(saved); mempool.clear(); }
+    } restore{g_mweb_state, std::move(previous)};
+
+    const MWEB::Wallet::PegInResult paid = MWEB::Wallet::BuildPegIn(10 * COIN, FEE, addr);
+    const mw::Output& out = paid.tx.GetOutputs()[0];
+    mw::wallet::Coin mine;
+    mine.value = mw::wallet::Stealth::RecoverValue(out, scan);
+    mine.blind = mw::wallet::Stealth::RecoverBlind(out, scan);
+    mine.outputID = out.GetOutputID();
+    mine.spendKey = mw::wallet::Stealth::RecoverSpendKey(out, scan, spend);
+    const CTransaction parent = Carrying(paid.tx, 10 * COIN);
+    const CTransaction child = Alone(MWEB::Wallet::BuildStealthSpend(mine, FEE, addr));
+
+    LOCK(cs_main);
+    TestMemPoolEntryHelper entry;
+    mempool.clear();
+
+    // nothing in the mempool makes its input: it may return
+    BOOST_CHECK(ResolveMempoolParentsForReorg(child, {}));
+
+    // its input is made by a mempool transaction that did not return with it, and the state
+    // does not have the output: it can only be mined after that one, and does not return
+    mempool.addUnchecked(parent.GetHash(), entry.FromTx(parent));
+    BOOST_CHECK(!ResolveMempoolParentsForReorg(child, {}));
+    BOOST_CHECK(mempool.exists(parent.GetHash()));
+    // and returns when that one returned with it
+    BOOST_CHECK(ResolveMempoolParentsForReorg(child, {parent.GetHash()}));
+
+    // the state has the output unspent: the mempool transaction makes it again and can never
+    // be mined, so it goes and the child returns to spend the state's
+    mw::MWEBState seed;
+    auto builder = mw::BlockBuilder::Create(1, nullptr, seed);
+    BOOST_REQUIRE(builder->AddTransaction(std::make_shared<mw::Transaction>(paid.tx), paid.tx.GetPegIns()));
+    const mw::Block::Ptr block = builder->Build();
+    BOOST_REQUIRE(block != nullptr);
+    std::vector<UTXO> spent;
+    std::vector<mw::Hash> added;
+    BOOST_REQUIRE(g_mweb_state->ConnectBlock(*block, nullptr, spent, added) == CMWEBStateDB::ConnectResult::OK);
+    BOOST_CHECK(ResolveMempoolParentsForReorg(child, {}));
+    BOOST_CHECK(!mempool.exists(parent.GetHash()));
+    BOOST_CHECK_EQUAL(mempool.size(), 0U);
+}
+
+BOOST_AUTO_TEST_CASE(what_a_block_gives_back_comes_parents_first)
+{
+    const mw::SecretKey scan(std::vector<uint8_t>(32, 0x57)), spend(std::vector<uint8_t>(32, 0x58));
+    const mw::wallet::StealthAddress addr{mw::Keys::PublicKeyFrom(scan), mw::Keys::PublicKeyFrom(spend)};
+    struct Clear {
+        ~Clear() { mempool.clear(); }
+    } clear;
+    mempool.clear();
+
+    // a peg-in and five spends, each of the output the one before it makes, in one block
+    const MWEB::Wallet::PegInResult paid = MWEB::Wallet::BuildPegIn(10 * COIN, 6 * FEE, addr);
+    std::vector<mw::Transaction> chain{paid.tx};
+    for (int i = 0; i < 5; i++) {
+        const mw::Output& out = chain.back().GetOutputs()[0];
+        mw::wallet::Coin c;
+        c.value = mw::wallet::Stealth::RecoverValue(out, scan);
+        c.blind = mw::wallet::Stealth::RecoverBlind(out, scan);
+        c.outputID = out.GetOutputID();
+        c.spendKey = mw::wallet::Stealth::RecoverSpendKey(out, scan, spend);
+        chain.push_back(MWEB::Wallet::BuildStealthSpend(c, FEE, addr));
+    }
+    mw::MWEBState seed;
+    auto builder = mw::BlockBuilder::Create(1, nullptr, seed);
+    for (size_t i = 0; i < chain.size(); i++)
+        BOOST_REQUIRE(builder->AddTransaction(std::make_shared<mw::Transaction>(chain[i]), chain[i].GetPegIns()));
+    CBlock block;
+    block.mweb_block = MWEB::Block(builder->Build());
+    BOOST_REQUIRE(!block.mweb_block.IsNull());
+
+    // the block has the peg-in without its extension data, and the mempool remembers all six
+    const CTransaction pegin = Carrying(paid.tx, 10 * COIN);
+    CMutableTransaction bare(pegin);
+    bare.mweb_tx = MWEB::Tx();
+    block.vtx.push_back(MakeTransactionRef(bare));
+    BOOST_REQUIRE(block.vtx[0]->GetHash() == pegin.GetHash());
+    std::vector<uint256> expect{pegin.GetHash()};
+    {
+        LOCK(mempool.cs);
+        mempool.recentMWEBTxs.Put(paid.tx.GetKernels()[0].GetKernelID(), MakeTransactionRef(pegin));
+        for (size_t i = 1; i < chain.size(); i++) {
+            const CTransactionRef tx = MakeTransactionRef(Alone(chain[i]));
+            mempool.recentMWEBTxs.Put(chain[i].GetKernels()[0].GetKernelID(), tx);
+            expect.push_back(tx->GetHash());
+        }
+    }
+
+    const std::vector<CTransactionRef> back = DisconnectedTransactions(block);
+    BOOST_REQUIRE_EQUAL(back.size(), expect.size());
+    for (size_t i = 0; i < back.size(); i++)
+        BOOST_CHECK(back[i]->GetHash() == expect[i]);
+    // and the peg-in is the one with its extension data
+    BOOST_CHECK(back[0]->HasMWEBTx());
+
+    // with nothing remembered the block gives back what it has
+    mempool.clear();
+    const std::vector<CTransactionRef> only = DisconnectedTransactions(block);
+    BOOST_REQUIRE_EQUAL(only.size(), 1U);
+    BOOST_CHECK(!only[0]->HasMWEBTx());
+}
+
+BOOST_AUTO_TEST_CASE(what_a_block_took_is_remembered_by_kernel)
+{
+    const mw::SecretKey scan(std::vector<uint8_t>(32, 0x53)), spend(std::vector<uint8_t>(32, 0x54));
+    const mw::wallet::StealthAddress addr{mw::Keys::PublicKeyFrom(scan), mw::Keys::PublicKeyFrom(spend)};
+    std::vector<CTransactionRef> txs;
+    std::vector<mw::Hash> kernels;
+    for (int i = 0; i < 4; i++) {
+        const mw::Transaction tx = MWEB::Wallet::BuildPegIn((i + 1) * COIN, FEE, addr).tx;
+        txs.push_back(MakeTransactionRef(Carrying(tx, (i + 1) * COIN)));
+        kernels.push_back(tx.GetKernels()[0].GetKernelID());
+    }
+
+    // the oldest kernel goes when there are more than the cache holds
+    RecentMWEBTxCache three(3, 1000000);
+    for (int i = 0; i < 3; i++)
+        three.Put(kernels[i], txs[i]);
+    BOOST_CHECK_EQUAL(three.Size(), 3U);
+    const size_t full = three.DynamicMemoryUsage();
+    BOOST_CHECK(full > 3 * ::GetSerializeSize(*txs[0], SER_NETWORK, PROTOCOL_VERSION));
+    three.Put(kernels[1], txs[1]);
+    BOOST_CHECK_EQUAL(three.DynamicMemoryUsage(), full);
+    three.Put(kernels[3], txs[3]);
+    BOOST_CHECK_EQUAL(three.Size(), 3U);
+    BOOST_CHECK(three.Get(kernels[0]) == nullptr);
+    BOOST_CHECK(three.Get(kernels[1]) == txs[1]);
+    BOOST_CHECK(three.Get(kernels[3]) == txs[3]);
+
+    // a kernel given another transaction keeps its place, and a transaction under two
+    // kernels is counted once
+    three.Put(kernels[1], txs[0]);
+    BOOST_CHECK(three.Get(kernels[1]) == txs[0]);
+    three.Put(kernels[2], txs[0]);
+    const size_t shared = three.DynamicMemoryUsage();
+    BOOST_CHECK(shared < full);
+    BOOST_CHECK(three.EvictOldest());
+    BOOST_CHECK(three.Get(kernels[1]) == nullptr);
+    BOOST_CHECK(three.Get(kernels[2]) == txs[0]);
+    BOOST_CHECK(three.DynamicMemoryUsage() < shared);
+    BOOST_CHECK(three.EvictOldest());
+    BOOST_CHECK(three.EvictOldest());
+    BOOST_CHECK(!three.EvictOldest());
+    BOOST_CHECK_EQUAL(three.Size(), 0U);
+
+    // nor more bytes than it is given: one transaction fits here and two do not, and one
+    // that is larger than the limit is not kept
+    RecentMWEBTxCache one(100, full / 2);
+    one.Put(kernels[0], txs[0]);
+    BOOST_CHECK_EQUAL(one.Size(), 1U);
+    one.Put(kernels[1], txs[1]);
+    BOOST_CHECK_EQUAL(one.Size(), 1U);
+    BOOST_CHECK(one.Get(kernels[0]) == nullptr);
+    RecentMWEBTxCache none(100, 100);
+    none.Put(kernels[0], txs[0]);
+    BOOST_CHECK_EQUAL(none.Size(), 0U);
+    BOOST_CHECK_EQUAL(none.DynamicMemoryUsage(), 0U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
