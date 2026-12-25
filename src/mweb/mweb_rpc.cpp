@@ -17,6 +17,7 @@
 #include "mweb/mweb_wallet.h"
 #include "mweb/mweb_db.h"
 #include "script/standard.h"
+#include "txmempool.h"
 
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
@@ -56,7 +57,8 @@ struct MWEBWalletCoin {
 };
 
 // Recover this wallet's spendable MWEB coins by scanning the persistent MWEB
-// UTXO set for stealth outputs addressed to its scan/spend keys. This replaces
+// UTXO set, and the outputs of transactions in the mempool, for stealth outputs
+// addressed to its scan/spend keys and not spent in the mempool. This replaces
 // the earlier in-memory record of self-created outputs: because every unspent
 // output lives in g_mweb_state's UTXO set and stealth outputs carry the ECDH
 // key-exchange data, the wallet can recognise and open its coins by scanning
@@ -71,8 +73,19 @@ static std::vector<MWEBWalletCoin> ScanMWEBCoins()
     const mw::SecretKey scanKey = MWEBScanKey();
     const mw::SecretKey spendKey = MWEBSpendKey();
     const mw::PublicKey spendPub = mw::Keys::PublicKeyFrom(spendKey);
-    const std::vector<mw::Output> utxos = g_mweb_state->GetUTXOs(0, /*max_count=*/1000000);
+    std::vector<mw::Output> utxos = g_mweb_state->GetUTXOs(0, /*max_count=*/1000000);
+    {
+        // and what a transaction in the mempool makes, which the mempool lets a spend name
+        LOCK(mempool.cs);
+        for (const CTxMemPoolEntry& entry : mempool.mapTx) {
+            if (!entry.GetTx().HasMWEBTx()) continue;
+            for (const mw::Output& o : entry.GetTx().mweb_tx.m_transaction->GetOutputs())
+                utxos.push_back(o);
+        }
+    }
     for (const mw::Output& o : utxos) {
+        // not one that a transaction in the mempool spends already
+        if (mempool.GetMWEBConflict(o.GetOutputID()) != NULL) continue;
         if (!mw::wallet::Stealth::IsMine(o, scanKey, spendPub)) continue;
         // An output addressed to this wallet is a coin only if its commitment opens to the
         // amount its message carries. One that does not cannot be spent, and counted as a
@@ -88,18 +101,15 @@ static std::vector<MWEBWalletCoin> ScanMWEBCoins()
     return coins;
 }
 
-// The first scanned coin worth more than `minValue`, or throw if none. Note: an
-// unconfirmed spend does not yet update the UTXO set, so calling a spend RPC
-// twice without mining in between selects the same coin; the second broadcast
-// then fails as a conflict rather than double-spending -- acceptable for the
-// prototype, which mines between operations.
+// The first scanned coin worth more than `minValue`, or throw if none. A coin a
+// transaction in the mempool spends is not among them, and one it makes is.
 static MWEBWalletCoin SelectMWEBCoin(CAmount minValue)
 {
     for (const MWEBWalletCoin& c : ScanMWEBCoins()) {
         if (c.value > minValue) return c;
     }
     throw JSONRPCError(RPC_WALLET_ERROR,
-        "No spendable MWEB output. Peg in with `pegin` and mine a block first.");
+        "No spendable MWEB output. Peg in with `pegin` first.");
 }
 
 UniValue pegin(const JSONRPCRequest& request)

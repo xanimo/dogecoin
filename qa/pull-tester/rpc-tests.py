@@ -121,6 +121,7 @@ testScripts = [
     'mweb-changed-body.py',
     'mweb-duplicate-pegin.py',
     'mweb-late-relay.py',
+    'mweb-mempool-chain.py',
     'mweb-pegout-maturity.py',
     'mweb-pegout-sigops.py',
     'mweb-pegout-budget.py',

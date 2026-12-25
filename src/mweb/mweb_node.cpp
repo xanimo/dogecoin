@@ -12,6 +12,7 @@
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "script/script.h"
+#include "txmempool.h"
 #include "util.h"
 #include "validation.h"
 
@@ -343,7 +344,7 @@ bool Node::ValidateMWEBBlock(const CBlock& block)
     return true;
 }
 
-bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
+bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state, const CTxMemPool* pool)
 {
     // Every MWEB input must spend an output that exists and is still unspent, and no MWEB
     // output may be one the state has seen.
@@ -360,8 +361,19 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
             // the tenth such crossing disconnected a peer that had done nothing wrong and
             // banned it for a day.
             if (!g_mweb_state->State().IsUnspentByOutputID(input.GetOutputID())) {
-                return state.DoS(0, false, REJECT_INVALID, "bad-mweb-missing-input",
-                    false, "MWEB input spends an output that is not unspent");
+                // Or an output that a transaction in the pool makes, as on Litecoin: a block
+                // may hold both, and the input is held to that output as to any other.
+                mw::Output made;
+                if (pool == NULL || g_mweb_state->State().HasOutput(input.GetOutputID()) ||
+                    !pool->GetMWEBOutput(input.GetOutputID(), made)) {
+                    return state.DoS(0, false, REJECT_INVALID, "bad-mweb-missing-input",
+                        false, "MWEB input spends an output that is not unspent");
+                }
+                if (!CMWEBStateDB::InputBindsOutput(input, made)) {
+                    return state.DoS(10, false, REJECT_INVALID, "bad-mweb-input-mismatch",
+                        false, "MWEB input does not match the output it spends");
+                }
+                continue;
             }
             // And it must be the output's own commitment and one-time key. Connect checks
             // this, so a transaction that failed it was mined into a block its own miner then
@@ -379,6 +391,13 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state)
             if (g_mweb_state->State().HasOutput(output.GetOutputID())) {
                 return state.DoS(0, false, REJECT_INVALID, "bad-mweb-output-exists",
                     false, "MWEB output is already in the state");
+            }
+            // Nor one that another transaction in the pool makes. A block takes one of the
+            // two, and what spends the output is the child of the one that is here.
+            mw::Output made;
+            if (pool != NULL && pool->GetMWEBOutput(output.GetOutputID(), made)) {
+                return state.DoS(0, false, REJECT_DUPLICATE, "mweb-output-already-in-mempool",
+                    false, "MWEB output is made by a transaction in the mempool");
             }
         }
     }

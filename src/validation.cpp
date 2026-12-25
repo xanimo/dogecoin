@@ -687,7 +687,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         }
     }
 
-    if (!MWEB::Node::CheckInputsUnspent(tx, state))
+    if (!MWEB::Node::CheckInputsUnspent(tx, state, &pool))
         return false;
     if (!CheckTransaction(tx, state))
         return false; // state filled in by CheckTransaction
@@ -2851,7 +2851,18 @@ static void RemoveForMWEBReorg()
         if (!tx.HasMWEBTx())
             continue;
         for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
-            if (!g_mweb_state->State().IsUnspentByOutputID(input.GetOutputID()) || !g_mweb_state->CheckInput(input)) {
+            // unspent in the state, or made by a transaction that is still here, whose own
+            // removal takes this one with it
+            bool fGood;
+            if (g_mweb_state->State().IsUnspentByOutputID(input.GetOutputID())) {
+                fGood = g_mweb_state->CheckInput(input);
+            } else {
+                mw::Output made;
+                fGood = !g_mweb_state->State().HasOutput(input.GetOutputID()) &&
+                        mempool.GetMWEBOutput(input.GetOutputID(), made) &&
+                        CMWEBStateDB::InputBindsOutput(input, made);
+            }
+            if (!fGood) {
                 vRemove.push_back(entry.GetSharedTx());
                 break;
             }

@@ -195,6 +195,14 @@ bool CTxMemPool::CalculateMemPoolAncestors(const CTxMemPoolEntry &entry, setEntr
                 }
             }
         }
+        // MWEB: and the pool transactions that make the extension-block outputs it spends
+        BOOST_FOREACH(txiter piter, GetMWEBParents(tx)) {
+            parentHashes.insert(piter);
+            if (parentHashes.size() + 1 > limitAncestorCount) {
+                errString = strprintf("too many unconfirmed parents [limit: %u]", limitAncestorCount);
+                return false;
+            }
+        }
     } else {
         // If we're not searching for parents, we require this to be an
         // entry in the mempool already.
@@ -431,6 +439,11 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
     if (tx.HasMWEBTx()) {
         for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs())
             mapNextMWEB[input.GetOutputID()] = &tx;
+        BOOST_FOREACH(txiter pit, GetMWEBParents(tx))
+            setParentTransactions.insert(pit->GetTx().GetHash());
+        // the first to make an output stays its maker
+        for (const mw::Output& output : tx.mweb_tx.m_transaction->GetOutputs())
+            mapMWEBOutputs.insert(std::make_pair(output.GetOutputID(), &tx));
     }
     // Don't bother worrying about child transactions of this one.
     // Normal case of a new transaction arriving is that there can't be any
@@ -470,6 +483,11 @@ void CTxMemPool::removeUnchecked(txiter it, MemPoolRemovalReason reason)
             std::map<mw::Hash, const CTransaction*>::iterator spent = mapNextMWEB.find(input.GetOutputID());
             if (spent != mapNextMWEB.end() && spent->second == &it->GetTx())
                 mapNextMWEB.erase(spent);
+        }
+        for (const mw::Output& output : it->GetTx().mweb_tx.m_transaction->GetOutputs()) {
+            std::map<mw::Hash, const CTransaction*>::iterator made = mapMWEBOutputs.find(output.GetOutputID());
+            if (made != mapMWEBOutputs.end() && made->second == &it->GetTx())
+                mapMWEBOutputs.erase(made);
         }
     }
 
@@ -639,6 +657,56 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
     blockSinceLastRollingFeeBump = true;
 }
 
+bool CTxMemPool::GetMWEBOutput(const mw::Hash& outputID, mw::Output& output) const
+{
+    LOCK(cs);
+    std::map<mw::Hash, const CTransaction*>::const_iterator it = mapMWEBOutputs.find(outputID);
+    if (it == mapMWEBOutputs.end())
+        return false;
+    for (const mw::Output& made : it->second->mweb_tx.m_transaction->GetOutputs()) {
+        if (made.GetOutputID() == outputID) {
+            output = made;
+            return true;
+        }
+    }
+    return false;
+}
+
+CTxMemPool::setEntries CTxMemPool::GetMWEBParents(const CTransaction& tx) const
+{
+    setEntries parents;
+    if (!tx.HasMWEBTx())
+        return parents;
+    for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+        std::map<mw::Hash, const CTransaction*>::const_iterator made = mapMWEBOutputs.find(input.GetOutputID());
+        if (made == mapMWEBOutputs.end() || made->second == &tx)
+            continue;
+        txiter pit = mapTx.find(made->second->GetHash());
+        if (pit != mapTx.end())
+            parents.insert(pit);
+    }
+    return parents;
+}
+
+CTxMemPool::setEntries CTxMemPool::GetMWEBChildren(const CTransaction& tx) const
+{
+    setEntries children;
+    if (!tx.HasMWEBTx())
+        return children;
+    for (const mw::Output& output : tx.mweb_tx.m_transaction->GetOutputs()) {
+        std::map<mw::Hash, const CTransaction*>::const_iterator made = mapMWEBOutputs.find(output.GetOutputID());
+        if (made == mapMWEBOutputs.end() || made->second != &tx)
+            continue; // another pool transaction is this output's maker
+        std::map<mw::Hash, const CTransaction*>::const_iterator spent = mapNextMWEB.find(output.GetOutputID());
+        if (spent == mapNextMWEB.end() || spent->second == &tx)
+            continue;
+        txiter cit = mapTx.find(spent->second->GetHash());
+        if (cit != mapTx.end())
+            children.insert(cit);
+    }
+    return children;
+}
+
 const CTransaction* CTxMemPool::GetMWEBConflict(const mw::Hash& outputID) const
 {
     LOCK(cs);
@@ -646,9 +714,11 @@ const CTransaction* CTxMemPool::GetMWEBConflict(const mw::Hash& outputID) const
     return it == mapNextMWEB.end() ? NULL : it->second;
 }
 
-// Descendants go with what the block mined. That is right only while no mempool transaction can
-// spend an MWEB output another one created, which MWEB::Node::CheckTransaction refuses; allowing it
-// needs litecoin's 36f06455f, see doc/mweb-litecoin-fix-triage.md.
+// What the block mined goes and its descendants stay: one of them spends an output that is now
+// in the state, unless the block spent that output too, and then it goes as a conflict below.
+// A mined transaction whose parent is still here is the exception. The block has the parent's
+// output from somewhere else, the entries below would go on counting an ancestor they no longer
+// reach, and so they go with it.
 void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, const std::vector<mw::Hash>& blockSpentIDs,
                                     const std::vector<mw::Hash>& blockOutputIDs)
 {
@@ -694,11 +764,22 @@ void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, co
             partial.push_back(tx->GetHash());
     }
 
-    setEntries stage;
+    setEntries withParent;
     for (txiter it : toRemove) {
-        CalculateDescendants(it, stage);
+        for (txiter parent : GetMemPoolParents(it)) {
+            if (!toRemove.count(parent)) {
+                CalculateDescendants(it, withParent);
+                break;
+            }
+        }
     }
-    RemoveStaged(stage, true, MemPoolRemovalReason::BLOCK);
+    setEntries mined, unmined;
+    for (txiter it : withParent)
+        (toRemove.count(it) ? mined : unmined).insert(it);
+    for (txiter it : toRemove)
+        mined.insert(it);
+    RemoveStaged(unmined, true, MemPoolRemovalReason::CONFLICT);
+    RemoveStaged(mined, true, MemPoolRemovalReason::BLOCK);
 
     // What is left and spends an output the block spent conflicts with the block, as does what
     // the block mined only part of and what makes an output the block made.
@@ -725,6 +806,7 @@ void CTxMemPool::_clear()
     mapTx.clear();
     mapNextTx.clear();
     mapNextMWEB.clear();
+    mapMWEBOutputs.clear();
     totalTxSize = 0;
     cachedInnerUsage = 0;
     lastRollingFeeUpdate = GetTime();
@@ -793,6 +875,12 @@ void CTxMemPool::check(const CCoinsViewCache *pcoins) const
             assert(it3->second == &tx);
             i++;
         }
+        BOOST_FOREACH(txiter pit, GetMWEBParents(tx)) {
+            if (setParentCheck.insert(pit).second) {
+                parentSizes += pit->GetTxSize();
+                parentSigOpCost += pit->GetSigOpCost();
+            }
+        }
         assert(setParentCheck == GetMemPoolParents(it));
         // Verify ancestor state is correct.
         setEntries setAncestors;
@@ -825,6 +913,10 @@ void CTxMemPool::check(const CCoinsViewCache *pcoins) const
             if (setChildrenCheck.insert(childit).second) {
                 childSizes += childit->GetTxSize();
             }
+        }
+        BOOST_FOREACH(txiter childit, GetMWEBChildren(tx)) {
+            if (setChildrenCheck.insert(childit).second)
+                childSizes += childit->GetTxSize();
         }
         assert(setChildrenCheck == GetMemPoolChildren(it));
         // Also check to make sure size is greater than sum with immediate children.

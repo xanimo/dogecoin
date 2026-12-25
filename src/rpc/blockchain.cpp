@@ -420,6 +420,14 @@ void entryToJSON(UniValue &info, const CTxMemPoolEntry &e)
         if (mempool.exists(txin.prevout.hash))
             setDepends.insert(txin.prevout.hash.ToString());
     }
+    // MWEB: and the transactions that make the extension-block outputs it spends
+    if (tx.HasMWEBTx()) {
+        for (const mw::Input& input : tx.mweb_tx.m_transaction->GetInputs()) {
+            std::map<mw::Hash, const CTransaction*>::const_iterator made = mempool.mapMWEBOutputs.find(input.GetOutputID());
+            if (made != mempool.mapMWEBOutputs.end() && made->second != &tx)
+                setDepends.insert(made->second->GetHash().ToString());
+        }
+    }
 
     UniValue depends(UniValue::VARR);
     BOOST_FOREACH(const string& dep, setDepends)

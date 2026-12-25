@@ -521,6 +521,11 @@ private:
     void UpdateParent(txiter entry, txiter parent, bool add);
     void UpdateChild(txiter entry, txiter child, bool add);
 
+    /** MWEB: the pool transactions that make an extension-block output `tx` spends, and
+     *  those that spend one it makes. cs must be held. */
+    setEntries GetMWEBParents(const CTransaction& tx) const;
+    setEntries GetMWEBChildren(const CTransaction& tx) const;
+
     std::vector<indexed_transaction_set::const_iterator> GetSortedDepthAndScore() const;
 
 public:
@@ -528,6 +533,9 @@ public:
     /** MWEB: the pool transaction spending each extension-block output. Such an input names
      *  an output id and not an outpoint, so mapNextTx does not cover it. */
     std::map<mw::Hash, const CTransaction*> mapNextMWEB;
+    /** MWEB: the pool transaction that makes each extension-block output, the first seen if
+     *  several do. A pool transaction that spends the output is that transaction's child. */
+    std::map<mw::Hash, const CTransaction*> mapMWEBOutputs;
     std::map<uint256, std::pair<double, CAmount> > mapDeltas;
 
     /** Create a new CTxMemPool.
@@ -567,6 +575,8 @@ public:
                             const std::vector<mw::Hash>& blockOutputIDs);
     /** MWEB: the pool transaction that spends this extension-block output, or NULL. */
     const CTransaction* GetMWEBConflict(const mw::Hash& outputID) const;
+    /** MWEB: the extension-block output a pool transaction makes, if one makes it. */
+    bool GetMWEBOutput(const mw::Hash& outputID, mw::Output& output) const;
 
     void clear();
     void _clear(); //lock free

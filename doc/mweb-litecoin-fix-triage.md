@@ -179,32 +179,42 @@ nothing reads it on a chain without witnesses.
 
 ### 36f06455f  mempool: evict MWEB conflicts when blocks connect  (2026-09-05)
 
-DIFFERENT SHAPE, compared, ONE PART PORTED.
+DIFFERENT SHAPE, compared, PORTED IN PART.
 
-the port has `CTxMemPool::removeForMWEBBlock`, which removes what shares a
-kernel with the block, with its descendants, and then what spends an output the
-block spent. upstream separates an aggregate that shares only some of its
-kernels with the block, removes the child of an output the block cut through,
-and keeps the child of a mined transaction whose output survives the block.
+the port has `CTxMemPool::removeForMWEBBlock`, which removes what the block
+mined and then, as conflicts with their descendants, what shares only some
+kernels with the block, what makes an output the block made and what spends an
+output the block spent. upstream separates an aggregate that shares only some of
+its kernels with the block, removes the child of an output the block cut
+through, and keeps the child of a mined transaction whose output survives the
+block.
 
 the last two are a mempool transaction with an MWEB input spending the output
-of another mempool transaction. the port's mempool cannot hold one:
-`MWEB::Node::CheckTransaction` requires every MWEB input to be unspent in the
-confirmed state, and an output only a mempool transaction has created is not in
-it, so the input is refused as bad-mweb-missing-input. the case in
-mweb_round2_tests for an output nobody created covers it. an MWEB-only
-transaction therefore has no descendant in the mempool, and a transaction with
-a canonical side is in vtx and is removed one at a time by removeForBlock first.
+of another mempool transaction. the mempool takes one now: the input is held to
+the output the other transaction makes (`MWEB::Node::CheckInputsUnspent`), the
+maker is its parent (`mapMWEBOutputs`), and a second transaction that makes the
+same output is refused. a mined transaction goes alone and its child stays,
+since the child's input is then in the state. a child of an output the block
+also spent goes as a conflict, through the block's spent ids. there is no
+cut-through here.
 
-the first is ported. an aggregate that shares only some kernels with the block,
-or whose canonical side the block does not have, left the port as BLOCK, and
-MemPoolConflictRemovalTracker passes only CONFLICT on to the wallet, so the
-wallet was never told. it now leaves as CONFLICT, and partly_mined_is_a_conflict
-fails with every shared kernel counted as mined.
+one case differs from upstream. a mined transaction whose parent is still in
+the mempool means the block has the parent's output from another transaction.
+upstream recomputes what the remaining entries count. the port removes the
+mined transaction's descendants with it, which gives up a valid child in a case
+that takes a second transaction carrying the parent's kernel to make.
 
-if the mempool is ever allowed to chain MWEB transactions, removeForMWEBBlock
-removes the valid child of a mined parent along with it, and the rest of this
-fix has to come in with that change.
+the first is ported as before. an aggregate that shares only some kernels with
+the block, or whose canonical side the block does not have, left the port as
+BLOCK, and MemPoolConflictRemovalTracker passes only CONFLICT on to the wallet,
+so the wallet was never told. it now leaves as CONFLICT, and
+partly_mined_is_a_conflict fails with every shared kernel counted as mined.
+
+not ported: upstream's cache of the extension half of mined transactions
+(`RecentMWEBTxCache`). a block does not keep that half, so a peg-in whose block
+leaves the chain does not return to the mempool, and what spends its output is
+removed. upstream's refusal of a second transaction that carries a kernel of a
+mempool transaction (mweb-kernel-conflict) is not ported either.
 
 ## order
 
