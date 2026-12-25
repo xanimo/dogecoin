@@ -3866,10 +3866,22 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
         const bool fSigned = MakePQSignatures(vPQJobs);
         ENTER_CRITICAL_SECTION(cs_main);
         ENTER_CRITICAL_SECTION(cs_wallet);
-        for (const COutPoint& outpoint : vHeld)
+        // The chain and the wallet may have moved meanwhile, so what was selected is asked
+        // again what selection asks of it
+        bool fStillGood = CheckFinalTx(txNew);
+        for (const COutPoint& outpoint : vHeld) {
             setSigningCoins.erase(outpoint);
+            std::map<uint256, CWalletTx>::const_iterator it = mapWallet.find(outpoint.hash);
+            if (it == mapWallet.end() || !it->second.IsTrusted() || it->second.GetBlocksToMaturity() > 0 ||
+                IsSpent(outpoint.hash, outpoint.n))
+                fStillGood = false;
+        }
         if (!fSigned) {
             strFailReason = _("Signing transaction failed");
+            return false;
+        }
+        if (!fStillGood) {
+            strFailReason = _("The chain or the wallet changed while the transaction was being signed");
             return false;
         }
         ApplyPQSignatures(txNew, vPQJobs);

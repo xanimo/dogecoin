@@ -44,8 +44,9 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         address = self.nodes[1].getnewpqaddress('slhdsa128s')
         for _ in range(count):
             self.nodes[0].sendtoaddress(address, 1)
-        self.nodes[0].generate(1)
+        made = self.nodes[0].generate(1)[0]
         self.sync_all()
+        return made
 
     def answered_while(self, slow):
         """Start a slow call, ask the node its height on another connection and return how long before the slow call ended it answered."""
@@ -127,6 +128,25 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         assert second.error is not None and 'Insufficient funds' in str(second.error), (second.error, second.result)
         assert_equal(wallet.listlockunspent(), [mine[0]])
         wallet.lockunspent(True)
+        sync_mempools(self.nodes)
+        payer.generate(1)
+        self.sync_all()
+
+        # the block that paid the wallet leaves the chain while a payment of what it paid is
+        # signed: the payment is refused, and is made once the block is back
+        made = self.fund(12)
+        known = len(wallet.listtransactions("*", 1000))
+        first = Call(1, 'sendtoaddress', back, 11)
+        first.start()
+        time.sleep(1)
+        wallet.invalidateblock(made)
+        first.join()
+        assert first.result is None and 'changed while the transaction was being signed' in str(first.error), (first.error, first.result)
+        assert_equal(len(wallet.listtransactions("*", 1000)), known)
+        wallet.reconsiderblock(made)
+        sync_blocks(self.nodes)
+        paid = wallet.sendtoaddress(back, 11)
+        assert_equal(len(wallet.decoderawtransaction(wallet.gettransaction(paid)['hex'])['vin']), 12)
         sync_mempools(self.nodes)
         payer.generate(1)
         self.sync_all()
