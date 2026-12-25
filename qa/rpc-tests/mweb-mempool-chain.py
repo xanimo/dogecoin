@@ -14,7 +14,18 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
+from test_framework.mininode import NodeConn, SingleNodeConnCB, NetworkThread, NODE_NETWORK, NODE_WITNESS
 import time
+
+
+class RawTx(object):
+    command = b"tx"
+
+    def __init__(self, raw):
+        self.raw = hex_str_to_bytes(raw)
+
+    def serialize(self):
+        return self.raw
 
 
 class MwebMempoolChainTest(BitcoinTestFramework):
@@ -173,14 +184,36 @@ class MwebMempoolChainTest(BitcoinTestFramework):
         raw_j = wallet.getrawtransaction(j['txid'])
         # the child before its parent
         assert_raises_jsonrpc(-26, "bad-mweb-missing-input", node.sendrawtransaction, raw_j)
+        # and from a peer: the child is dropped, as on Litecoin a transaction is whose txid
+        # is not over its extension data, and it is not remembered as refused, so it is taken
+        # when it is sent again after its parent
+        peer = SingleNodeConnCB()
+        conn = NodeConn('127.0.0.1', p2p_port(1), node, peer, services=NODE_NETWORK | NODE_WITNESS)
+        peer.add_connection(conn)
+        NetworkThread().start()
+        peer.wait_for_verack()
+        peer.send_message(RawTx(raw_j))
+        peer.sync_with_ping()
+        assert_equal(node.getrawmempool(), [])
+        peer.send_message(RawTx(raw_i))
+        peer.sync_with_ping()
+        assert_equal(node.getrawmempool(), [i['txid']])
+        peer.send_message(RawTx(raw_j))
+        peer.sync_with_ping()
+        assert_equal(sorted(node.getrawmempool()), sorted([i['txid'], j['txid']]))
+        assert_equal(self.depends(node, j['txid']), [i['txid']])
+        conn.disconnect_node()
+
+        l = wallet.mwebspend()
+        assert_equal(l['spent_output'], j['new_output'])
         k = node.mwebspend()
-        assert_equal(k['spent_output'], i['new_output'])
+        assert_equal(k['spent_output'], j['new_output'])
         # and now the wallet's spend of that output conflicts with the node's
-        assert_raises_jsonrpc(-26, "txn-mempool-conflict", node.sendrawtransaction, raw_j)
+        assert_raises_jsonrpc(-26, "txn-mempool-conflict", node.sendrawtransaction, wallet.getrawtransaction(l['txid']))
         node.generate(1)
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks(self.nodes)
-        # the block spent the output j spends, under another kernel
+        # the block spent the output l spends, under another kernel
         assert_equal(wallet.getrawmempool(), [])
 
         # both nodes load the state again, one of them from its blocks, and agree on the next
