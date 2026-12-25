@@ -125,7 +125,7 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         first.join()
         second.join()
         assert first.error is None, first.error
-        assert second.error is not None and 'Insufficient funds' in str(second.error), (second.error, second.result)
+        assert second.error is not None and 'Insufficient funds while another payment is being signed' in str(second.error), (second.error, second.result)
         assert_equal(wallet.listlockunspent(), [mine[0]])
         wallet.lockunspent(True)
         sync_mempools(self.nodes)

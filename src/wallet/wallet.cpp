@@ -3556,7 +3556,8 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                 if (!(fLargestFirst ? SelectLargestFirst(vAvailableCoins, nValueToSelect, setCoins, nValueIn)
                                     : SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, coinControl)))
                 {
-                    strFailReason = _("Insufficient funds");
+                    strFailReason = setSigningCoins.empty() ? _("Insufficient funds") :
+                        _("Insufficient funds while another payment is being signed");
                     return false;
                 }
                 for (const auto& pcoin : setCoins)
