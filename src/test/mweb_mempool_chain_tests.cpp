@@ -132,15 +132,32 @@ BOOST_AUTO_TEST_CASE(a_spend_of_what_the_mempool_makes)
     pool.removeRecursive(grand);
     BOOST_CHECK_EQUAL(pool.size(), 0U);
 
-    // a block that has the child's kernel and not the parent has the parent's output from
-    // somewhere else. the child goes as mined, and the grandchild with it, since it would go
-    // on counting the parent as an ancestor
-    pool.addUnchecked(parent.GetHash(), entry.FromTx(parent));
-    pool.addUnchecked(child.GetHash(), entry.FromTx(child));
-    pool.addUnchecked(grand.GetHash(), entry.FromTx(grand));
     std::map<uint256, MemPoolRemovalReason> removed;
     boost::signals2::scoped_connection watch = pool.NotifyEntryRemoved.connect(
         [&removed](CTransactionRef tx, MemPoolRemovalReason reason) { removed[tx->GetHash()] = reason; });
+
+    // a block that has the child and not the parent, and makes the parent's output in another
+    // transaction. the parent can never be mined and goes as a conflict, the child goes as
+    // mined and the grandchild stays with no ancestor, as on Litecoin
+    pool.addUnchecked(parent.GetHash(), entry.FromTx(parent));
+    pool.addUnchecked(child.GetHash(), entry.FromTx(child));
+    pool.addUnchecked(grand.GetHash(), entry.FromTx(grand));
+    pool.removeForMWEBBlock({childTx.GetKernels()[0].GetKernelID()}, {mine.outputID}, made);
+    BOOST_CHECK(removed[parent.GetHash()] == MemPoolRemovalReason::CONFLICT);
+    BOOST_CHECK(removed[child.GetHash()] == MemPoolRemovalReason::BLOCK);
+    BOOST_REQUIRE(pool.exists(grand.GetHash()));
+    BOOST_CHECK_EQUAL(pool.size(), 1U);
+    BOOST_CHECK_EQUAL(pool.mapTx.find(grand.GetHash())->GetCountWithAncestors(), 1U);
+    BOOST_CHECK_EQUAL(pool.mapTx.find(grand.GetHash())->GetSizeWithAncestors(), pool.mapTx.find(grand.GetHash())->GetTxSize());
+    pool.removeRecursive(grand);
+    removed.clear();
+
+    // a block that has the child's kernel and neither the parent nor its output: a kernel is
+    // under no input. the parent stays, the child goes as mined, and the grandchild with it,
+    // since it would go on counting the parent as an ancestor
+    pool.addUnchecked(parent.GetHash(), entry.FromTx(parent));
+    pool.addUnchecked(child.GetHash(), entry.FromTx(child));
+    pool.addUnchecked(grand.GetHash(), entry.FromTx(grand));
     pool.removeForMWEBBlock({childTx.GetKernels()[0].GetKernelID()}, {mine.outputID}, {childTx.GetOutputs()[0].GetOutputID()});
     BOOST_CHECK(pool.exists(parent.GetHash()));
     BOOST_CHECK_EQUAL(pool.size(), 1U);

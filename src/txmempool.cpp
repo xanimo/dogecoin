@@ -715,10 +715,7 @@ const CTransaction* CTxMemPool::GetMWEBConflict(const mw::Hash& outputID) const
 }
 
 // What the block mined goes and its descendants stay: one of them spends an output that is now
-// in the state, unless the block spent that output too, and then it goes as a conflict below.
-// A mined transaction whose parent is still here is the exception. The block has the parent's
-// output from somewhere else, the entries below would go on counting an ancestor they no longer
-// reach, and so they go with it.
+// in the state, unless the block spent that output too, and then it goes as a conflict.
 void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, const std::vector<mw::Hash>& blockSpentIDs,
                                     const std::vector<mw::Hash>& blockOutputIDs)
 {
@@ -764,6 +761,60 @@ void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, co
             partial.push_back(tx->GetHash());
     }
 
+    // Conflicts go first, as in Litecoin's removeForBlock: what the block mined only part of,
+    // what makes an output the block made and what spends an output the block spent, each with
+    // the spenders of its outputs that the block does not leave unspent. Nothing mined is among
+    // them, and a mined transaction whose parent made a copy of a block output has lost that
+    // parent before it is removed, so what spends its outputs counts no ancestor it lacks.
+    const std::set<mw::Hash> blockSpent(blockSpentIDs.begin(), blockSpentIDs.end());
+    std::vector<txiter> queue;
+    for (const uint256& hash : partial) {
+        txiter it = mapTx.find(hash);
+        if (it != mapTx.end())
+            queue.push_back(it);
+    }
+    for (const mw::Hash& id : blockSpentIDs) {
+        std::map<mw::Hash, const CTransaction*>::const_iterator spent = mapNextMWEB.find(id);
+        if (spent == mapNextMWEB.end())
+            continue;
+        txiter it = mapTx.find(spent->second->GetHash());
+        if (it != mapTx.end())
+            queue.push_back(it);
+    }
+    setEntries conflicts;
+    for (size_t i = 0; i < queue.size(); i++) {
+        const txiter it = queue[i];
+        if (toRemove.count(it) || !conflicts.insert(it).second)
+            continue;
+        const CTransaction& tx = it->GetTx();
+        // removeForBlock ran first, so the canonical half of what is still here was not mined
+        for (unsigned int n = 0; n < tx.vout.size(); n++) {
+            auto next = mapNextTx.find(COutPoint(tx.GetHash(), n));
+            if (next == mapNextTx.end())
+                continue;
+            txiter child = mapTx.find(next->second->GetHash());
+            if (child != mapTx.end())
+                queue.push_back(child);
+        }
+        if (!tx.HasMWEBTx())
+            continue;
+        for (const mw::Output& output : tx.mweb_tx.m_transaction->GetOutputs()) {
+            const mw::Hash& id = output.GetOutputID();
+            if (blockOutputs.count(id) && !blockSpent.count(id))
+                continue;
+            std::map<mw::Hash, const CTransaction*>::const_iterator next = mapNextMWEB.find(id);
+            if (next == mapNextMWEB.end() || next->second == &tx)
+                continue;
+            txiter child = mapTx.find(next->second->GetHash());
+            if (child != mapTx.end())
+                queue.push_back(child);
+        }
+    }
+    RemoveStaged(conflicts, true, MemPoolRemovalReason::CONFLICT);
+
+    // A kernel is under neither its inputs nor its outputs, so a block can hold the kernel of
+    // a transaction here and none of its inputs. Its parent then stays, and what it leaves
+    // behind would count that parent as an ancestor: those go with it.
     setEntries withParent;
     for (txiter it : toRemove) {
         for (txiter parent : GetMemPoolParents(it)) {
@@ -780,24 +831,6 @@ void CTxMemPool::removeForMWEBBlock(const std::set<mw::Hash>& blockKernelIDs, co
         mined.insert(it);
     RemoveStaged(unmined, true, MemPoolRemovalReason::CONFLICT);
     RemoveStaged(mined, true, MemPoolRemovalReason::BLOCK);
-
-    // What is left and spends an output the block spent conflicts with the block, as does what
-    // the block mined only part of and what makes an output the block made.
-    setEntries conflicts;
-    for (const uint256& hash : partial) {
-        txiter it = mapTx.find(hash);
-        if (it != mapTx.end())
-            CalculateDescendants(it, conflicts);
-    }
-    for (const mw::Hash& id : blockSpentIDs) {
-        std::map<mw::Hash, const CTransaction*>::const_iterator spent = mapNextMWEB.find(id);
-        if (spent == mapNextMWEB.end())
-            continue;
-        txiter it = mapTx.find(spent->second->GetHash());
-        if (it != mapTx.end())
-            CalculateDescendants(it, conflicts);
-    }
-    RemoveStaged(conflicts, true, MemPoolRemovalReason::CONFLICT);
 }
 
 void CTxMemPool::_clear()

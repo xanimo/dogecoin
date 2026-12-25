@@ -198,11 +198,11 @@ since the child's input is then in the state. a child of an output the block
 also spent goes as a conflict, through the block's spent ids. there is no
 cut-through here.
 
-one case differs from upstream. a mined transaction whose parent is still in
-the mempool means the block has the parent's output from another transaction.
-upstream recomputes what the remaining entries count. the port removes the
-mined transaction's descendants with it, which gives up a valid child in a case
-that takes a second transaction carrying the parent's kernel to make.
+conflicts leave before what was mined, as upstream. a mined transaction whose
+parent made a copy of an output the block makes has lost that parent by then,
+and its child stays and counts no ancestor. the one case left over is a block
+that holds a mempool transaction's kernel and none of its inputs: the parent
+stays, and the mined transaction's descendants go with it.
 
 the first is ported as before. an aggregate that shares only some kernels with
 the block, or whose canonical side the block does not have, left the port as
