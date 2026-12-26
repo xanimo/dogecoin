@@ -35,10 +35,10 @@ CTransaction Alone(const mw::Transaction& tx)
     return CTransaction(mtx);
 }
 
-CTransaction Carrying(const mw::Transaction& tx, CAmount pegin)
+CTransaction Carrying(const mw::Transaction& tx, CAmount pegin, uint32_t coin = 0)
 {
     CMutableTransaction mtx;
-    mtx.vin.emplace_back(COutPoint(uint256S("01"), 0));
+    mtx.vin.emplace_back(COutPoint(uint256S("01"), coin));
     mtx.vout.emplace_back(pegin, GetScriptForMWEBPegin(tx.GetKernels()[0].GetKernelID()));
     mtx.mweb_tx = MWEB::Tx(std::make_shared<mw::Transaction>(tx));
     return CTransaction(mtx);
@@ -113,9 +113,11 @@ BOOST_AUTO_TEST_CASE(a_spend_of_what_the_mempool_makes)
     // parent is not there. mweb-refused-spend.py has one that makes its output under another
     score = -1;
     BOOST_CHECK(pool.HasMWEBKernel(paid.tx.GetKernels()[0].GetKernelID()));
-    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN), &pool, &score), "mweb-kernel-conflict");
+    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN, 1), &pool, &score), "mweb-kernel-conflict");
     BOOST_CHECK_EQUAL(score, 0);
-    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN), NULL), "");
+    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN, 1), NULL), "");
+    // one that spends the parent's coin is its conflict, and the replacement rules decide
+    BOOST_CHECK_EQUAL(Refusal(Carrying(paid.tx, 9 * COIN), &pool), "");
     // the parent itself is left to be told that the pool has it
     BOOST_CHECK_EQUAL(Refusal(parent, &pool), "");
 

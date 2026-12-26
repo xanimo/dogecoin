@@ -631,6 +631,8 @@ public:
     const CTransaction* GetMWEBConflict(const mw::Hash& outputID) const;
     /** MWEB: whether a pool transaction carries the kernel. */
     bool HasMWEBKernel(const mw::Hash& kernelID) const;
+    /** MWEB: the pool transaction that carries the kernel, or null. */
+    CTransactionRef GetMWEBKernelHolder(const mw::Hash& kernelID) const;
     /** MWEB: the pool transaction that makes the extension-block output, or null. */
     CTransactionRef GetMWEBMaker(const mw::Hash& outputID) const;
     /** MWEB: the transaction that left the pool with the kernel, or null. */

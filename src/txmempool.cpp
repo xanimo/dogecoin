@@ -820,6 +820,16 @@ bool CTxMemPool::HasMWEBKernel(const mw::Hash& kernelID) const
     return mapMWEBKernels.count(kernelID) > 0;
 }
 
+CTransactionRef CTxMemPool::GetMWEBKernelHolder(const mw::Hash& kernelID) const
+{
+    LOCK(cs);
+    std::map<mw::Hash, const CTransaction*>::const_iterator held = mapMWEBKernels.find(kernelID);
+    if (held == mapMWEBKernels.end())
+        return nullptr;
+    indexed_transaction_set::const_iterator it = mapTx.find(held->second->GetHash());
+    return it == mapTx.end() ? nullptr : it->GetSharedTx();
+}
+
 CTransactionRef CTxMemPool::GetMWEBMaker(const mw::Hash& outputID) const
 {
     LOCK(cs);

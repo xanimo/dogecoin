@@ -344,6 +344,16 @@ bool Node::ValidateMWEBBlock(const CBlock& block)
     return true;
 }
 
+// Whether the two spend one ordinary coin, which makes them conflicts to the mempool.
+static bool SpendsACoinOf(const CTransaction& tx, const CTransaction& held)
+{
+    for (const CTxIn& in : tx.vin)
+        for (const CTxIn& other : held.vin)
+            if (in.prevout == other.prevout)
+                return true;
+    return false;
+}
+
 bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state, const CTxMemPool* pool)
 {
     // Every MWEB input must spend an output that exists and is still unspent, and no MWEB
@@ -387,11 +397,14 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state, c
         // (mweb-kernel-conflict). A kernel is under neither inputs nor outputs, so another
         // transaction can carry it, a block takes it once, and mining one removed the other.
         // A transaction the pool has is told so by its txid further on.
+        // One that spends a coin this transaction spends is left to the replacement rules,
+        // as on Litecoin: it is replaced or this transaction is refused for the conflict.
         if (pool != NULL && pool->exists(tx.GetHash()))
             pool = NULL;
         if (pool != NULL) {
             for (const mw::Hash& id : tx.mweb_tx.GetKernelIDs()) {
-                if (pool->HasMWEBKernel(id)) {
+                const CTransactionRef held = pool->GetMWEBKernelHolder(id);
+                if (held && !SpendsACoinOf(tx, *held)) {
                     return state.DoS(0, false, REJECT_NONSTANDARD, "mweb-kernel-conflict",
                         false, "MWEB kernel is carried by a transaction in the mempool");
                 }
@@ -408,8 +421,8 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state, c
             }
             // Nor one that another transaction in the pool makes. A block takes one of the
             // two, and what spends the output is the child of the one that is here.
-            mw::Output made;
-            if (pool != NULL && pool->GetMWEBOutput(output.GetOutputID(), made)) {
+            const CTransactionRef maker = pool != NULL ? pool->GetMWEBMaker(output.GetOutputID()) : nullptr;
+            if (maker && !SpendsACoinOf(tx, *maker)) {
                 return state.DoS(0, false, REJECT_DUPLICATE, "mweb-output-already-in-mempool",
                     false, "MWEB output is made by a transaction in the mempool");
             }

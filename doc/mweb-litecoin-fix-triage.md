@@ -218,7 +218,12 @@ the spend of its output as its child. `ResolveMempoolParentsForReorg` is
 upstream's. the cache is in memory and a restart empties it.
 
 upstream's refusal of a transaction that carries the kernel of a mempool
-transaction (mweb-kernel-conflict) is ported.
+transaction (mweb-kernel-conflict) is ported, with its exception: a transaction
+that replaces the one with the kernel may carry it and make the same output. the
+port tells the two apart by an ordinary coin that both spend, which is what makes
+them conflicts, and leaves the rest to the replacement rules. without the
+exception a peg-in's fee could not be raised, and `bumpfee` recorded a
+transaction that the mempool had refused.
 
 ### 520df9f38161  policy: price MWEB weight as virtual bytes in mempool ranking and admission  (2026-12-01)
 
