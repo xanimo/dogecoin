@@ -457,7 +457,9 @@ bool BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
     } else {
         pblock->vtx.emplace_back(ptx);
     }
-    pblocktemplate->vTxFees.push_back(iter->GetFee());
+    // the fees of its kernels are counted with the HogEx, which collects them
+    const CAmount nTxFee = iter->GetFee() - ptx->mweb_tx.GetFee();
+    pblocktemplate->vTxFees.push_back(nTxFee);
     pblocktemplate->vTxSigOpsCost.push_back(iter->GetSigOpCost());
     if (fNeedSizeAccounting) {
         nBlockSize += ::GetSerializeSize(iter->GetTx(), SER_NETWORK, PROTOCOL_VERSION);
@@ -465,7 +467,7 @@ bool BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
     nBlockWeight += iter->GetTxWeight();
     ++nBlockTx;
     nBlockSigOpsCost += iter->GetSigOpCost();
-    nFees += iter->GetFee();
+    nFees += nTxFee;
     inBlock.insert(iter);
 
     bool fPrintPriority = GetBoolArg("-printpriority", DEFAULT_PRINTPRIORITY);

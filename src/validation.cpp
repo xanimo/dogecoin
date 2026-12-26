@@ -872,7 +872,9 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
                                         : GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
 
         CAmount nValueOut = tx.GetValueOut();
-        CAmount nFees = fMWEBOnly ? tx.mweb_tx.GetFee() : nValueIn - nValueOut;
+        // MWEB: with the fees of its kernels, as on Litecoin. A peg-in's kernel fee was left
+        // out, and it is paid to the miner like the rest.
+        CAmount nFees = (fMWEBOnly ? 0 : nValueIn - nValueOut) + tx.mweb_tx.GetFee();
         // nModifiedFees includes any fee deltas from PrioritiseTransaction
         CAmount nModifiedFees = nFees;
         double nPriorityDummy = 0;

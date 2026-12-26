@@ -130,6 +130,7 @@ testScripts = [
     'mweb-scratch-race.py',
     'mweb-getutxos.py',
     'mweb-restart.py',
+    'mweb-mempool-fees.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',
