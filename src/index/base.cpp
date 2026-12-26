@@ -62,7 +62,10 @@ bool BaseIndex::Init()
     LOCK(cs_main);
     // If no locator has been persisted yet, start syncing from before genesis.
     // This ensures the first call to NextSyncBlock() returns the genesis block.
-    m_best_block_index = locator.IsNull() ? nullptr : FindForkInGlobalIndex(chainActive, locator);
+    // The best block may have left the chain while the index was stopped. ThreadSync rewinds
+    // from it, which keeps what the index holds for the blocks above the fork.
+    const CBlockIndex* locator_index = locator.IsNull() ? nullptr : LookupBlockIndex(locator.vHave.front());
+    m_best_block_index = locator.IsNull() ? nullptr : locator_index ? locator_index : FindForkInGlobalIndex(chainActive, locator);
     const CBlockIndex* best = m_best_block_index.load();
     const CBlockIndex* tip = chainActive.Tip();
     m_synced = best != nullptr && best == tip;

@@ -139,6 +139,27 @@ bool BlockFilterIndex::Init()
         m_next_filter_pos.nPos = 0;
     }
     LogPrint("index", "%s: initialized with next filter pos=%s\n", __func__, m_next_filter_pos.ToString());
+
+    // Entries above the committed best block were written after the position above, and
+    // the filters they point at are overwritten from there on.
+    CBlockLocator locator;
+    int committed_height = -1;
+    if (m_db->ReadBestBlock(locator) && !locator.IsNull()) {
+        LOCK(cs_main);
+        const CBlockIndex* best = LookupBlockIndex(locator.vHave.front());
+        if (!best) best = FindForkInGlobalIndex(chainActive, locator);
+        if (best) committed_height = best->nHeight;
+    }
+    CDBBatch batch(*m_db);
+    std::unique_ptr<CDBIterator> db_it(m_db->NewIterator());
+    DBHeightKey key(committed_height + 1);
+    for (db_it->Seek(key); db_it->Valid() && db_it->GetKey(key); db_it->Next()) {
+        batch.Erase(key);
+    }
+    if (!m_db->WriteBatch(batch)) {
+        return error("%s: failed to erase uncommitted entries of %s", __func__, GetName());
+    }
+
     return BaseIndex::Init();
 }
 
@@ -331,10 +352,7 @@ static bool LookupOne(const CDBWrapper& db, const CBlockIndex* block_index, DBVa
     // First check if the result is stored under the height index and the value there matches the
     // block hash. This should be the case if the block is on the active chain.
     std::pair<uint256, DBVal> read_out;
-    if (!db.Read(DBHeightKey(block_index->nHeight), read_out)) {
-        return false;
-    }
-    if (read_out.first == block_index->GetBlockHash()) {
+    if (db.Read(DBHeightKey(block_index->nHeight), read_out) && read_out.first == block_index->GetBlockHash()) {
         result = std::move(read_out.second);
         return true;
     }

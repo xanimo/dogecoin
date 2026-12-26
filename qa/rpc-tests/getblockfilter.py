@@ -5,13 +5,17 @@
 
 """Test the getblockfilter RPC."""
 
+import time
+
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
     assert_is_hex_string,
     assert_raises_jsonrpc,
     connect_nodes_bi,
+    start_node,
     start_nodes,
+    stop_node,
     sync_blocks,
 )
 
@@ -53,6 +57,26 @@ class GetBlockFilterTest(BitcoinTestFramework):
             result = self.nodes[0].getblockfilter(block_hash, "basic")
             assert_is_hex_string(result["filter"])
             assert_is_hex_string(result["header"])
+
+        # the chain changes in a run without the index, and the blocks that left it keep their filters
+        node = self.nodes[0]
+        left = chain1_hashes[1:]
+        before = [node.getblockfilter(block_hash, "basic") for block_hash in left]
+        stop_node(node, 0)
+        self.nodes[0] = node = start_node(0, self.options.tmpdir, [])
+        node.invalidateblock(left[0])
+        node.generate(2)
+        stop_node(node, 0)
+        self.nodes[0] = node = start_node(0, self.options.tmpdir, ["-blockfilterindex"])
+        node.generate(1)
+        assert_equal(node.getblockcount(), 6)
+        for _ in range(300):
+            if node.getindexinfo()["basic block filter index"]["synced"]:
+                break
+            time.sleep(0.1)
+        for height in range(7):
+            assert_is_hex_string(node.getblockfilter(node.getblockhash(height), "basic")["filter"])
+        assert_equal([node.getblockfilter(block_hash, "basic") for block_hash in left], before)
 
         bad_block_hash = "0123456789abcdef" * 4
         assert_raises_jsonrpc(-5, "Block not found", self.nodes[0].getblockfilter, bad_block_hash, "basic")

@@ -224,20 +224,9 @@ void Shutdown()
     MapPort(false);
     if (peerLogic) UnregisterValidationInterface(peerLogic.get());
     if (g_connman) g_connman->Stop();
-    if (g_txindex) g_txindex->Stop();
-    if (g_tweakindex) g_tweakindex->Stop();
-    ForEachBlockFilterIndex([](BlockFilterIndex& index) { index.Stop(); });
     StopTorControl();
     peerLogic.reset();
     g_connman.reset();
-    g_txindex.reset();
-    g_tweakindex.reset();
-    // Order matters here. GetBlockFilterIndex() hands out a raw pointer after
-    // releasing g_cs_block_filter_indexes, so the lock protects the map but not the
-    // lifetime of what it returns. g_connman->Stop() above joins threadMessageHandler,
-    // which is the only consumer of those pointers, so no peer thread can still be
-    // holding one by the time we free them here. Do not move this above the Stop().
-    DestroyAllBlockFilterIndexes();
 
     UnregisterNodeSignals(GetNodeSignals());
     if (fDumpMempoolLater)
@@ -262,6 +251,19 @@ void Shutdown()
     // After there are no more peers/RPC left to give us new data which may generate
     // CValidationInterface callbacks, flush them...
     GetMainSignals().FlushBackgroundCallbacks();
+
+    // The indexes commit on the SetBestChain of the flush above, so they stop after it.
+    if (g_txindex) g_txindex->Stop();
+    if (g_tweakindex) g_tweakindex->Stop();
+    ForEachBlockFilterIndex([](BlockFilterIndex& index) { index.Stop(); });
+    g_txindex.reset();
+    g_tweakindex.reset();
+    // Order matters here. GetBlockFilterIndex() hands out a raw pointer after
+    // releasing g_cs_block_filter_indexes, so the lock protects the map but not the
+    // lifetime of what it returns. g_connman->Stop() above joins threadMessageHandler,
+    // which is the only consumer of those pointers, so no peer thread can still be
+    // holding one by the time we free them here. Do not move this above the Stop().
+    DestroyAllBlockFilterIndexes();
 
     // Any future callbacks will be dropped. This should absolutely be safe - if
     // missing a callback results in an unrecoverable situation, unclean shutdown
