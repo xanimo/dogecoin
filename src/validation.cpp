@@ -2748,6 +2748,25 @@ bool ResetBlockFailureFlags(CBlockIndex *pindex) {
         }
         pindex = pindex->pprev;
     }
+
+    // An ancestor cleared above has other descendants, marked failed for it alone.
+    for (it = mapBlockIndex.begin(); it != mapBlockIndex.end(); it++) {
+        if (!(it->second->nStatus & BLOCK_FAILED_MASK))
+            continue;
+        const CBlockIndex* pindexFailed = it->second;
+        while (pindexFailed != NULL && !(pindexFailed->nStatus & BLOCK_FAILED_VALID))
+            pindexFailed = pindexFailed->pprev;
+        if (pindexFailed != NULL)
+            continue;
+        it->second->nStatus &= ~BLOCK_FAILED_MASK;
+        setDirtyBlockIndex.insert(it->second);
+        if (it->second->IsValid(BLOCK_VALID_TRANSACTIONS) && it->second->nChainTx && setBlockIndexCandidates.value_comp()(chainActive.Tip(), it->second)) {
+            setBlockIndexCandidates.insert(it->second);
+        }
+        if (it->second == pindexBestInvalid) {
+            pindexBestInvalid = NULL;
+        }
+    }
     return true;
 }
 
