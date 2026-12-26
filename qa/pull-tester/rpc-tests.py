@@ -132,6 +132,7 @@ testScripts = [
     'mweb-restart.py',
     'mweb-mempool-fees.py',
     'mweb-pegin-replacement.py',
+    'mweb-joined-transactions.py',
     'witness-check-lifetime.py',
     'witness-mined.py',
     'segwit-ladder-flags.py',
