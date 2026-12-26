@@ -138,6 +138,23 @@ class CheckSigPQWalletTest(BitcoinTestFramework):
         assert_equal(wallet.gettransaction(txid)['confirmations'], 1)
         assert_equal(wallet.getbalance(), 0)
 
+        # sendmany and sendfrom pay the address as sendtoaddress does
+        first, second = wallet.getnewpqaddress('mldsa44'), wallet.getnewpqaddress('slhdsa128s')
+        payer.sendmany("", {first: 3, second: 4, wallet.getnewaddress(): 1})
+        payer.sendfrom("", first, 2)
+        assert_raises_jsonrpc(-8, "duplicated address", payer.sendmany, "", {first: 1, first.upper(): 1})
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.getbalance(), 10)
+        assert_equal(sorted(u['amount'] for u in wallet.listunspent()), [1, 2, 3, 4])
+        txid = wallet.sendtoaddress(back, 10, "", "", True)
+        self.sync_all()
+        payer.generate(1)
+        self.sync_all()
+        assert_equal(wallet.gettransaction(txid)['confirmations'], 1)
+        assert_equal(wallet.getbalance(), 0)
+
         # locked, the wallet still knows its outputs and gives out no address and signs nothing.
         # encrypting replaces the HD master key, and the key given out before is still derived from the earlier one
         mine = wallet.getnewpqaddress('mldsa44')

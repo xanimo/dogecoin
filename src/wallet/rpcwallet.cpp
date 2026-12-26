@@ -383,6 +383,23 @@ static void SendMoney(const CScript& scriptPubKey, CAmount nValue, bool fSubtrac
     }
 }
 
+/**
+ * The script of a post-quantum address, which anyone can spend until the opcode is enforced.
+ * False if the string is not such an address.
+ */
+static bool PQScriptForAddress(const std::string& str, CScript& script)
+{
+    std::vector<unsigned char> vchPQCommit;
+    if (!DecodePQAddress(Params().PQHRP(), str, vchPQCommit))
+        return false;
+    const Consensus::Params& consensus = Params().GetConsensus(0);
+    if (!PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, script))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Algorithm not accepted on this chain");
+    if (!IsCheckSigPQEnabled(chainActive.Tip(), Params()))
+        throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enforced yet");
+    return true;
+}
+
 UniValue sendtoaddress(const JSONRPCRequest& request)
 {
     if (!EnsureWalletIsAvailable(request.fHelp))
@@ -414,17 +431,8 @@ UniValue sendtoaddress(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
-    // an address of an output locked to a post-quantum key, which anyone can spend until the opcode is enforced
     CScript scriptPQ;
-    std::vector<unsigned char> vchPQCommit;
-    const bool fPQ = DecodePQAddress(Params().PQHRP(), request.params[0].get_str(), vchPQCommit);
-    if (fPQ) {
-        const Consensus::Params& consensus = Params().GetConsensus(0);
-        if (!PQOutputScript(vchPQCommit, consensus.fCheckSigPQFalcon, consensus.fCheckSigPQShrincs, scriptPQ))
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Algorithm not accepted on this chain");
-        if (!IsCheckSigPQEnabled(chainActive.Tip(), Params()))
-            throw JSONRPCError(RPC_MISC_ERROR, "OP_CHECKSIGPQVERIFY is not enforced yet");
-    }
+    const bool fPQ = PQScriptForAddress(request.params[0].get_str(), scriptPQ);
     CBitcoinAddress address(request.params[0].get_str());
     if (!fPQ && !address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dogecoin address");
@@ -994,8 +1002,10 @@ UniValue sendfrom(const JSONRPCRequest& request)
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
     string strAccount = AccountFromValue(request.params[0]);
+    CScript scriptPQ;
+    const bool fPQ = PQScriptForAddress(request.params[1].get_str(), scriptPQ);
     CBitcoinAddress address(request.params[1].get_str());
-    if (!address.IsValid())
+    if (!fPQ && !address.IsValid())
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid Dogecoin address");
     CAmount nAmount = AmountFromValue(request.params[2]);
     if (nAmount <= 0)
@@ -1018,7 +1028,10 @@ UniValue sendfrom(const JSONRPCRequest& request)
     if (nAmount > nBalance)
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Account has insufficient funds");
 
-    SendMoney(address.Get(), nAmount, false, wtx);
+    if (fPQ)
+        SendMoney(scriptPQ, nAmount, false, wtx);
+    else
+        SendMoney(address.Get(), nAmount, false, wtx);
 
     return wtx.GetHash().GetHex();
 }
@@ -1087,21 +1100,29 @@ UniValue sendmany(const JSONRPCRequest& request)
         subtractFeeFromAmount = request.params[4].get_array();
 
     set<CBitcoinAddress> setAddress;
+    set<CScript> setPQ;
     vector<CRecipient> vecSend;
 
     CAmount totalAmount = 0;
     vector<string> keys = sendTo.getKeys();
     BOOST_FOREACH(const string& name_, keys)
     {
-        CBitcoinAddress address(name_);
-        if (!address.IsValid())
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, string("Invalid Dogecoin address: ")+name_);
+        CScript scriptPubKey;
+        if (PQScriptForAddress(name_, scriptPubKey)) {
+            // one address has two spellings, in lower and in upper case
+            if (!setPQ.insert(scriptPubKey).second)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
+        } else {
+            CBitcoinAddress address(name_);
+            if (!address.IsValid())
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, string("Invalid Dogecoin address: ")+name_);
 
-        if (setAddress.count(address))
-            throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
-        setAddress.insert(address);
+            if (setAddress.count(address))
+                throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated address: ")+name_);
+            setAddress.insert(address);
 
-        CScript scriptPubKey = GetScriptForDestination(address.Get());
+            scriptPubKey = GetScriptForDestination(address.Get());
+        }
         CAmount nAmount = AmountFromValue(sendTo[name_]);
         if (nAmount <= 0)
             throw JSONRPCError(RPC_TYPE_ERROR, "Invalid amount for send");
