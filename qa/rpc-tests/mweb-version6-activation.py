@@ -148,7 +148,7 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         res = node.pegin(10.0)
         txid = res["txid"]
         assert txid in node.getrawmempool(), "peg-in not accepted to mempool"
-        assert_equal(res["mweb_output_value"], Decimal("9.99900000"))
+        assert_equal(res["mweb_output_value"], Decimal("9.99000000"))
         node.generate(1)
         assert_equal(node.gettransaction(txid)["confirmations"], 1)
         blocktxs = node.getblock(node.getbestblockhash())["tx"]

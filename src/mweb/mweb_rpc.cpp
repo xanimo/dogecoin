@@ -15,6 +15,7 @@
 #include "validation.h"
 
 #include "mweb/mweb_wallet.h"
+#include "policy/policy.h"
 #include "mweb/mweb_db.h"
 #include "script/standard.h"
 #include "txmempool.h"
@@ -33,7 +34,8 @@
 // Registering here (server -> wallet) is the direction that links cleanly.
 
 //! Default MWEB fee for a peg-in kernel when the caller does not specify one.
-static const CAmount DEFAULT_MWEB_FEE = 100000; // 0.001 coin
+// What a default miner asks of the 882 bytes a spend's extension weight counts as.
+static const CAmount DEFAULT_MWEB_FEE = RECOMMENDED_MIN_TX_FEE; // 0.01 coin
 
 // Prototype wallet stealth address. A production wallet derives its scan and
 // spend keys from its HD seed; here they are fixed constants so the wallet's MWEB
@@ -129,7 +131,7 @@ UniValue pegin(const JSONRPCRequest& request)
             "(see mwebspend/pegout) -- no out-of-band secret is needed to spend it.\n"
             "\nArguments:\n"
             "1. \"amount\"   (numeric or string, required) The amount to peg in, e.g. 10.0\n"
-            "2. \"mwebfee\"  (numeric or string, optional) The MWEB kernel fee (default 0.001)\n"
+            "2. \"mwebfee\"  (numeric or string, optional) The MWEB kernel fee (default 0.01)\n"
             "\nResult:\n"
             "{\n"
             "  \"txid\": \"id\",                (string) The canonical transaction id\n"
@@ -218,7 +220,7 @@ UniValue mwebspend(const JSONRPCRequest& request)
             "output this wallet owns and create one new MWEB output worth (value - fee),\n"
             "as an MWEB-only transaction. Demonstrates spending inside the MWEB.\n"
             "\nArguments:\n"
-            "1. \"mwebfee\"  (numeric or string, optional) The MWEB kernel fee (default 0.001)\n"
+            "1. \"mwebfee\"  (numeric or string, optional) The MWEB kernel fee (default 0.01)\n"
             "\nResult:\n"
             "{\n"
             "  \"txid\": \"id\",                (string) The MWEB transaction id (kernel id)\n"
@@ -300,7 +302,7 @@ UniValue pegout(const JSONRPCRequest& request)
             "HogEx. The value leaves the MWEB and becomes a normal spendable UTXO.\n"
             "\nArguments:\n"
             "1. \"address\"  (string, required) The canonical address to peg out to\n"
-            "2. \"mwebfee\"  (numeric or string, optional) The MWEB kernel fee (default 0.001)\n"
+            "2. \"mwebfee\"  (numeric or string, optional) The MWEB kernel fee (default 0.01)\n"
             "\nResult:\n"
             "{\n"
             "  \"txid\": \"id\",              (string) The MWEB transaction id (kernel id)\n"

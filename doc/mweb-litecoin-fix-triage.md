@@ -220,6 +220,31 @@ upstream's. the cache is in memory and a restart empties it.
 upstream's refusal of a transaction that carries the kernel of a mempool
 transaction (mweb-kernel-conflict) is ported.
 
+### 520df9f38161  policy: price MWEB weight as virtual bytes in mempool ranking and admission  (2026-12-01)
+
+DIFFERENT SHAPE, PORTED.
+
+a transaction with no ordinary half is 10 bytes without its extension data,
+and that was its size to the mempool: at the relay floor it outranked every
+ordinary transaction, so a full mempool evicted them for it and then asked the
+rate of 10 bytes of what came after. upstream counts extension weight as bytes
+in the comparators, in the rate of an evicted package and in the charge for
+admission, and keeps a flat charge for the template's cutoff.
+
+the port counts it once, in `CTxMemPoolEntry::GetTxSize`, at
+`mw::BYTES_PER_WEIGHT` for each unit, which is the size the relay floor
+(`MWEB::Policy::CheckFee`) already charges. eviction, the mempool's minimum fee,
+the fee filter, replacement, the estimates and the template all read that size.
+the template differs from upstream here: extension bytes count toward the block
+on this chain, so it ranks and cuts off by the same size, and `-blockmintxfee`,
+which is ten times the relay floor, is asked of extension weight as of any other
+byte. the wallet rpcs' default fee is 0.01 for that reason.
+
+a transaction's fee is its ordinary fee and the fees of its kernels, as upstream
+(`Consensus::CheckTxInputs`). a peg-in's kernel fee was left out. the template
+counts kernel fees with the HogEx, which collects them, and the rest with the
+transaction.
+
 ## order
 
 that order was followed, with one correction found on the way: b4313c34d27b

@@ -22,6 +22,9 @@
 #include "utiltime.h"
 #include "version.h"
 
+#include <mw/consensus/Params.h>
+#include <mw/consensus/Weight.h>
+
 CTxMemPoolEntry::CTxMemPoolEntry(const CTransactionRef& _tx, const CAmount& _nFee,
                                  int64_t _nTime, double _entryPriority, unsigned int _entryHeight,
                                  CAmount _inChainInputValue,
@@ -31,6 +34,7 @@ CTxMemPoolEntry::CTxMemPoolEntry(const CTransactionRef& _tx, const CAmount& _nFe
     spendsCoinbase(_spendsCoinbase), sigOpCost(_sigOpsCost), lockPoints(lp)
 {
     nTxWeight = GetTransactionWeight(*tx);
+    nMWEBSize = tx->HasMWEBTx() ? mw::BYTES_PER_WEIGHT * Weight::Calculate(tx->mweb_tx.m_transaction->GetBody()) : 0;
     nModSize = tx->CalculateModifiedSize(GetTxSize());
     nUsageSize = RecursiveDynamicUsage(*tx) + memusage::DynamicUsage(tx);
     // MWEB: the extension-block data hangs off the transaction by pointer and none of the
@@ -78,9 +82,12 @@ void CTxMemPoolEntry::UpdateLockPoints(const LockPoints& lp)
     lockPoints = lp;
 }
 
+// MWEB: extension weight counts as bytes at the rate the relay floor charges it, as
+// Litecoin counts it. Without it an extension-only transaction was 10 bytes to eviction,
+// to the mempool's minimum fee, to the template and to the fee estimates.
 size_t CTxMemPoolEntry::GetTxSize() const
 {
-    return GetVirtualTransactionSize(nTxWeight, sigOpCost);
+    return GetVirtualTransactionSize(nTxWeight, sigOpCost) + nMWEBSize;
 }
 
 // Update the given tx for any in-mempool descendants.
