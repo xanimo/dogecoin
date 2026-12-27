@@ -502,6 +502,11 @@ bool CheckBlock(const CBlock& block, CValidationState& state, bool fCheckPOW = t
 bool ContextualCheckBlockHeader(const CBlockHeader& block, CValidationState& state, const CBlockIndex* pindexPrev, int64_t nAdjustedTime);
 bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CBlockIndex* pindexPrev);
 
+/** Whether a copy of a block differs from the block in what its hash does not cover: the
+ *  transactions against the merkle root, and with pindexPrev the witness data and the
+ *  extension data. state has the reason. A copy that fails this says nothing of the block. */
+bool IsBlockMutated(const CBlock& block, CValidationState& state, const CBlockIndex* pindexPrev);
+
 /** Apply the effects of this block (with given index) on the UTXO set represented by coins.
  *  Validity checks that depend on the UTXO set are also done; ConnectBlock()
  *  can fail if those validity checks fail (among other reasons). */

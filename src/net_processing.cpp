@@ -2732,6 +2732,21 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         const uint256 hash(pblock->GetHash());
         {
             LOCK(cs_main);
+            // A copy that differs from the block in what the hash does not cover is the doing
+            // of the peer that sent it. Left to BlockChecked, it was put on whichever peer
+            // mapBlockSource had for the hash, which is the first that sent the block.
+            BlockMap::const_iterator mi = mapBlockIndex.find(pblock->hashPrevBlock);
+            CValidationState mutation;
+            if (IsBlockMutated(*pblock, mutation, mi == mapBlockIndex.end() ? NULL : mi->second)) {
+                LogPrint("net", "received a damaged copy of block %s peer=%d: %s\n", hash.ToString(), pfrom->id, mutation.GetRejectReason());
+                std::map<uint256, std::pair<NodeId, std::list<QueuedBlock>::iterator> >::iterator it = mapBlocksInFlight.find(hash);
+                if (it != mapBlocksInFlight.end() && it->second.first == pfrom->GetId())
+                    MarkBlockAsReceived(hash);
+                CBlockReject reject = {(unsigned char)mutation.GetRejectCode(), mutation.GetRejectReason().substr(0, MAX_REJECT_MESSAGE_LENGTH), hash};
+                State(pfrom->GetId())->rejects.push_back(reject);
+                Misbehaving(pfrom->GetId(), 100);
+                return true;
+            }
             // Also always process if we requested the block explicitly, as we may
             // need it even though it is not a candidate for a new best tip.
             forceProcessing |= MarkBlockAsReceived(hash);
