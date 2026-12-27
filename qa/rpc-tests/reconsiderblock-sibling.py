@@ -14,6 +14,8 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
+from test_framework.blocktools import create_block, create_coinbase
+from test_framework.mininode import ToHex
 
 
 class ReconsiderBlockSiblingTest(BitcoinTestFramework):
@@ -43,6 +45,22 @@ class ReconsiderBlockSiblingTest(BitcoinTestFramework):
         assert_equal(sorted((tip['height'], tip['status']) for tip in node.getchaintips()), [(10, 'valid-fork'), (11, 'active')])
         node.generate(1)
         assert_equal(node.getblockcount(), 12)
+
+        # an invalid block is named after an ancestor was invalidated: its ancestors are
+        # connected again, it fails again, and the tip it leaves is a candidate
+        top = node.getbestblockhash()
+        coinbase = create_coinbase(13)
+        coinbase.vout[0].nValue *= 3
+        coinbase.rehash()
+        bad = create_block(int(top, 16), coinbase, node.getblockheader(top)['time'] + 1)
+        bad.solve()
+        assert_equal(node.submitblock(ToHex(bad)), 'bad-cb-amount')
+        node.invalidateblock(node.getblockhash(9))
+        assert_equal(node.getblockcount(), 10)
+        node.reconsiderblock(bad.hash)
+        assert_equal(node.getbestblockhash(), top)
+        node.generate(1)
+        assert_equal(node.getblockcount(), 13)
 
 
 if __name__ == '__main__':
