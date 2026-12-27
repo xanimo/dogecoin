@@ -16,6 +16,8 @@
 #include "mweb/mweb_node.h"
 #include "mweb/mweb_policy.h"
 #include "mweb/mweb_wallet.h"
+#include "core_memusage.h"
+#include "net_processing.h"
 #include "policy/policy.h"
 #include "utilmoneystr.h"
 #include "random.h"
@@ -134,6 +136,30 @@ BOOST_AUTO_TEST_CASE(a_transaction_does_not_spend_one_output_twice)
     BOOST_CHECK(!validates);
     BOOST_CHECK(!check);
     BOOST_CHECK_EQUAL(stCheck.GetRejectReason(), "bad-mweb-txn");
+}
+
+// What is kept of a transaction for compact block reconstruction counts its extension data.
+// Its inputs and outputs are all that RecursiveDynamicUsage() and its weight see, so a
+// refused transaction with megabytes of extension inputs was kept, a hundred at a time.
+BOOST_AUTO_TEST_CASE(reconstruction_ring_counts_extension_data)
+{
+    const auto with_inputs = [](size_t n) {
+        std::vector<mw::Input> ins(n);
+        std::vector<mw::Output> outs;
+        std::vector<mw::Kernel> kernels(1);
+        CMutableTransaction mtx;
+        mtx.mweb_tx = MWEB::Tx(std::make_shared<mw::Transaction>(
+            mw::BlindingFactor(), mw::BlindingFactor(), mw::TxBody(std::move(ins), std::move(outs), std::move(kernels))));
+        return CTransaction(mtx);
+    };
+    const CTransaction small = with_inputs(1);
+    const CTransaction large = with_inputs(700);
+    BOOST_CHECK(::GetSerializeSize(large, SER_NETWORK, PROTOCOL_VERSION) > 100000);
+    BOOST_CHECK(RecursiveDynamicUsage(large) < 100000);
+    BOOST_CHECK(GetTransactionWeight(large) < 100000);
+    BOOST_CHECK(FitsCompactExtraTransactions(small));
+    BOOST_CHECK(!FitsCompactExtraTransactions(large));
+    BOOST_CHECK(FitsCompactExtraTransactions(CTransaction(CMutableTransaction())));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -66,6 +66,8 @@ struct CNodeStateStats {
 bool GetNodeStateStats(NodeId nodeid, CNodeStateStats &stats);
 /** Increase a node's misbehavior score. */
 void Misbehaving(NodeId nodeid, int howmuch);
+/** Whether a transaction that was refused, replaced or is an orphan is small enough to keep for compact block reconstruction. */
+bool FitsCompactExtraTransactions(const CTransaction& tx);
 
 /** Process protocol messages received from a given node */
 bool ProcessMessages(CNode* pfrom, CConnman& connman, const std::atomic<bool>& interrupt);

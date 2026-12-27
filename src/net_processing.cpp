@@ -665,10 +665,22 @@ void UnregisterNodeSignals(CNodeSignals& nodeSignals)
 // mapOrphanTransactions
 //
 
+bool FitsCompactExtraTransactions(const CTransaction& tx)
+{
+    // MWEB: neither RecursiveDynamicUsage() nor a transaction's weight follows its extension
+    // data, so the limits the callers hold a transaction to let megabytes of it through. One
+    // refused transaction of 3895934 bytes, sent 100 times from one connection that the node
+    // kept, left 625 MB here that stayed after the peer was gone. Held to the callers' limit
+    // with the extension data counted.
+    return !tx.HasMWEBTx() || ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION) < 100000;
+}
+
 void AddToCompactExtraTransactions(const CTransactionRef& tx)
 {
     size_t max_extra_txn = GetArg("-blockreconstructionextratxn", DEFAULT_BLOCK_RECONSTRUCTION_EXTRA_TXN);
     if (max_extra_txn <= 0)
+        return;
+    if (!FitsCompactExtraTransactions(*tx))
         return;
     if (!vExtraTxnForCompact.size())
         vExtraTxnForCompact.resize(max_extra_txn);
