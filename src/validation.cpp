@@ -1520,10 +1520,22 @@ void static InvalidBlockFound(CBlockIndex *pindex, const CValidationState &state
  * the index says the data is there; left so, the block that has this hash is a duplicate
  * and is never stored, and every attempt to connect reads the same copy back.
  */
-void static ForgetBlockData(CBlockIndex *pindex)
+void static ForgetBlockData(CBlockIndex *pindex, const CBlock& block)
 {
     AssertLockHeld(cs_main);
     assert(!chainActive.Contains(pindex));
+
+    // The file gets the bytes back when the copy was the last thing written to it, which it
+    // is when it is refused as it arrives. Left there, each refused copy cost its size on disk.
+    if (pindex->nStatus & BLOCK_HAVE_DATA) {
+        LOCK(cs_LastBlockFile);
+        const unsigned int nEnd = pindex->nDataPos + ::GetSerializeSize(block, SER_DISK, CLIENT_VERSION);
+        if (pindex->nFile == nLastBlockFile && pindex->nDataPos >= 8 && vinfoBlockFile[nLastBlockFile].nSize == nEnd) {
+            vinfoBlockFile[nLastBlockFile].nSize = pindex->nDataPos - 8;
+            vinfoBlockFile[nLastBlockFile].nBlocks--;
+            setDirtyFileInfo.insert(nLastBlockFile);
+        }
+    }
 
     // Whatever is stored on top of it counted its transactions through it. Those are
     // unlinked the way FindMostWorkChain unlinks a chain with a block missing, and are
@@ -2846,7 +2858,7 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
                 InvalidBlockFound(pindexNew, state);
                 // MWEB: a copy that did not connect and may not be the block is not kept.
                 if (state.CorruptionPossible())
-                    ForgetBlockData(pindexNew);
+                    ForgetBlockData(pindexNew, blockConnecting);
             }
             return error("ConnectTip(): ConnectBlock %s failed", pindexNew->GetBlockHash().ToString());
         }

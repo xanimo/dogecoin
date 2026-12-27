@@ -22,9 +22,11 @@
 #   1. The copy is refused where the block connects (bad-mweb-connect) and not by the
 #      sums (bad-blk-mweb), by submitblock and from a peer.
 #   2. No tip is marked invalid, and the block itself is then taken.
+#   3. The refused copies leave nothing in the block file.
 #
 
 from binascii import hexlify, unhexlify
+import glob
 import hashlib
 import importlib.machinery
 import os
@@ -80,6 +82,18 @@ class MwebPaddedBlockTest(BitcoinTestFramework):
         self.is_network_split = False
         self.sync_all()
 
+    def stored(self, number):
+        """The bytes of the block records in a node's block files."""
+        total = 0
+        for name in glob.glob(os.path.join(self.options.tmpdir, "node%d" % number, "regtest", "blocks", "blk*.dat")):
+            with open(name, "rb") as f:
+                data = f.read()
+            o = 0
+            while data[o:o + 4] == b"\xfa\xbf\xb5\xda":
+                o += 8 + int.from_bytes(data[o + 4:o + 8], "little")
+            total += o
+        return total
+
     def no_invalid_tip(self, node):
         assert_equal([t for t in node.getchaintips() if t["status"] == "invalid"], [])
 
@@ -103,10 +117,15 @@ class MwebPaddedBlockTest(BitcoinTestFramework):
         padded = with_inputs(whole)
 
         # by submitblock
+        before = self.stored(1)
         assert_equal(by_rpc.submitblock(padded), "bad-mweb-connect")
         self.no_invalid_tip(by_rpc)
+        for _ in range(3):
+            by_rpc.submitblock(padded)
         by_rpc.submitblock(whole)
         assert_equal(by_rpc.getbestblockhash(), new)
+        # the block is written where the first refused copy was
+        assert_equal(self.stored(1), before + 8 + len(whole) // 2)
 
         # from a peer
         peer = body.Peer()
