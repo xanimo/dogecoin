@@ -112,17 +112,17 @@ static const unsigned int STANDARD_NOT_MANDATORY_VERIFY_FLAGS = STANDARD_SCRIPT_
 static const unsigned int STANDARD_LOCKTIME_VERIFY_FLAGS = LOCKTIME_VERIFY_SEQUENCE |
                                                            LOCKTIME_MEDIAN_TIME_PAST;
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false, const bool pqShrincs = false);
+bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false, const bool pqShrincs = false, const bool pqRaccoonG = false);
     /**
      * Check for standard transaction types
      * @return True if all outputs (scriptPubKeys) use only standard transaction forms
      */
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false, const bool pqShrincs = false);
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled = false, const bool pqEnabled = false, const bool pqFalcon = false, const bool pqShrincs = false, const bool pqRaccoonG = false);
     /**
-     * Check for a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script, a Falcon-512 one only if fFalcon
-     * and a SHRINCS one only if fShrincs
+     * Check for a scriptSig that spends an OP_CHECKSIGPQVERIFY redeem script, a Falcon-512 one only if fFalcon,
+     * a SHRINCS one only if fShrincs and a Raccoon-G one only if fRaccoonG
      */
-bool IsPQSpend(const CScript& scriptSig, bool fFalcon = true, bool fShrincs = true);
+bool IsPQSpend(const CScript& scriptSig, bool fFalcon = true, bool fShrincs = true, bool fRaccoonG = true);
     /**
      * Check for standard transaction types
      * @param[in] mapInputs    Map of previous transactions that have outputs we're spending

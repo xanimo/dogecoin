@@ -6,10 +6,13 @@
 #include "chainparams.h"
 #include "consensus/validation.h"
 #include "crypto/mldsa.h"
+#include "crypto/raccoong.h"
 #include "crypto/sha256.h"
+#include "crypto/shake.h"
 #include "crypto/shrincs.h"
 #include "crypto/sphincs.h"
 #include "data/checksigpq_spends.json.h"
+#include "data/raccoong_spend.json.h"
 #include "data/shrincs_spend.json.h"
 #include "consensus/consensus.h"
 #include "key.h"
@@ -578,7 +581,7 @@ BOOST_AUTO_TEST_CASE(sigops)
     mldsa[0] = PQ_ALG_MLDSA87;
     BOOST_CHECK_EQUAL((CScript() << mldsa << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), PQ_MLDSA87_SIGOPS);
     valtype unknown(commit);
-    unknown[0] = 0x06;
+    unknown[0] = 0x07;
     BOOST_CHECK_EQUAL((CScript() << unknown << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 0U);
     BOOST_CHECK_EQUAL((CScript() << valtype(32, 0x02) << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 0U);
     BOOST_CHECK_EQUAL((CScript() << valtype() << OP_CHECKSIGPQVERIFY).GetSigOpCount(false, true), 0U);
@@ -1300,6 +1303,162 @@ BOOST_AUTO_TEST_CASE(shrincs)
     BOOST_CHECK(!Params(CBaseChainParams::TESTNET).GetConsensus(0).fCheckSigPQShrincs);
 }
 
+
+namespace {
+
+const unsigned int RACCOONG_FLAGS = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_CHECKSIGPQ | SCRIPT_VERIFY_CHECKSIGPQ_RACCOONG;
+
+/** A spend of the PQSpend transaction signed outside the tree, which has no Raccoon-G signer. */
+struct RaccoonGSpend : PQSpend {
+    std::string label;
+    valtype pubkey;
+    valtype raccoonSig; // with the hash type
+
+    explicit RaccoonGSpend(const UniValue& row)
+    {
+        label = row[0].get_str();
+        pubkey = ParseHex(row[2].get_str());
+        raccoonSig = ParseHex(row[3].get_str());
+        raccoonSig.push_back((unsigned char)row[1].get_int());
+        valtype commit(33);
+        commit[0] = PQ_ALG_RACCOONG;
+        CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(&commit[1]);
+        redeemScript = GetScriptForPQ(commit);
+        scriptPubKey = GetScriptForDestination(CScriptID(redeemScript));
+        amount = 5 * COIN;
+    }
+
+    /** What the signature is over: SHAKE256 of the message Falcon-512 signs. */
+    valtype Mu(int nHashType) const
+    {
+        const valtype msg = PQFalconMessage(Hash(redeemScript, nHashType));
+        valtype mu(RACCOONG_MU_BYTES);
+        CShake shake(CShake::SHAKE256_RATE);
+        shake.Absorb(msg.data(), msg.size());
+        shake.Squeeze(mu.data(), mu.size());
+        return mu;
+    }
+
+    static std::vector<valtype> Items(const valtype& s)
+    {
+        std::vector<valtype> items;
+        for (size_t pos = 0; pos < s.size(); pos += MAX_SCRIPT_ELEMENT_SIZE)
+            items.push_back(valtype(s.begin() + pos, s.begin() + std::min(s.size(), pos + MAX_SCRIPT_ELEMENT_SIZE)));
+        return items;
+    }
+
+    CScript ScriptSig(const std::vector<valtype>& sigItems, const valtype& key) const
+    {
+        CScript scriptSig;
+        for (size_t i = 0; i < sigItems.size(); i++)
+            scriptSig << sigItems[i];
+        const std::vector<valtype> keyItems = Items(key);
+        for (size_t i = 0; i < keyItems.size(); i++)
+            scriptSig << keyItems[i];
+        return scriptSig << valtype(redeemScript.begin(), redeemScript.end());
+    }
+
+    CScript ScriptSig(const valtype& s) const { return ScriptSig(Items(s), pubkey); }
+};
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(raccoong)
+{
+    UniValue rows = read_json(std::string(json_tests::raccoong_spend, json_tests::raccoong_spend + sizeof(json_tests::raccoong_spend)));
+    unsigned int n = 0;
+    for (unsigned int r = 0; r < rows.size(); r++) {
+        if (rows[r].size() != 4) continue;
+        n++;
+        const RaccoonGSpend s(rows[r]);
+        const int nHashType = s.raccoonSig.back();
+        BOOST_REQUIRE_EQUAL(s.pubkey.size(), PQ_RACCOONG_PUBKEY_SIZE);
+        BOOST_REQUIRE_MESSAGE(s.raccoonSig.size() == PQ_RACCOONG_SIG_SIZE + 1, s.label << ": mu " << HexStr(s.Mu(nHashType)));
+        const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
+        // eight signature pushes, four of the key and the commitment to clear
+        BOOST_CHECK(s.redeemScript == (CScript() << commit << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_2DROP << OP_2DROP
+                                                 << OP_2DROP << OP_2DROP << OP_DROP << OP_1));
+
+        const CScript scriptSig = s.ScriptSig(s.raccoonSig);
+        BOOST_CHECK_MESSAGE(s.Run(scriptSig, RACCOONG_FLAGS) == SCRIPT_ERR_OK, s.label);
+        BOOST_CHECK_EQUAL(s.Run(scriptSig, RACCOONG_FLAGS | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_CLEANSTACK | SCRIPT_VERIFY_SIGPUSHONLY | SCRIPT_VERIFY_MINIMALDATA | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_OK);
+        BOOST_CHECK(IsPQSpend(scriptSig));
+        BOOST_CHECK(IsPQSpend(scriptSig, false, false));
+        BOOST_CHECK(!IsPQSpend(scriptSig, true, true, false));
+        // the bare output is standard only where Raccoon-G is accepted
+        txnouttype type;
+        BOOST_CHECK(!IsStandard(s.redeemScript, type, false, true, true, true, false));
+        BOOST_CHECK_EQUAL(type, TX_PQ);
+        BOOST_CHECK(IsStandard(s.redeemScript, type, false, true, false, false, true));
+        BOOST_CHECK(!IsStandard(s.redeemScript, type, false, false, true, true, true));
+        BOOST_CHECK_EQUAL(scriptSig.size(), 5703U);
+        BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
+        BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_RACCOONG_SIGOPS);
+        BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, false), 0U);
+        BOOST_CHECK_EQUAL(PQ_RACCOONG_SIGOPS, 8U);
+        // the signature is over mu, and the hash type is not part of it
+        const valtype mu = s.Mu(nHashType);
+        BOOST_CHECK(RaccoonGVerify(s.pubkey.data(), s.pubkey.size(), mu.data(), s.raccoonSig.data(), s.raccoonSig.size() - 1));
+        const uint256 hash = s.Hash(s.redeemScript, nHashType);
+        BOOST_CHECK(!RaccoonGVerify(s.pubkey.data(), s.pubkey.size(), hash.begin(), s.raccoonSig.data(), s.raccoonSig.size() - 1));
+
+        // what was signed: the amount, the hash type and the transaction
+        RaccoonGSpend other(rows[r]);
+        other.amount += 1;
+        BOOST_CHECK_EQUAL(other.Run(scriptSig, RACCOONG_FLAGS), SCRIPT_ERR_PQ_SIG);
+        other.amount -= 1;
+        other.tx.nLockTime = 1;
+        BOOST_CHECK_EQUAL(other.Run(scriptSig, RACCOONG_FLAGS), SCRIPT_ERR_PQ_SIG);
+        valtype bad = s.raccoonSig;
+        bad.back() ^= SIGHASH_ALL ^ SIGHASH_NONE;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), RACCOONG_FLAGS), SCRIPT_ERR_PQ_SIG);
+        bad.back() = 0;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), RACCOONG_FLAGS), SCRIPT_ERR_PQ_SIG);
+
+        // a changed bit anywhere is a bad signature
+        for (size_t at = 0; at + 1 < s.raccoonSig.size(); at += s.raccoonSig.size() / 37) {
+            bad = s.raccoonSig;
+            bad[at] ^= 0x20;
+            BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), RACCOONG_FLAGS), SCRIPT_ERR_PQ_SIG);
+        }
+
+        // the pushes are fixed: no byte moves between them
+        const std::vector<valtype> items = RaccoonGSpend::Items(s.raccoonSig);
+        BOOST_REQUIRE_EQUAL(items.size(), 8U);
+        std::vector<valtype> moved = items;
+        moved.back().push_back(moved[0].back());
+        moved[0].pop_back();
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(moved, s.pubkey), RACCOONG_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+        std::vector<valtype> fewer(items.begin() + 1, items.end());
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(fewer, s.pubkey), RACCOONG_FLAGS), SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+        // another key than the committed one
+        valtype key = s.pubkey;
+        key[20] ^= 1;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(items, key), RACCOONG_FLAGS), SCRIPT_ERR_PQ_PUBKEY);
+        key = s.pubkey;
+        key.push_back(0);
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(items, key), RACCOONG_FLAGS), SCRIPT_ERR_PQ_ENCODING);
+
+        // where it is not accepted the commitment names nothing and fails, signed or not
+        const unsigned int NO_RACCOONG = RACCOONG_FLAGS & ~SCRIPT_VERIFY_CHECKSIGPQ_RACCOONG;
+        bad = s.raccoonSig;
+        bad[40] ^= 1;
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), NO_RACCOONG), SCRIPT_ERR_PQ_COMMITMENT);
+        BOOST_CHECK_EQUAL(s.Run(scriptSig, NO_RACCOONG | SCRIPT_VERIFY_CHECKSIGPQ_FALCON | SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS), SCRIPT_ERR_PQ_COMMITMENT);
+        BOOST_CHECK_EQUAL(s.Run(scriptSig, NO_RACCOONG | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ), SCRIPT_ERR_PQ_COMMITMENT);
+        // a NOP9 where the opcode is not enabled
+        BOOST_CHECK_EQUAL(s.Run(s.ScriptSig(bad), SCRIPT_VERIFY_P2SH), SCRIPT_ERR_OK);
+    }
+    BOOST_CHECK_EQUAL(n, 3U);
+    BOOST_CHECK_EQUAL(PQ_RACCOONG_PUBKEY_SIZE, RACCOONG_PUBLICKEY_BYTES);
+    BOOST_CHECK_EQUAL(PQ_RACCOONG_SIG_SIZE, RACCOONG_SIG_BYTES);
+
+    // regtest accepts it, and no other chain does
+    BOOST_CHECK(Params(CBaseChainParams::REGTEST).GetConsensus(0).fCheckSigPQRaccoonG);
+    BOOST_CHECK(!Params(CBaseChainParams::MAIN).GetConsensus(0).fCheckSigPQRaccoonG);
+    BOOST_CHECK(!Params(CBaseChainParams::TESTNET).GetConsensus(0).fCheckSigPQRaccoonG);
+}
 
 namespace {
 

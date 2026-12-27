@@ -471,12 +471,13 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 
-/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512 and SHRINCS only where the chain accepts them */
+/** The script flags for OP_CHECKSIGPQVERIFY where it is enforced: Falcon-512, SHRINCS and Raccoon-G only where the chain accepts them */
 static unsigned int CheckSigPQFlags(const CChainParams& chainparams)
 {
     const Consensus::Params& consensus = chainparams.GetConsensus(0);
     return SCRIPT_VERIFY_CHECKSIGPQ | (consensus.fCheckSigPQFalcon ? SCRIPT_VERIFY_CHECKSIGPQ_FALCON : 0)
-                                    | (consensus.fCheckSigPQShrincs ? SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS : 0);
+                                    | (consensus.fCheckSigPQShrincs ? SCRIPT_VERIFY_CHECKSIGPQ_SHRINCS : 0)
+                                    | (consensus.fCheckSigPQRaccoonG ? SCRIPT_VERIFY_CHECKSIGPQ_RACCOONG : 0);
 }
 
 unsigned int GetLegacySigOpCount(const CTransaction& tx, bool fCountPQ)
@@ -648,7 +649,7 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
     const bool pqEnabled = IsCheckSigPQEnabled(chainActive.Tip(), Params());
-    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled, Params().GetConsensus(0).fCheckSigPQFalcon, Params().GetConsensus(0).fCheckSigPQShrincs))
+    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqEnabled, Params().GetConsensus(0).fCheckSigPQFalcon, Params().GetConsensus(0).fCheckSigPQShrincs, Params().GetConsensus(0).fCheckSigPQRaccoonG))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
     // Only accept nLockTime-using transactions that can be mined in the next

@@ -32,7 +32,7 @@
      *   DUP CHECKSIG DROP ... repeated 100 times... OP_1
      */
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs)
+bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs, const bool pqRaccoonG)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
     if (!Solver(scriptPubKey, whichType, vSolutions))
@@ -54,14 +54,14 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     else if (!witnessEnabled && (whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH))
         return false;
 
-    // Before the opcode is enforced, and for Falcon-512 or SHRINCS where it is not accepted, anyone can spend the output.
-    else if (whichType == TX_PQ && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512) || (!pqShrincs && vSolutions[0][0] == PQ_ALG_SHRINCS)))
+    // Before the opcode is enforced, and for Falcon-512 or SHRINCS where it is not accepted, anyone can spend the output. A Raccoon-G one cannot be spent where it is not accepted.
+    else if (whichType == TX_PQ && (!pqEnabled || (!pqFalcon && vSolutions[0][0] == PQ_ALG_FALCON512) || (!pqShrincs && vSolutions[0][0] == PQ_ALG_SHRINCS) || (!pqRaccoonG && vSolutions[0][0] == PQ_ALG_RACCOONG)))
         return false;
 
     return whichType != TX_NONSTANDARD;
 }
 
-bool IsPQSpend(const CScript& scriptSig, bool fFalcon, bool fShrincs)
+bool IsPQSpend(const CScript& scriptSig, bool fFalcon, bool fShrincs, bool fRaccoonG)
 {
     // push only, ending in exactly the redeem script GetScriptForPQ makes for its commitment
     if (!scriptSig.IsPushOnly())
@@ -79,11 +79,13 @@ bool IsPQSpend(const CScript& scriptSig, bool fFalcon, bool fShrincs)
         return false;
     if (!fShrincs && data[1] == PQ_ALG_SHRINCS)
         return false;
+    if (!fRaccoonG && data[1] == PQ_ALG_RACCOONG)
+        return false;
     const CScript redeem = GetScriptForPQ(std::vector<unsigned char>(data.begin() + 1, data.begin() + 34));
     return !redeem.empty() && CScript(data.begin(), data.end()) == redeem;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs)
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, const bool pqEnabled, const bool pqFalcon, const bool pqShrincs, const bool pqRaccoonG)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
@@ -125,7 +127,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     unsigned int nDataOut = 0;
     txnouttype whichType;
     BOOST_FOREACH(const CTxOut& txout, tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled, pqEnabled, pqFalcon, pqShrincs)) {
+        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled, pqEnabled, pqFalcon, pqShrincs, pqRaccoonG)) {
             reason = "scriptpubkey";
             return false;
         }

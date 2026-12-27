@@ -90,6 +90,8 @@ struct Params {
     bool fCheckSigPQFalcon = false;
     /** OP_CHECKSIGPQVERIFY takes SHRINCS. Its BIP is a draft, so this is set on regtest only. */
     bool fCheckSigPQShrincs = false;
+    /** OP_CHECKSIGPQVERIFY takes Raccoon-G. It is not a standard, so this is set on regtest only. */
+    bool fCheckSigPQRaccoonG = false;
     /**
      * OP_CHECKSIGPQVERIFY also activates once blocks with this flag set in
      * the base version reach nDeploymentThreshold of nMajorityWindow,

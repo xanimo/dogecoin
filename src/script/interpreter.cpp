@@ -12,6 +12,8 @@
 #include "crypto/sphincs.h"
 #include "crypto/sha1.h"
 #include "crypto/sha256.h"
+#include "crypto/raccoong.h"
+#include "crypto/shake.h"
 #include "crypto/shrincs.h"
 #include "pubkey.h"
 #include "script/script.h"
@@ -472,11 +474,14 @@ bool EvalScript(vector<vector<unsigned char> >& stack, const CScript& script, un
                         nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
                         nSigSize = PQ_SHRINCS_SIG_SIZE_MAX + 1;
                         fShrincs = true;
+                    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_RACCOONG && (flags & SCRIPT_VERIFY_CHECKSIGPQ_RACCOONG)) {
+                        nPubKeySize = PQ_RACCOONG_PUBKEY_SIZE;
+                        nSigSize = PQ_RACCOONG_SIG_SIZE + 1;
                     } else {
                         // A commitment is 33 bytes. One that names no accepted algorithm passes, so
                         // that a soft fork can give it a meaning, only if its first byte is in the
                         // range left for that, or is Falcon-512's or SHRINCS's where the chain does
-                        // not accept them. Any other fails: a hash pushed without its algorithm
+                        // not accept them. Raccoon-G's fails where the chain does not accept it. Any other fails: a hash pushed without its algorithm
                         // byte would otherwise lock nothing.
                         const bool fReserved = vchCommit.size() == 33 &&
                             (vchCommit[0] >= PQ_ALG_UPGRADE_MIN || vchCommit[0] == PQ_ALG_FALCON512 || vchCommit[0] == PQ_ALG_SHRINCS);
@@ -1481,6 +1486,9 @@ bool TransactionSignatureChecker::CheckPQSig(unsigned char alg, const vector<uns
             return false;
         nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
         nSigSize = ShrincsSignatureSize(vchSigIn[0]);
+    } else if (alg == PQ_ALG_RACCOONG) {
+        nPubKeySize = PQ_RACCOONG_PUBKEY_SIZE;
+        nSigSize = PQ_RACCOONG_SIG_SIZE;
     } else {
         return false;
     }
@@ -1529,6 +1537,15 @@ bool TransactionSignatureChecker::VerifyPQSignature(unsigned char alg, const vec
         return ShrincsVerify(vchPubKey.data(), vchPubKey.size(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSig.data(), nSigSize);
     if (alg == PQ_ALG_MLDSA44)
         return CMLDSA44Verify(vchPubKey.data(), sighash.begin(), 32, vchSig.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
+    if (alg == PQ_ALG_RACCOONG) {
+        // It has no context parameter and signs 32 bytes: SHAKE256 of the message Falcon-512 signs.
+        const std::vector<unsigned char> msg = PQFalconMessage(sighash);
+        unsigned char mu[RACCOONG_MU_BYTES];
+        CShake shake(CShake::SHAKE256_RATE);
+        shake.Absorb(msg.data(), msg.size());
+        shake.Squeeze(mu, sizeof(mu));
+        return RaccoonGVerify(vchPubKey.data(), vchPubKey.size(), mu, vchSig.data(), nSigSize);
+    }
     if (alg == PQ_ALG_MLDSA87)
         return CMLDSA87Verify(vchPubKey.data(), sighash.begin(), 32, vchSig.data(), nSigSize, ctx, PQ_SIG_CONTEXT.size());
     return CSphincsVerify(vchPubKey.data(), sighash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), vchSig.data(), nSigSize);

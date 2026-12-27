@@ -71,6 +71,8 @@ JSON_TEST_FILES = \
   test/data/tx_valid.json \
   test/data/sighash.json \
   test/data/falcon512_kat.json \
+  test/data/raccoong.json \
+  test/data/raccoong_spend.json \
   test/data/shrincs.json \
   test/data/shrincs_sign.json \
   test/data/shrincs_spend.json \
@@ -116,6 +118,7 @@ BITCOIN_TESTS =\
   test/sphincs_tests.cpp \
   test/mldsa_tests.cpp \
   test/pqverify_tests.cpp \
+  test/raccoong_tests.cpp \
   test/pqsign_tests.cpp \
   test/getarg_tests.cpp \
   test/hash_tests.cpp \

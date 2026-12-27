@@ -453,6 +453,7 @@ public:
         consensus.fCheckSigPQ = true;
         consensus.fCheckSigPQFalcon = true;
         consensus.fCheckSigPQShrincs = true;
+        consensus.fCheckSigPQRaccoonG = true;
         // and by blocks of version 4 with flag 0x40 from height 100, for chains started with -checksigpqheight
         consensus.nCheckSigPQStartHeight = 100;
         consensus.nCheckSigPQSignalFlag = 0x40;

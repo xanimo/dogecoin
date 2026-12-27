@@ -37,6 +37,10 @@ static const unsigned char PQ_ALG_SHRINCS = 0x04;
 static const unsigned int PQ_SHRINCS_PUBKEY_SIZE = 48;
 static const unsigned int PQ_SHRINCS_SIG_SIZE_MAX = 5777;
 static const unsigned char PQ_ALG_MLDSA87 = 0x05;
+// Raccoon-G at one parameter set. Not a standard, so regtest only.
+static const unsigned char PQ_ALG_RACCOONG = 0x06;
+static const unsigned int PQ_RACCOONG_PUBKEY_SIZE = 1968;
+static const unsigned int PQ_RACCOONG_SIG_SIZE = 3656;
 /** A 33-byte commitment whose first byte is this or above is left for a soft fork to define. */
 static const unsigned char PQ_ALG_UPGRADE_MIN = 0x80;
 static const unsigned int PQ_MLDSA87_PUBKEY_SIZE = 2592;
@@ -54,6 +58,8 @@ static const unsigned int PQ_MLDSA44_SIGOPS = 3;
 static const unsigned int PQ_SHRINCS_SIGOPS = 16;
 // An ML-DSA-87 verify costs about eight.
 static const unsigned int PQ_MLDSA87_SIGOPS = 8;
+// A Raccoon-G verify costs about five to seven.
+static const unsigned int PQ_RACCOONG_SIGOPS = 8;
 
 // Maximum number of non-push operations per script
 static const int MAX_OPS_PER_SCRIPT = 201;

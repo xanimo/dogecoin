@@ -354,6 +354,9 @@ CScript GetScriptForPQ(const std::vector<unsigned char>& vchCommit)
     } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_SHRINCS) {
         nPubKeySize = PQ_SHRINCS_PUBKEY_SIZE;
         nSigSize = PQ_SHRINCS_SIG_SIZE_MAX;
+    } else if (vchCommit.size() == 33 && vchCommit[0] == PQ_ALG_RACCOONG) {
+        nPubKeySize = PQ_RACCOONG_PUBKEY_SIZE;
+        nSigSize = PQ_RACCOONG_SIG_SIZE;
     } else {
         return CScript();
     }

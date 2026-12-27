@@ -128,6 +128,10 @@ enum
     // Policy: a spend taken before enforcement is then still valid in the first enforced block.
     //
     SCRIPT_VERIFY_CHECKSIGPQ_SCRIPTSIG = (1U << 20),
+
+    // Accept a Raccoon-G commitment in OP_CHECKSIGPQVERIFY
+    //
+    SCRIPT_VERIFY_CHECKSIGPQ_RACCOONG = (1U << 21),
 };
 
 /** What a Falcon-512 key signs for OP_CHECKSIGPQVERIFY: the digest framed with PQ_SIG_CONTEXT */
