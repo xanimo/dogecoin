@@ -2249,16 +2249,22 @@ bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& 
     const unsigned char chain = fChange ? BIP44_INTERNAL_CHAIN_VALUE : BIP44_EXTERNAL_CHAIN_VALUE;
     const PQChainID key(std::make_pair(alg, chain), hdChain.masterKeyID);
     const uint32_t nIssued = mapPQIssued.count(key) ? mapPQIssued[key] : 0;
-    bool fHave = false;
-    for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys) {
-        if (item.second.alg == alg && item.second.chain == chain && item.second.masterKeyID == key.second && item.second.index == nIssued) {
-            commit = item.first;
-            fHave = true;
+    for (uint32_t nIndex = nIssued; ; nIndex++) {
+        bool fHave = false;
+        for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys) {
+            if (item.second.alg == alg && item.second.chain == chain && item.second.masterKeyID == key.second && item.second.index == nIndex) {
+                commit = item.first;
+                fHave = true;
+            }
         }
+        // not derived ahead: a locked wallet has no next key
+        if (!fHave && !AddPQKey(alg, chain, nIndex, commit))
+            return false;
+        // a payment that is being signed has this key for its change, and its output is not
+        // in the wallet to count it yet
+        if (!fChange || !setSigningChange.count(commit))
+            break;
     }
-    // not derived ahead: a locked wallet has no next key
-    if (!fHave && !AddPQKey(alg, chain, nIssued, commit))
-        return false;
     // change is counted by its output, once the transaction is in the wallet
     if (fChange)
         return true;
@@ -3460,6 +3466,7 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
     // Post-quantum signatures left to make once the locks below are released
     std::vector<CPQSignJob> vPQJobs;
     std::vector<COutPoint> vHeld;
+    std::vector<unsigned char> vchPQChange;
     bool fPQPending = false;
     CAmount nValue = 0;
     int nChangePosRequest = nChangePosInOut;
@@ -3577,6 +3584,7 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                 const CAmount nChange = nValueIn - nValueToSelect;
                 bool fPQChange = false;
                 CScript scriptPQChange;
+                vchPQChange.clear();
                 if (nChange > 0 && !(coinControl && !boost::get<CNoDestination>(&coinControl->destChange))) {
                     for (const auto& coin : setCoins) {
                         std::vector<unsigned char> vchSpent, vchChange;
@@ -3588,6 +3596,8 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                         }
                         const Consensus::Params& pqConsensus = Params().GetConsensus(0);
                         fPQChange = PQOutputScript(vchChange, pqConsensus.fCheckSigPQFalcon, pqConsensus.fCheckSigPQShrincs, scriptPQChange);
+                        if (fPQChange)
+                            vchPQChange = vchChange;
                         break;
                     }
                 }
@@ -3849,6 +3859,11 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                     vHeld.push_back(COutPoint(coin.first->GetHash(), coin.second));
                     setSigningCoins.insert(vHeld.back());
                 }
+                // nor the key its change goes to, which its output counts only once it is in the wallet
+                if (nChangePosInOut == -1)
+                    vchPQChange.clear();
+                if (!vchPQChange.empty())
+                    setSigningChange.insert(vchPQChange);
                 fPQPending = true;
             } else if (!MakePQSignatures(vPQJobs)) {
                 strFailReason = _("Signing transaction failed");
@@ -3870,6 +3885,8 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
         // The chain and the wallet may have moved meanwhile, so what was selected is asked
         // again what selection asks of it
         bool fStillGood = CheckFinalTx(txNew);
+        if (!vchPQChange.empty())
+            setSigningChange.erase(vchPQChange);
         for (const COutPoint& outpoint : vHeld) {
             setSigningCoins.erase(outpoint);
             std::map<uint256, CWalletTx>::const_iterator it = mapWallet.find(outpoint.hash);

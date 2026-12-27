@@ -100,6 +100,12 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         ins = [(i['txid'], i['vout']) for call in (first, second)
                for i in wallet.decoderawtransaction(wallet.gettransaction(call.result)['hex'])['vin']]
         assert_equal(len(ins), len(set(ins)))
+        # nor do they pay their change to one key
+        change = [o['scriptPubKey']['hex'] for call in (first, second)
+                  for o in wallet.decoderawtransaction(wallet.gettransaction(call.result)['hex'])['vout']
+                  if back not in o['scriptPubKey'].get('addresses', [])]
+        assert_equal(len(change), 2)
+        assert change[0] != change[1], change
         sync_mempools(self.nodes)
         payer.generate(1)
         self.sync_all()

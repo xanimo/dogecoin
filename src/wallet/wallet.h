@@ -724,6 +724,8 @@ public:
     std::set<COutPoint> setLockedCoins;
     /** Outputs of a payment whose signatures are being made. Not selected, and not lockunspent's to list or release. */
     std::set<COutPoint> setSigningCoins;
+    /** The change keys of those payments, by commitment. A payment made meanwhile takes the key after. */
+    std::set<std::vector<unsigned char> > setSigningChange;
 
     const CWalletTx* GetWalletTx(const uint256& hash) const;
 
