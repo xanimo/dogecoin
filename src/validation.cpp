@@ -2306,7 +2306,20 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         // re-invoke ContextualCheckBlock (see the note above), so a block that
         // reaches connect from disk rather than from a peer was never checked
         // against the MWEB rules at all.
-        if (!MWEB::Node::ContextualCheckBlock(block, consensus, pindex->pprev, state)) {
+        //
+        // What costs nothing comes first, then whether the body is the one the header
+        // commits to, which is lookups and hashing against the state this block connects
+        // to, and only then the range proofs, signatures and sums. A copy with inputs or
+        // outputs the header does not commit to is refused before any of them is verified.
+        // Under VerifyDB the state is not at this block's parent and is not asked.
+        if (!MWEB::Node::ContextualCheckBlock(block, consensus, pindex->pprev, state, false)) {
+            return error("ConnectBlock(): MWEB revalidation failed: %s", FormatStateMessage(state));
+        }
+        if (g_mweb_state && !g_mweb_verifying && !g_mweb_state->CheckConnect(*block.mweb_block.m_block)) {
+            return state.DoS(100, error("ConnectBlock(): MWEB body does not connect"),
+                             REJECT_INVALID, "bad-mweb-connect", true);
+        }
+        if (!MWEB::Node::CheckBlockCrypto(block, state)) {
             return error("ConnectBlock(): MWEB revalidation failed: %s", FormatStateMessage(state));
         }
 
@@ -4092,8 +4105,13 @@ bool ContextualCheckBlock(const CBlock& block, CValidationState& state, const CB
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-weight", false, strprintf("%s : weight limit failed", __func__));
     }
 
-    // MWEB: Contextual validation of MWEB block rules
-    if (!MWEB::Node::ContextualCheckBlock(block, consensusParams, pindexPrev, state))
+    // MWEB: Contextual validation of MWEB block rules, without the range proofs, signatures
+    // and sums of the extension block. Nothing here ties its inputs and outputs to the header
+    // the HogEx commits to, so a peer could add inputs of its own making to a block the node
+    // did not have yet and have every signature verified with cs_main held before the sums
+    // refused the copy: 0.77 s for 6123 inputs in 999909 bytes, from each connection in turn.
+    // ConnectBlock does that work once it knows the body is the one the header commits to.
+    if (!MWEB::Node::ContextualCheckBlock(block, consensusParams, pindexPrev, state, false))
         return false;
 
     return true;

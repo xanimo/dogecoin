@@ -38,7 +38,8 @@ bool Node::ContextualCheckBlock(
     const CBlock& block,
     const Consensus::Params& consensus_params,
     const CBlockIndex* pindexPrev,
-    CValidationState& state)
+    CValidationState& state,
+    bool fCheckCrypto)
 {
     // If MWEB is enabled, we must have an mweb_block. If it's not enabled, we must not have an MWEB block.
     if (!IsMWEBEnabled(pindexPrev, consensus_params)) {
@@ -212,11 +213,26 @@ bool Node::ContextualCheckBlock(
     // The HogAddr commits to the MWEB header, not to the body, so a body that
     // disagrees with an otherwise matching header is mutation: the honest body
     // has this same canonical block hash.
-    if (!MWEB::Node::ValidateMWEBBlock(block)) {
+    if (!MWEB::Node::ValidateMWEBBlock(block, fCheckCrypto)) {
         return state.DoS(100, false, REJECT_INVALID, "bad-blk-mweb",
             true, "MWEB block validation failed");
     }
 
+    return true;
+}
+
+bool Node::CheckBlockCrypto(const CBlock& block, CValidationState& state)
+{
+    if (block.mweb_block.IsNull()) {
+        return true;
+    }
+    try {
+        block.mweb_block.m_block->ValidateCrypto();
+    } catch (const std::exception& e) {
+        LogPrintf("MWEB::Node::CheckBlockCrypto: mweb block invalid: %s\n", e.what());
+        return state.DoS(100, false, REJECT_INVALID, "bad-blk-mweb",
+            true, "MWEB block validation failed");
+    }
     return true;
 }
 
@@ -309,7 +325,7 @@ bool Node::CheckHogEx(
     return true;
 }
 
-bool Node::ValidateMWEBBlock(const CBlock& block)
+bool Node::ValidateMWEBBlock(const CBlock& block, bool fCheckCrypto)
 {
     const CTransactionRef& pHogEx = block.vtx.back();
 
@@ -334,7 +350,7 @@ bool Node::ValidateMWEBBlock(const CBlock& block)
     }
 
     try {
-        block.mweb_block.m_block->Validate(block_pegins, block_pegouts);
+        block.mweb_block.m_block->Validate(block_pegins, block_pegouts, fCheckCrypto);
     } catch (const std::exception& e) {
         LogPrintf("MWEB::Node::ValidateMWEBBlock: mweb block invalid: %s (pegins=%d pegouts=%d)\n",
                   e.what(), block_pegins.size(), block_pegouts.size());

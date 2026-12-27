@@ -47,7 +47,8 @@ public:
         const CBlock& block,
         const Consensus::Params& consensus_params,
         const CBlockIndex* pindexPrev,
-        CValidationState& state
+        CValidationState& state,
+        bool fCheckCrypto = true
     );
 
     /// Validates an MWEB transaction.
@@ -73,7 +74,11 @@ public:
         CValidationState& state);
 
     /// independent; ContextualCheckBlock calls this after its structural checks.
-    static bool ValidateMWEBBlock(const CBlock& block);
+    static bool ValidateMWEBBlock(const CBlock& block, bool fCheckCrypto = true);
+
+    /// The range proofs, signatures and sums of the extension block, which
+    /// ContextualCheckBlock leaves out when asked to. Mutation, as there.
+    static bool CheckBlockCrypto(const CBlock& block, CValidationState& state);
 };
 
 } // namespace MWEB

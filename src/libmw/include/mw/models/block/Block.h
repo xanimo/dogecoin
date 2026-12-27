@@ -95,8 +95,11 @@ public:
     // Context-free validation of the block.
     // Validates pegin and pegout amounts balance with the MWEB transaction body.
     //
-    void Validate(const std::vector<PegInCoin>& pegins, const std::vector<PegOutCoin>& pegouts) const;
-    void Validate() const;
+    // With fCrypto false the range proofs, signatures and sums are left to ValidateCrypto,
+    // for a caller that first asks whether the body is the one the header commits to.
+    void Validate(const std::vector<PegInCoin>& pegins, const std::vector<PegOutCoin>& pegouts, bool fCrypto = true) const;
+    void Validate(bool fCrypto = true) const;
+    void ValidateCrypto() const;
 
 private:
     mw::Header::CPtr m_pHeader;

@@ -129,13 +129,13 @@ std::vector<mw::Output> CMWEBStateDB::GetUTXOs(uint64_t start_index, uint64_t ma
     return results;
 }
 
-CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
-                                 const mw::Header::CPtr& prevHeader,
-                                 std::vector<UTXO>& spentUTXOs,
-                                 std::vector<mw::Hash>& addedOutputIDs)
+bool CMWEBStateDB::AdvanceState(const mw::Block& block, std::set<mw::Hash>& spentHere,
+                                uint64_t& baseNumOutputs, uint64_t& baseNumKernels,
+                                std::vector<mw::Hash>& blockAddedIDs, std::vector<mw::Hash>& blockSpentIDs)
 {
-    spentUTXOs.clear();
-    addedOutputIDs.clear();
+    spentHere.clear();
+    blockAddedIDs.clear();
+    blockSpentIDs.clear();
 
     // Owner binding: every input must spend an output currently in the UTXO set
     // and carry that output's exact commitment and one-time (receiver) public
@@ -150,27 +150,24 @@ CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
     for (const auto& output : block.GetOutputs()) {
         made[output.GetOutputID()] = &output;
     }
-    std::set<mw::Hash> spentHere; // made and spent by this block
     for (const auto& input : block.GetInputs()) {
         const auto it = made.find(input.GetOutputID());
         if (it == made.end()) {
             if (!CheckInput(input)) {
-                return ConnectResult::INVALID;
+                return false;
             }
         } else if (!InputBindsOutput(input, *it->second) || !spentHere.insert(it->first).second) {
-            return ConnectResult::INVALID;
+            return false;
         }
     }
 
     // Leaf indices this block's outputs/kernels will occupy in the append-only
     // history, captured before the accumulator advances.
-    const uint64_t baseNumOutputs = m_state.NumOutputs();
-    const uint64_t baseNumKernels = m_state.NumKernels();
+    baseNumOutputs = m_state.NumOutputs();
+    baseNumKernels = m_state.NumKernels();
 
     // Output/input IDs this block touches, gathered once so a reject can roll the
     // accumulator back to its pre-block state.
-    std::vector<mw::Hash> blockAddedIDs;
-    std::vector<mw::Hash> blockSpentIDs;
     for (const auto& output : block.GetOutputs()) {
         blockAddedIDs.push_back(output.GetOutputID());
     }
@@ -189,13 +186,45 @@ CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
         // Refused before anything changed, so there is nothing to roll back. Rolling back
         // anyway dropped the original of a duplicated output from the index, which left a
         // coin every other node could still spend unspendable here.
-        return ConnectResult::INVALID;
+        return false;
     }
     if (block.GetHeader() && !m_state.MatchesHeader(*block.GetHeader())) {
         // Back to where the state stood before this block, which is not necessarily where
         // prevHeader says it stood: prevHeader is null when the parent carried no extension
         // block, and rewinding to its counts emptied the accumulator.
         m_state.UndoBlock(baseNumOutputs, baseNumKernels, blockAddedIDs, blockSpentIDs);
+        return false;
+    }
+
+    return true;
+}
+
+bool CMWEBStateDB::CheckConnect(const mw::Block& block)
+{
+    std::set<mw::Hash> spentHere;
+    uint64_t baseNumOutputs = 0, baseNumKernels = 0;
+    std::vector<mw::Hash> blockAddedIDs, blockSpentIDs;
+    if (!AdvanceState(block, spentHere, baseNumOutputs, baseNumKernels, blockAddedIDs, blockSpentIDs)) {
+        return false;
+    }
+    // Nothing is written. The accumulator goes back to where it stood, as it does when the
+    // roots do not match.
+    m_state.UndoBlock(baseNumOutputs, baseNumKernels, blockAddedIDs, blockSpentIDs);
+    return true;
+}
+
+CMWEBStateDB::ConnectResult CMWEBStateDB::ConnectBlock(const mw::Block& block,
+                                 const mw::Header::CPtr& prevHeader,
+                                 std::vector<UTXO>& spentUTXOs,
+                                 std::vector<mw::Hash>& addedOutputIDs)
+{
+    spentUTXOs.clear();
+    addedOutputIDs.clear();
+
+    std::set<mw::Hash> spentHere; // made and spent by this block
+    uint64_t baseNumOutputs = 0, baseNumKernels = 0;
+    std::vector<mw::Hash> blockAddedIDs, blockSpentIDs;
+    if (!AdvanceState(block, spentHere, baseNumOutputs, baseNumKernels, blockAddedIDs, blockSpentIDs)) {
         return ConnectResult::INVALID;
     }
 

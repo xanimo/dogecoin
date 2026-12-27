@@ -75,6 +75,13 @@ public:
     /// a node with one invalid block, so they are reported apart.
     enum class ConnectResult { OK, INVALID, DB_ERROR };
 
+    /// Whether a block connects to the state as it stands: every input spends an unspent
+    /// output, or one the block makes, with that output's commitment and key, and the
+    /// block's outputs, kernels and spends give the roots and counts its header commits to.
+    /// Reads and hashes only, and changes nothing. A body that passes is the body the
+    /// header commits to, apart from what an input carries beside the output it names.
+    bool CheckConnect(const mw::Block& block);
+
     /// Apply an MWEB block's changes to the state database.
     /// Adds new outputs, removes spent inputs, and updates the best block hash.
     /// Returns the undo data needed to reverse this block during a reorg.
@@ -116,6 +123,11 @@ public:
     void LoadState();
 
 private:
+    /// The part of ConnectBlock that CheckConnect shares: binds the inputs, advances the
+    /// accumulator and compares it with the header. On false the accumulator is where it was.
+    bool AdvanceState(const mw::Block& block, std::set<mw::Hash>& spentHere,
+                      uint64_t& baseNumOutputs, uint64_t& baseNumKernels,
+                      std::vector<mw::Hash>& blockAddedIDs, std::vector<mw::Hash>& blockSpentIDs);
     CDBWrapper db;
     mw::MWEBState m_state;
 };

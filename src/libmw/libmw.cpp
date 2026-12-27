@@ -115,7 +115,7 @@ static void ValidateBodyCrypto(const TxBody& body, const BlindingFactor& kernelO
     StealthSumValidator::Validate(body, stealthOffset);
 }
 
-void Block::Validate(const std::vector<PegInCoin>& pegins, const std::vector<PegOutCoin>& pegouts) const
+void Block::Validate(const std::vector<PegInCoin>& pegins, const std::vector<PegOutCoin>& pegouts, bool fCrypto) const
 {
     if (!m_pHeader) {
         throw std::runtime_error("Block has no header");
@@ -160,10 +160,10 @@ void Block::Validate(const std::vector<PegInCoin>& pegins, const std::vector<Peg
     }
 
     // Basic structural validation
-    Validate();
+    Validate(fCrypto);
 }
 
-void Block::Validate() const
+void Block::Validate(bool fCrypto) const
 {
     if (!m_pHeader) {
         throw std::runtime_error("Block has no header");
@@ -237,6 +237,16 @@ void Block::Validate() const
 
     // Cryptographic soundness: range proofs, kernel + input owner signatures,
     // and the value (kernel offset) and stealth (owner-key offset) balances.
+    if (fCrypto) {
+        ValidateCrypto();
+    }
+}
+
+void Block::ValidateCrypto() const
+{
+    if (!m_pHeader) {
+        throw std::runtime_error("Block has no header");
+    }
     ValidateBodyCrypto(m_body, GetKernelOffset(), GetStealthOffset());
 }
 
