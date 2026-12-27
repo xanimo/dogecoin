@@ -2198,17 +2198,21 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
                         AddTxAnnouncement(pfrom, _inv.hash, current_time);
                     }
                 }
-                AddOrphanTx(ptx, pfrom->GetId());
-
-                // Once added to the orphan pool, a tx is considered
-                // AlreadyHave, and we shouldn't request it anymore.
+                // MWEB: one whose txid leaves out its extension data is not kept. While it is
+                // an orphan the node has that txid, and the copy with the right data is taken
+                // for known. It is asked for again when it is next announced, as on Litecoin.
                 g_txrequest.ForgetTxHash(tx.GetHash());
+                if (HasUncommittedMWEBPayload(tx)) {
+                    LogPrint("mempool", "not keeping orphan with extension data %s\n", tx.GetHash().ToString());
+                } else {
+                    AddOrphanTx(ptx, pfrom->GetId());
 
-                // DoS prevention: do not allow mapOrphanTransactions to grow unbounded
-                unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
-                unsigned int nEvicted = LimitOrphanTxSize(nMaxOrphanTx);
-                if (nEvicted > 0)
-                    LogPrint("mempool", "mapOrphan overflow, removed %u tx\n", nEvicted);
+                    // DoS prevention: do not allow mapOrphanTransactions to grow unbounded
+                    unsigned int nMaxOrphanTx = (unsigned int)std::max((int64_t)0, GetArg("-maxorphantx", DEFAULT_MAX_ORPHAN_TRANSACTIONS));
+                    unsigned int nEvicted = LimitOrphanTxSize(nMaxOrphanTx);
+                    if (nEvicted > 0)
+                        LogPrint("mempool", "mapOrphan overflow, removed %u tx\n", nEvicted);
+                }
             } else {
                 LogPrint("mempool", "not keeping orphan with rejected parents %s\n",tx.GetHash().ToString());
                 // We will continue to reject this tx since it has rejected
