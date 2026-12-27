@@ -182,6 +182,7 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         wallet.walletpassphrase("pass", 600)
         for u in wallet.listunspent():
             wallet.lockunspent(False, [{'txid': u['txid'], 'vout': u['vout']}])
+        locked = wallet.listlockunspent()
         self.fund(8)
         payer.sendtoaddress(wallet.getnewaddress(), 2)
         payer.generate(1)
@@ -197,6 +198,20 @@ class CheckSigPQWalletLockTest(BitcoinTestFramework):
         assert sign.result is None and 'walletpassphrase' in str(sign.error), (sign.error, sign.result)
         wallet.walletpassphrase("pass", 600)
         assert_equal(wallet.signrawtransaction(raw)['complete'], True)
+
+        # nor does a wallet locked while a payment is signed make the payment
+        known = wallet.getwalletinfo()['txcount']
+        pay = Call(1, 'sendtoaddress', back, 7)
+        pay.start()
+        time.sleep(1)
+        wallet.walletlock()
+        pay.join()
+        assert pay.result is None and 'locked while the transaction was being signed' in str(pay.error), (pay.error, pay.result)
+        assert_equal(wallet.getwalletinfo()['txcount'], known)
+        assert_equal(wallet.listlockunspent(), locked)
+        wallet.walletpassphrase("pass", 600)
+        paid = wallet.sendtoaddress(back, 7)
+        assert len(wallet.decoderawtransaction(wallet.gettransaction(paid)['hex'])['vin']) > 5
 
 
 if __name__ == '__main__':

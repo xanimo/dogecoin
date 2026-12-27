@@ -3898,6 +3898,12 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
             strFailReason = _("Signing transaction failed");
             return false;
         }
+        // A wallet locked meanwhile makes no payment, as it signs no raw transaction: the keys
+        // were copied out before, and walletlock has returned since
+        if (IsLocked()) {
+            strFailReason = _("The wallet was locked while the transaction was being signed");
+            return false;
+        }
         if (!fStillGood) {
             strFailReason = _("The chain or the wallet changed while the transaction was being signed");
             return false;
