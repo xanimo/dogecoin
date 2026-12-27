@@ -638,6 +638,15 @@ static bool IsCurrentForFeeEstimation()
     return true;
 }
 
+/** What this node's block template asks of a transaction, which -blockmintxfee sets. */
+static CFeeRate BlockMinFeeRate()
+{
+    CAmount n = 0;
+    if (IsArgSet("-blockmintxfee") && ParseMoney(GetArg("-blockmintxfee", ""), n))
+        return CFeeRate(n);
+    return CFeeRate(DEFAULT_BLOCK_MIN_TX_FEE);
+}
+
 bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const CTransactionRef& ptx, bool fLimitFree,
                               bool* pfMissingInputs, int64_t nAcceptTime, std::list<CTransactionRef>* plTxnReplaced,
                               bool fOverrideMempoolLimit, const CAmount& nAbsurdFee, std::vector<uint256>& vHashTxnToUncache)
@@ -917,6 +926,19 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
         } else if (GetBoolArg("-relaypriority", DEFAULT_RELAYPRIORITY) && nModifiedFees < ::minRelayTxFeeRate.GetFee(nSize) && !AllowFree(entry.GetPriority(chainActive.Height() + 1))) {
             // Require that free transactions have sufficient priority to be mined in the next block.
             return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "insufficient priority");
+        }
+
+        // MWEB: nothing signs a transaction's inputs and outputs under its kernels, so a peer
+        // that relays one can add weight to it that pays nothing, and a node that takes the
+        // peer's copy refuses the owner's. Held to the relay floor, a tenth of what a block
+        // asks, a default spend joined to a half that paid 0.00001 was taken at 0.0056 a kB,
+        // the spend alone was then refused, and five blocks that took by fee left the join
+        // where it was. What carries extension data pays what this node's blocks ask.
+        if (tx.HasMWEBTx()) {
+            const CAmount nBlockFloor = BlockMinFeeRate().GetFee(nSize);
+            if (nModifiedFees < nBlockFloor)
+                return state.DoS(0, false, REJECT_INSUFFICIENTFEE, "mweb-fee-below-block-min", false,
+                    strprintf("%d < %d", nModifiedFees, nBlockFloor));
         }
 
         // Continuously rate-limit free (really, very-low-fee) transactions

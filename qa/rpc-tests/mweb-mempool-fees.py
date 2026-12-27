@@ -29,8 +29,9 @@ class MwebMempoolFeesTest(BitcoinTestFramework):
         initialize_chain_clean(self.options.tmpdir, 2)
 
     def setup_network(self, split=False):
-        # the second node makes blocks of 10000 bytes, 4000 of them kept for the coinbase
-        self.nodes = [start_node(0, self.options.tmpdir, BASE + ["-maxmempool=5"]),
+        # the second node makes blocks of 10000 bytes, 4000 of them kept for the coinbase. the
+        # first asks of its own blocks what relay asks, so that it takes a spend at the relay floor
+        self.nodes = [start_node(0, self.options.tmpdir, BASE + ["-maxmempool=5", "-blockmintxfee=0.001"]),
                       start_node(1, self.options.tmpdir, BASE + ["-blockmaxweight=10000"])]
         connect_nodes_bi(self.nodes, 0, 1)
         self.is_network_split = False
