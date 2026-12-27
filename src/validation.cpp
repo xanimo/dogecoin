@@ -540,7 +540,7 @@ int64_t GetTransactionSigOpCost(const CTransaction& tx, const CCoinsViewCache& i
 
 
 
-bool CheckTransaction(const CTransaction& tx, CValidationState &state, bool fCheckDuplicateInputs)
+bool CheckTransaction(const CTransaction& tx, CValidationState &state, bool fCheckDuplicateInputs, bool fCheckMWEBPayload)
 {
     // Basic checks that don't depend on any context
 
@@ -600,7 +600,7 @@ bool CheckTransaction(const CTransaction& tx, CValidationState &state, bool fChe
     }
 
     // MWEB: Validate any MWEB transaction data attached
-    if (!MWEB::Node::CheckTransaction(tx, state))
+    if (!MWEB::Node::CheckTransaction(tx, state, fCheckMWEBPayload))
         return false;
 
     return true;
@@ -698,7 +698,10 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
 
     if (!MWEB::Node::CheckInputsUnspent(tx, state, &pool))
         return false;
-    if (!CheckTransaction(tx, state))
+    // MWEB: the signatures and range proofs of extension data beside ordinary inputs wait
+    // until those inputs are found. Verified here, an orphan with 8 outputs cost 33 ms when
+    // it arrived and again each time one of its parents did, and it pays for none of it.
+    if (!CheckTransaction(tx, state, true, tx.IsMWEBOnly()))
         return false; // state filled in by CheckTransaction
 
     // Coinbase is only valid in a block, not as a loose transaction
@@ -848,6 +851,8 @@ bool AcceptToMemoryPoolWorker(CTxMemPool& pool, CValidationState& state, const C
                     return state.DoS(0, false, REJECT_INVALID, "bad-txns-spends-mweb-output");
             }
         }
+        if (!MWEB::Node::CheckTransactionMWEB(tx, state))
+            return false; // state filled in by CheckTransactionMWEB
         } // !fMWEBOnly
 
         // Bring the best block into scope

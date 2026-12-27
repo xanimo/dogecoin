@@ -51,8 +51,12 @@ public:
         bool fCheckCrypto = true
     );
 
-    /// Validates an MWEB transaction.
-    static bool CheckTransaction(const CTransaction& tx, CValidationState& state);
+    /// Validates an MWEB transaction. With fCheckPayload false the signatures, range proofs
+    /// and sums are left to CheckTransactionMWEB.
+    static bool CheckTransaction(const CTransaction& tx, CValidationState& state, bool fCheckPayload = true);
+    /// The signatures, range proofs and sums of a transaction's extension data. The mempool
+    /// asks once the ordinary inputs are found, so that an orphan does not repeat the work.
+    static bool CheckTransactionMWEB(const CTransaction& tx, CValidationState& state);
     /// The part that reads the state, for the mempool. A wallet loads transactions whose inputs are spent.
     static bool CheckInputsUnspent(const CTransaction& tx, CValidationState& state, const CTxMemPool* pool = NULL);
 

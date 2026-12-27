@@ -120,6 +120,7 @@ testScripts = [
     'mweb-recentrejects.py',
     'mweb-changed-body.py',
     'mweb-padded-block.py',
+    'mweb-orphan-payload.py',
     'mweb-duplicate-pegin.py',
     'mweb-late-relay.py',
     'mweb-mempool-chain.py',

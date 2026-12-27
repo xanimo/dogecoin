@@ -447,7 +447,7 @@ bool Node::CheckInputsUnspent(const CTransaction& tx, CValidationState& state, c
     return true;
 }
 
-bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
+bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state, bool fCheckPayload)
 {
     // Verify pegin amounts match
     if (tx.HasMWEBTx()) {
@@ -505,7 +505,15 @@ bool Node::CheckTransaction(const CTransaction& tx, CValidationState& state)
             }
         }
 
-        // If the transaction has MWEB data, call the libmw transaction validation logic.
+    }
+
+    return !fCheckPayload || CheckTransactionMWEB(tx, state);
+}
+
+bool Node::CheckTransactionMWEB(const CTransaction& tx, CValidationState& state)
+{
+    if (tx.HasMWEBTx()) {
+        // The libmw transaction validation: every signature and range proof, and the sums.
         try {
             tx.mweb_tx.m_transaction->Validate();
         } catch (const std::exception&) {
