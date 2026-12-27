@@ -1559,6 +1559,35 @@ static void ProcessGetSPTweaks(CNode* pfrom, CDataStream& vRecv, CConnman& connm
     }
 }
 
+/**
+ * Send the filters of a peer's pending getcfilters request for as long as its send buffer
+ * has room. A request covers up to MAX_GETCFILTERS_SIZE filters and the size of a filter is
+ * up to whoever fills the block, so the rest is sent by later calls, once the peer has read.
+ */
+static void SendCFilters(CNode* pfrom, CConnman& connman)
+{
+    while (pfrom->cfilters_stop && !pfrom->fPauseSend) {
+        const BlockFilterType filter_type = static_cast<BlockFilterType>(pfrom->cfilters_type);
+        const CBlockIndex* block_index = pfrom->cfilters_stop->GetAncestor(pfrom->cfilters_next_height);
+        BlockFilterIndex* filter_index = GetBlockFilterIndex(filter_type);
+
+        BlockFilter filter;
+        if (!filter_index || !filter_index->LookupFilter(block_index, filter)) {
+            LogPrint("net", "Failed to find block filter in index: filter_type=%s, block_hash=%s\n",
+                         BlockFilterTypeName(filter_type), block_index->GetBlockHash().ToString());
+            pfrom->cfilters_stop = nullptr;
+            return;
+        }
+        connman.PushMessage(pfrom, CNetMsgMaker(pfrom->GetSendVersion()).Make(NetMsgType::CFILTER, filter));
+
+        if (block_index == pfrom->cfilters_stop) {
+            pfrom->cfilters_stop = nullptr;
+        } else {
+            ++pfrom->cfilters_next_height;
+        }
+    }
+}
+
 static void ProcessGetCFilters(CNode* pfrom, CDataStream& vRecv, const CChainParams& chain_params,
                                CConnman& connman)
 {
@@ -1577,17 +1606,19 @@ static void ProcessGetCFilters(CNode* pfrom, CDataStream& vRecv, const CChainPar
         return;
     }
 
-    std::vector<BlockFilter> filters;
-
-    if (!filter_index->LookupFilterRange(start_height, stop_index, filters)) {
+    // The index holds the filters of a block's ancestors before the block's own, so a range
+    // it cannot serve all of is not started.
+    uint256 stop_filter_header;
+    if (!filter_index->LookupFilterHeader(stop_index, stop_filter_header)) {
         LogPrint("net", "Failed to find block filter in index: filter_type=%s, start_height=%d, stop_hash=%s\n",
                      BlockFilterTypeName(filter_type), start_height, stop_hash.ToString());
         return;
     }
 
-    for (const auto& filter : filters) {
-        connman.PushMessage(pfrom, CNetMsgMaker(pfrom->GetSendVersion()).Make(NetMsgType::CFILTER, filter));
-    }
+    pfrom->cfilters_type = filter_type_ser;
+    pfrom->cfilters_next_height = (int)start_height;
+    pfrom->cfilters_stop = stop_index;
+    SendCFilters(pfrom, connman);
 }
 
 /**
@@ -3245,11 +3276,16 @@ bool ProcessMessages(CNode* pfrom, CConnman& connman, const std::atomic<bool>& i
         }
     }
 
+    if (pfrom->cfilters_stop)
+        SendCFilters(pfrom, connman);
+
     if (pfrom->fDisconnect)
         return false;
 
     // this maintains the order of responses
     if (!pfrom->vRecvGetData.empty()) return true;
+    // no other request is taken while filters wait for room in the send buffer
+    if (pfrom->cfilters_stop) return true;
     if (!pfrom->orphan_work_set.empty()) return true;
 
         // Don't bother if send buffer is too full to respond anyway

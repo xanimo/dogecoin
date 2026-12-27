@@ -185,6 +185,7 @@ testScripts = [
     'uptime.py',
     'p2p-getdata.py',
     'p2p-blockfilters.py',
+    'p2p-cfilters-paced.py',
     'p2p-orphan-workset.py',
     'p2p-sptweaks.py',
     'silentpayments-filtered.py',

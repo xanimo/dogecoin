@@ -38,6 +38,7 @@
 
 class CAddrMan;
 class CScheduler;
+class CBlockIndex;
 class CNode;
 
 namespace boost {
@@ -727,6 +728,12 @@ public:
     // Counts getheaders requests sent to this peer
     std::atomic<int64_t> nPendingHeaderRequests;
     std::set<uint256> orphan_work_set;
+
+    // A getcfilters request with filters left to send: the last block, null when there is
+    // none, and the height and type of the next filter.
+    const CBlockIndex* cfilters_stop = nullptr;
+    int cfilters_next_height = 0;
+    uint8_t cfilters_type = 0;
 
     CNode(NodeId id, ServiceFlags nLocalServicesIn, int nMyStartingHeightIn, SOCKET hSocketIn, const CAddress &addrIn, uint64_t nKeyedNetGroupIn, uint64_t nLocalHostNonceIn, const CAddress &addrBindIn, const std::string &addrNameIn = "", bool fInboundIn = false);
     ~CNode();
