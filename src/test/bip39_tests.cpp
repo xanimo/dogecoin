@@ -187,13 +187,10 @@ BOOST_AUTO_TEST_CASE(sweep_test)
     const CFeeRate* fee_rate = nullptr;
     SweepReport rep;
     std::string err;
-    bool success;
-    {
-        LOCK(wallet.cs_wallet);
-        success = wallet.SweepFromMnemonic(mnemonic, extra, path, gap,
-                                           dest_ptr, startAt, dry_run,
-                                           fee_rate, rep, err);
-    }
+    // the sweep takes cs_main before cs_wallet itself
+    bool success = wallet.SweepFromMnemonic(mnemonic, extra, path, gap,
+                                            dest_ptr, startAt, dry_run,
+                                            fee_rate, rep, err);
     BOOST_CHECK_MESSAGE(success, err);
     BOOST_CHECK_EQUAL(rep.inputs, 1);
     BOOST_CHECK_EQUAL(rep.total, nAmount);
