@@ -95,6 +95,7 @@ static constexpr uint8_t PSBT_MAGIC_BYTES[5] = {'p', 's', 'b', 't', 0xff};
 
 // Global types
 static constexpr uint8_t PSBT_GLOBAL_UNSIGNED_TX = 0x00;
+static constexpr uint8_t PSBT_GLOBAL_VERSION = 0xFB;
 
 // Input types
 static constexpr uint8_t PSBT_IN_NON_WITNESS_UTXO = 0x00;
@@ -657,6 +658,10 @@ struct PartiallySignedTransaction
                     // Read in the value
                     std::vector<unsigned char> val_bytes;
                     s >> val_bytes;
+                    // Only version 0 is read here, and a later one lays its fields out otherwise.
+                    if (type == PSBT_GLOBAL_VERSION && key.size() == 1 && val_bytes != std::vector<unsigned char>(4, 0)) {
+                        throw std::ios_base::failure("Unsupported version number");
+                    }
                     unknown.emplace(std::move(key), std::move(val_bytes));
                 }
             }

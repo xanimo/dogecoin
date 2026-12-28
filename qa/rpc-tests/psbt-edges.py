@@ -72,5 +72,14 @@ class PSBTEdgesTest(BitcoinTestFramework):
             assert_equal(merged['unknown'], {'f001': 'aa'})
             assert_equal(merged['inputs'][0]['sighash'], 'SINGLE')
 
+        # a version other than 0 was kept as an unknown field and the PSBT read as version 0
+        for version, ok in ((0, True), (1, False), (2, False)):
+            versioned = psbt(tx, glob=kv(b'\xfb', struct.pack('<I', version)))
+            if ok:
+                assert_equal(node.decodepsbt(versioned)['unknown'], {'fb': '00000000'})
+            else:
+                assert_raises_jsonrpc(-22, "Unsupported version number", node.decodepsbt, versioned)
+                assert_raises_jsonrpc(-22, "Unsupported version number", node.walletprocesspsbt, versioned)
+
 if __name__ == '__main__':
     PSBTEdgesTest().main()
