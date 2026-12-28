@@ -64,5 +64,13 @@ class PSBTEdgesTest(BitcoinTestFramework):
             assert_raises_jsonrpc(-22, "invalid base64", node.decodepsbt, good + tail)
         node.decodepsbt(good)
 
+        # a global unknown and a sighash type were kept from the first of two only
+        plain = psbt(tx)
+        more = psbt(tx, glob=kv(b'\xf0\x01', b'\xaa'), ins=[kv(b'\x03', struct.pack('<I', 3))])
+        for order in ([plain, more], [more, plain]):
+            merged = node.decodepsbt(node.combinepsbt(order))
+            assert_equal(merged['unknown'], {'f001': 'aa'})
+            assert_equal(merged['inputs'][0]['sighash'], 'SINGLE')
+
 if __name__ == '__main__':
     PSBTEdgesTest().main()
