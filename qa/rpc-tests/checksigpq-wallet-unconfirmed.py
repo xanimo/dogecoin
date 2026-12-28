@@ -14,7 +14,7 @@ ARGS = ["-acceptnonstdtxn=0", "-walletbroadcast=0", "-pqlookahead=%d" % LOOKAHEA
 
 
 class CheckSigPQWalletUnconfirmedTest(BitcoinTestFramework):
-    """Payments that wait for a block take no change key past the lookahead, so a restored wallet finds the change of whichever confirms."""
+    """Payments that are not settled in the chain take no change key past the lookahead, so a restored wallet finds the change of whichever confirms."""
 
     def __init__(self):
         super().__init__()
@@ -62,13 +62,20 @@ class CheckSigPQWalletUnconfirmedTest(BitcoinTestFramework):
         first, script = self.pay(back)
         assert_equal(script, held[-1])
 
-        # one confirms and the keys after its own are given out
+        # one confirms, and while its block may still leave the chain the next shares the key
         self.confirm(first)
+        assert_equal(self.pay(back)[1], held[-1])
+
+        # six blocks deep it is settled and the keys after its own are given out
+        payer.generate(5)
+        self.sync_all()
         more = [self.pay(back)[1] for _ in range(LOOKAHEAD)]
         assert_equal(len(set(held + more)), 2 * LOOKAHEAD)
         second, script = self.pay(back)
         assert_equal(script, more[-1])
         self.confirm(second)
+        payer.generate(5)
+        self.sync_all()
         paid = [first, second]
 
         # and the wallet file from before finds the change of both
