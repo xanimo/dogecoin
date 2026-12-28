@@ -52,5 +52,11 @@ class PSBTEdgesTest(BitcoinTestFramework):
         no_inputs.vout.append(CTxOut(10**8, CScript([OP_0, key_hash])))
         assert_equal(node.walletprocesspsbt(psbt(no_inputs))['complete'], True)
 
+        # a signed transaction is refused unless permitsigdata is true, which was the reverse
+        signed = node.signrawtransaction(raw)['hex']
+        assert_raises_jsonrpc(-22, "Inputs must not have scriptSigs and scriptWitnesses", node.converttopsbt, signed)
+        assert_raises_jsonrpc(-22, "Inputs must not have scriptSigs and scriptWitnesses", node.converttopsbt, signed, False)
+        assert_equal(node.converttopsbt(signed, True), node.converttopsbt(raw))
+
 if __name__ == '__main__':
     PSBTEdgesTest().main()
