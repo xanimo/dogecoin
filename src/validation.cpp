@@ -72,6 +72,8 @@ std::atomic_bool fImporting(false);
 bool fReindex = false;
 bool fTxIndex = false;
 bool fPQClaimIndexed = false;
+/** The coins tip that is on disk */
+static uint256 hashPQCoinsFlushed;
 bool fHavePruned = false;
 bool fPruneMode = false;
 bool fIsBareMultisigStd = DEFAULT_PERMIT_BAREMULTISIG;
@@ -2241,9 +2243,15 @@ bool static FlushStateToDisk(CValidationState &state, FlushStateMode mode, int n
         // overwrite one. Still, use a conservative safety factor of 2.
         if (!CheckDiskSpace(128 * 2 * 2 * pcoinsTip->GetCacheSize()))
             return state.Error("out of disk space");
+        // The coins tip on disk and the one about to be written, which the claim index is
+        // checked against when it is loaded. Both have their block index entries on disk by now,
+        // and whichever the coins database holds after a kill, it is one of the two.
+        if (fPQClaimIndexed && !pblocktree->Write('Q', std::make_pair(hashPQCoinsFlushed, pcoinsTip->GetBestBlock()), true))
+            return AbortNode(state, "Failed to write to block index database");
         // Flush the chainstate (which may refer to block index entries).
         if (!pcoinsTip->Flush())
             return AbortNode(state, "Failed to write to coin database");
+        hashPQCoinsFlushed = pcoinsTip->GetBestBlock();
         nLastFlush = nNow;
     }
     if (fDoFullFlush || ((mode == FLUSH_STATE_ALWAYS || mode == FLUSH_STATE_PERIODIC) && nNow > nLastSetChain + (int64_t)DATABASE_WRITE_INTERVAL * 1000000)) {
@@ -3795,8 +3803,6 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const 
             fAny = true;
         }
     }
-    // The last block indexed, which the coins tip is checked against when the index is loaded.
-    batch.Write('Q', pindex->GetBlockHash());
     // Synced: a claim lost while the coins database records a tip above it is refused for good.
     return pblocktree->WriteBatch(batch, fAny);
 }
@@ -4431,14 +4437,20 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex8", fPQClaimIndexed);
-    // A block connected by a binary without the index leaves the tip off the chain last indexed.
+    pblocktree->ReadFlag("pqclaimindex9", fPQClaimIndexed);
+    // A block connected by a binary without the index leaves the tip off the two that the
+    // index was last written for.
+    hashPQCoinsFlushed = pcoinsTip->GetBestBlock();
     BlockMap::iterator itTip = mapBlockIndex.find(pcoinsTip->GetBestBlock());
     if (fPQClaimIndexed && itTip != mapBlockIndex.end() && itTip->second->pprev != NULL) {
-        uint256 hashIndexed;
-        BlockMap::iterator itIndexed = pblocktree->Read('Q', hashIndexed) ? mapBlockIndex.find(hashIndexed) : mapBlockIndex.end();
-        if (itIndexed == mapBlockIndex.end() || itIndexed->second->GetAncestor(itTip->second->nHeight) != itTip->second)
+        std::pair<uint256, uint256> indexed;
+        if (!pblocktree->Read('Q', indexed)) {
             fPQClaimIndexed = false;
+        } else if (indexed.first != itTip->first) {
+            BlockMap::iterator itIndexed = mapBlockIndex.find(indexed.second);
+            if (itIndexed == mapBlockIndex.end() || itIndexed->second->GetAncestor(itTip->second->nHeight) != itTip->second)
+                fPQClaimIndexed = false;
+        }
     }
     LogPrintf("%s: transaction index %s\n", __func__, fTxIndex ? "enabled" : "disabled");
 
@@ -4711,7 +4723,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     if (!WipePQClaimIndex())
         return error("%s: failed to clear the post-quantum claim index", __func__);
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
-    pblocktree->WriteFlag("pqclaimindex8", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex9", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)

@@ -164,6 +164,7 @@ testScripts = [
     'pqrescue-alias.py',
     'pqrescue-coinbase.py',
     'pqrescue-rebuild.py',
+    'pqrescue-kill.py',
     'pqrescue-rewritten-spend.py',
     'pqrescue-forms.py',
     'pqrescue-early-confirm.py',

@@ -147,7 +147,9 @@ keeps out what an abandoned branch left, and not what other rules wrote for a
 block that is still on the chain, which a rebuild would otherwise leave beside
 what the rules now give. the flag that says the index covers the chain is
 renamed whenever what is written changes, and a datadir under an older name is
-refused until its chain state is rebuilt.
+refused until its chain state is rebuilt. the tip the index is checked against
+at start is written before each flush of the coins, as the tip on disk and the
+tip about to be, so a node killed at any point finds its coins at one of the two.
 
 ## what it does not do
 
