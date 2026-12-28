@@ -1064,8 +1064,9 @@ EXPERIMENTAL_FEATURE
     bool LoadPQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
     void LoadPQIssued(unsigned char alg, unsigned char chain, const CKeyID& masterKeyID, uint32_t nIssued);
     /** The commitment of the next key of an algorithm, which is given out. With fChange it is the next key of the change chain,
-     *  which counts as given out once an output pays it. A locked wallet has either only if it was derived ahead. */
-    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange = false);
+     *  which counts as given out once an output pays it. A locked wallet has either only if it was derived ahead.
+     *  Payments being signed hold the change keys before it, and with -pqlookahead of them held there is none: pfBusy is set. */
+    bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange = false, bool* pfBusy = nullptr);
     /** Derive -pqlookahead keys of each algorithm and chain past the last one given out or paid, so a restored wallet finds their outputs. */
     bool TopUpPQKeys();
     /** Count a key derived ahead as given out once an output pays it */

@@ -2243,7 +2243,7 @@ bool CWallet::TopUpPQKeys()
     return true;
 }
 
-bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange)
+bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange, bool* pfBusy)
 {
     LOCK(cs_wallet);
     const unsigned char chain = fChange ? BIP44_INTERNAL_CHAIN_VALUE : BIP44_EXTERNAL_CHAIN_VALUE;
@@ -2264,6 +2264,12 @@ bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& 
         // in the wallet to count it yet
         if (!fChange || !setSigningChange.count(commit))
             break;
+        // a restored wallet looks no further than -pqlookahead keys past the last one paid
+        if (nIndex + 1 - nIssued >= (uint32_t)std::max<int64_t>(GetArg("-pqlookahead", DEFAULT_PQ_LOOKAHEAD), 1)) {
+            if (pfBusy)
+                *pfBusy = true;
+            return false;
+        }
     }
     // change is counted by its output, once the transaction is in the wallet
     if (fChange)
@@ -3590,8 +3596,10 @@ bool CWallet::CreateTransactionFrom(const vector<CRecipient>& vecSend, CWalletTx
                         std::vector<unsigned char> vchSpent, vchChange;
                         if (!IsMinePQ(coin.first->tx->vout[coin.second].scriptPubKey, vchSpent))
                             continue;
-                        if (!GetNewPQCommitment(vchSpent[0], vchChange, true)) {
-                            strFailReason = _("No post-quantum key for the change, please unlock the wallet");
+                        bool fBusy = false;
+                        if (!GetNewPQCommitment(vchSpent[0], vchChange, true, &fBusy)) {
+                            strFailReason = fBusy ? _("Too many payments are being signed at once, try again when one is done") :
+                                                    _("No post-quantum key for the change, please unlock the wallet");
                             return false;
                         }
                         const Consensus::Params& pqConsensus = Params().GetConsensus(0);
