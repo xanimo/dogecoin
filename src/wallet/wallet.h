@@ -1067,6 +1067,8 @@ EXPERIMENTAL_FEATURE
      *  which counts as given out once an output pays it. A locked wallet has either only if it was derived ahead.
      *  Payments being signed hold the change keys before it, and with -pqlookahead of them held there is none: pfBusy is set. */
     bool GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange = false, bool* pfBusy = nullptr);
+    /** One past the last change key of an algorithm that a payment in the wallet pays, leaving out payments that are abandoned or conflicted. */
+    uint32_t PQChangePaid(unsigned char alg) const;
     /** Derive -pqlookahead keys of each algorithm and chain past the last one given out or paid, so a restored wallet finds their outputs. */
     bool TopUpPQKeys();
     /** Count a key derived ahead as given out once an output pays it */

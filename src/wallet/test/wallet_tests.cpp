@@ -645,7 +645,8 @@ static std::vector<unsigned char> PQKeyAt(const CPQExtKey& master, unsigned char
 BOOST_FIXTURE_TEST_CASE(pq_key_path, WalletTestingSetup)
 {
     CWallet* wallet = pwalletMain;
-    LOCK(wallet->cs_wallet);
+    // a change key is counted from the wallet's transactions, which reads the chain
+    LOCK2(cs_main, wallet->cs_wallet);
     BOOST_REQUIRE(wallet->SetHDMasterKey(wallet->GenerateNewHDMasterKey()));
     CKey key;
     BOOST_REQUIRE(wallet->GetKey(wallet->GetHDChain().masterKeyID, key));

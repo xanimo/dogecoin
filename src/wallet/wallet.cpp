@@ -2243,12 +2243,33 @@ bool CWallet::TopUpPQKeys()
     return true;
 }
 
+uint32_t CWallet::PQChangePaid(unsigned char alg) const
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(cs_wallet);
+    uint32_t nPaid = 0;
+    for (const std::pair<const uint256, CWalletTx>& item : mapWallet) {
+        // a payment that cannot confirm pays no key a restored wallet will see paid
+        if (item.second.isAbandoned() || item.second.GetDepthInMainChain() < 0)
+            continue;
+        for (const CTxOut& txout : item.second.tx->vout) {
+            std::vector<unsigned char> commit;
+            if (!IsMinePQ(txout.scriptPubKey, commit))
+                continue;
+            const CPQKeyRecord& record = mapPQKeys.at(commit);
+            if (record.alg == alg && record.chain == BIP44_INTERNAL_CHAIN_VALUE && record.masterKeyID == hdChain.masterKeyID)
+                nPaid = std::max(nPaid, record.index + 1);
+        }
+    }
+    return nPaid;
+}
+
 bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& commit, bool fChange, bool* pfBusy)
 {
     LOCK(cs_wallet);
     const unsigned char chain = fChange ? BIP44_INTERNAL_CHAIN_VALUE : BIP44_EXTERNAL_CHAIN_VALUE;
     const PQChainID key(std::make_pair(alg, chain), hdChain.masterKeyID);
-    const uint32_t nIssued = mapPQIssued.count(key) ? mapPQIssued[key] : 0;
+    const uint32_t nIssued = fChange ? PQChangePaid(alg) : mapPQIssued.count(key) ? mapPQIssued[key] : 0;
     for (uint32_t nIndex = nIssued; ; nIndex++) {
         bool fHave = false;
         for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys) {
