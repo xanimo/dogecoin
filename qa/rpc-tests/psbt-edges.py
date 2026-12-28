@@ -58,5 +58,11 @@ class PSBTEdgesTest(BitcoinTestFramework):
         assert_raises_jsonrpc(-22, "Inputs must not have scriptSigs and scriptWitnesses", node.converttopsbt, signed, False)
         assert_equal(node.converttopsbt(signed, True), node.converttopsbt(raw))
 
+        # text after the base64 was dropped
+        good = node.converttopsbt(raw)
+        for tail in ("!!junk", " AAAA", "\n", "===="):
+            assert_raises_jsonrpc(-22, "invalid base64", node.decodepsbt, good + tail)
+        node.decodepsbt(good)
+
 if __name__ == '__main__':
     PSBTEdgesTest().main()

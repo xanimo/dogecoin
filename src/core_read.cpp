@@ -167,7 +167,12 @@ uint256 ParseHashUV(const UniValue& v, const std::string& strName)
 
 bool DecodePSBT(PartiallySignedTransaction& psbt, const std::string& base64_tx, std::string& error)
 {
+    // The decoder stops at the first character that is not base64 and returns what came before.
     std::vector<unsigned char> tx_data = DecodeBase64(base64_tx.c_str());
+    if (EncodeBase64(tx_data.data(), tx_data.size()) != base64_tx) {
+        error = "invalid base64";
+        return false;
+    }
     CDataStream ss_data(tx_data, SER_NETWORK, PROTOCOL_VERSION);
     try {
         ss_data >> psbt;
