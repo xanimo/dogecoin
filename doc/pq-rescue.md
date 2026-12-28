@@ -150,6 +150,9 @@ renamed whenever what is written changes, and a datadir under an older name is
 refused until its chain state is rebuilt. the tip the index is checked against
 at start is written before each flush of the coins, as the tip on disk and the
 tip about to be, so a node killed at any point finds its coins at one of the two.
+the height of the rule is kept with the index, since a spend below it leaves
+other entries than one above, and a node started under another height is refused
+the same way.
 
 ## what it does not do
 

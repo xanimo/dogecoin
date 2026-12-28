@@ -6,6 +6,8 @@
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 import hashlib
+import os
+import subprocess
 
 CLAIM_DEPTH = 4
 NEVER = ["-pqrescueheight=1000000", "-pqrescuedepth=%d" % CLAIM_DEPTH]
@@ -65,6 +67,10 @@ class PQRescueRebuildTest(BitcoinTestFramework):
     -reindex-chainstate, and a third that has only ever had it at 90 takes the blocks from them.
     With the entry left in place the two took the claim for void, accepted a signed spend of the
     claimed output to another address, and left the third node's chain when they mined it.
+
+    The height the index was written under is kept with it, and a node started under another
+    height without a rebuild does not start. Before that it started, and gave the same answer
+    as the two above.
     """
 
     def __init__(self):
@@ -158,6 +164,11 @@ class PQRescueRebuildTest(BitcoinTestFramework):
 
         # the same datadirs with the height at 90
         stop_nodes(self.nodes)
+        # the index was written with the height far off, and is refused as it stands
+        refused = subprocess.run([os.getenv("DOGECOIND", "dogecoind"), "-datadir=" + os.path.join(self.options.tmpdir, "node0")] + ARGS,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        assert_equal(refused.returncode, 1)
+        assert b"rebuild the database using -reindex-chainstate to index post-quantum claims" in refused.stdout
         self.nodes = start_nodes(2, self.options.tmpdir, [ARGS + ["-reindex-chainstate"]] * 2)
         for node in self.nodes:
             for _ in range(240):

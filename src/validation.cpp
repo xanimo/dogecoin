@@ -4438,6 +4438,11 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
     pblocktree->ReadFlag("pqclaimindex9", fPQClaimIndexed);
+    // What a spend puts in the index depends on the height of the rule, so an index made under
+    // another height is not this chain's index.
+    int nIndexedHeight = 0;
+    if (fPQClaimIndexed && (!pblocktree->Read(std::string("pqrescueheight"), nIndexedHeight) || nIndexedHeight != chainparams.GetConsensus(0).nPQRescueHeight))
+        fPQClaimIndexed = false;
     // A block connected by a binary without the index leaves the tip off the two that the
     // index was last written for.
     hashPQCoinsFlushed = pcoinsTip->GetBestBlock();
@@ -4723,6 +4728,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
     if (!WipePQClaimIndex())
         return error("%s: failed to clear the post-quantum claim index", __func__);
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
+    pblocktree->Write(std::string("pqrescueheight"), chainparams.GetConsensus(0).nPQRescueHeight);
     pblocktree->WriteFlag("pqclaimindex9", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
