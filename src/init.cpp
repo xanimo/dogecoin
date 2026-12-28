@@ -440,7 +440,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT));
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
         strUsage += HelpMessageOpt("-pqrescueheight=<n>", "Require a claim to spend a hashed output from this height (regtest-only, default: never)");
-        strUsage += HelpMessageOpt("-pqrescuedepth=<n>", "Depth a claim needs before it is honoured (regtest-only, default: 10)");
+        strUsage += HelpMessageOpt("-pqrescuedepth=<n>", strprintf("Depth a claim needs before it is honoured (regtest-only, default: %d)", Params(CBaseChainParams::REGTEST).GetConsensus(0).nPQRescueClaimDepth));
         strUsage += HelpMessageOpt("-checksigpqheight=<n>", "Enable OP_CHECKSIGPQVERIFY from this height and not before, 0 for genesis (regtest-only, default: 0)");
         strUsage += HelpMessageOpt("-checksigpqfalcon", "Accept Falcon-512 in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
         strUsage += HelpMessageOpt("-checksigpqshrincs", "Accept SHRINCS in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
@@ -1137,7 +1137,7 @@ bool AppInitParameterInteraction()
             return InitError("-pqrescueheight may only be set on regtest.");
         }
         int64_t nHeight = GetArg("-pqrescueheight", 0);
-        int64_t nDepth = GetArg("-pqrescuedepth", 10);
+        int64_t nDepth = GetArg("-pqrescuedepth", chainparams.GetConsensus(0).nPQRescueClaimDepth);
         if (nHeight < 0 || nHeight > std::numeric_limits<int>::max() || nDepth < 1 || nDepth > std::numeric_limits<int>::max()) {
             return InitError("-pqrescueheight is a height and -pqrescuedepth is at least 1.");
         }
