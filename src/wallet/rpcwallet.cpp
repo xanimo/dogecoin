@@ -3483,7 +3483,8 @@ bool FillPSBT(const CWallet* pwallet, PartiallySignedTransaction& psbtx, const C
         SignatureData sigdata;
         psbt_out.FillSignatureData(sigdata);
 
-        MutableTransactionSignatureCreator creator(psbtx.tx.get_ptr(), 0, out.nValue, 1);
+        // Signed over the dummy: the transaction itself may have no input 0.
+        MutableTransactionSignatureCreator creator(&dummy_tx, 0, out.nValue, 1);
         ProduceSignature(*pwallet, creator, out.scriptPubKey, sigdata);
         psbt_out.FromSignatureData(sigdata);
 

@@ -46,5 +46,11 @@ class PSBTEdgesTest(BitcoinTestFramework):
         # an empty list took the node down
         assert_raises_jsonrpc(-8, "Missing transactions", node.combinepsbt, [])
 
+        # no inputs and an output to a witness program of a wallet key took the node down
+        key_hash = hash160(hex_str_to_bytes(node.validateaddress(address)['pubkey']))
+        no_inputs = CTransaction()
+        no_inputs.vout.append(CTxOut(10**8, CScript([OP_0, key_hash])))
+        assert_equal(node.walletprocesspsbt(psbt(no_inputs))['complete'], True)
+
 if __name__ == '__main__':
     PSBTEdgesTest().main()
