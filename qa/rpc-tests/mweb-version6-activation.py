@@ -110,6 +110,8 @@ class MwebVersion6ActivationTest(BitcoinTestFramework):
         self.assert_mweb_active(node, "height %d" % height)
         print("height %d (%d v6 blocks from the start height): MWEB ACTIVE OK"
               % (height, MAJORITY_ENFORCE))
+        # version 6 is a version the node knows
+        assert "Unknown block versions" not in node.getmininginfo()['errors']
 
         # 4. The signal is base-version 6 and AuxPoW-legal: the chain ID in
         #    nVersion bits 16-31 is untouched (no versionbits collision).

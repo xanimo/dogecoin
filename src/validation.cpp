@@ -2629,7 +2629,10 @@ void static UpdateTip(CBlockIndex *pindexNew, const CChainParams& chainParams) {
         for (int i = 0; i < 100 && pindex != NULL; i++)
         {
             int32_t nExpectedVersion = ComputeBlockVersion(pindex->pprev, chainParams.GetConsensus(pindex->nHeight));
-            if (pindex->GetBaseVersion() > VERSIONBITS_LAST_OLD_BLOCK_VERSION && (pindex->GetBaseVersion() & ~nExpectedVersion) != 0)
+            // the versions that enforce SegWit and MWEB are ones this node knows
+            const Consensus::Params& params = chainParams.GetConsensus(pindex->nHeight);
+            const int32_t nKnown = std::max<int32_t>(VERSIONBITS_LAST_OLD_BLOCK_VERSION, std::max(params.nSegwitEnforceVersion, params.nMwebEnforceVersion));
+            if (pindex->GetBaseVersion() > nKnown && (pindex->GetBaseVersion() & ~nExpectedVersion) != 0)
                 ++nUpgraded;
             pindex = pindex->pprev;
         }
