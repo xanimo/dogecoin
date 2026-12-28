@@ -160,14 +160,16 @@ void Challenge(const unsigned char* ch, i64* c)
 {
     CShake h(CShake::SHAKE256_RATE);
     h.Absorb(ch, 32);
-    unsigned char buf[4 + 8 * TAU];
+    unsigned char buf[4];
     h.Squeeze(buf, sizeof(buf));
     uint32_t signs = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 24;
-    size_t pos = 4;
     memset(c, 0, N * sizeof(i64));
     for (int i = N - TAU; i < N; i++) {
-        while (buf[pos] > i) pos++;
-        const int j = buf[pos++];
+        // The next byte of the stream that is at most i, however many it takes.
+        unsigned char j;
+        do {
+            h.Squeeze(&j, 1);
+        } while (j > i);
         c[i] = c[j];
         c[j] = (signs & 1) ? -1 : 1;
         signs >>= 1;
