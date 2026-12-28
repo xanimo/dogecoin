@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Dogecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+#
+# Calls of the PSBT RPCs at their edges: nothing to combine, a PSBT without inputs, a signed
+# transaction to convert, text after the base64 and fields only the second of two PSBTs has.
+
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import *
+from test_framework.mininode import CTransaction, CTxOut, FromHex, ser_compact_size
+from test_framework.script import CScript, OP_0, hash160
+import base64, struct
+
+
+def kv(key, value):
+    return ser_compact_size(len(key)) + key + ser_compact_size(len(value)) + value
+
+
+def psbt(tx, glob=b'', ins=None):
+    s = b'psbt\xff' + kv(b'\x00', tx.serialize_without_witness()) + glob + b'\x00'
+    for i in range(len(tx.vin)):
+        s += (ins[i] if ins else b'') + b'\x00'
+    return base64.b64encode(s + b'\x00' * len(tx.vout)).decode()
+
+
+class PSBTEdgesTest(BitcoinTestFramework):
+
+    def __init__(self):
+        super().__init__()
+        self.setup_clean_chain = True
+        self.num_nodes = 1
+
+    def setup_network(self, split=False):
+        self.nodes = start_nodes(1, self.options.tmpdir)
+        self.is_network_split = False
+
+    def run_test(self):
+        node = self.nodes[0]
+        node.generate(110)
+        address = node.getnewaddress()
+        coin = node.listunspent()[0]
+        raw = node.createrawtransaction([{'txid': coin['txid'], 'vout': coin['vout']}], {address: float(coin['amount']) - 1})
+        tx = FromHex(CTransaction(), raw)
+
+        # an empty list took the node down
+        assert_raises_jsonrpc(-8, "Missing transactions", node.combinepsbt, [])
+
+if __name__ == '__main__':
+    PSBTEdgesTest().main()

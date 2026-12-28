@@ -1286,6 +1286,10 @@ UniValue combinepsbt(const JSONRPCRequest& request)
         psbtxs.push_back(psbtx);
     }
 
+    if (psbtxs.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Missing transactions");
+    }
+
     PartiallySignedTransaction merged_psbt(psbtxs[0]); // Copy the first one
 
     // Merge
