@@ -158,6 +158,7 @@ testScripts = [
     'checksigpq-wallet-lock.py',
     'checksigpq-wallet-change.py',
     'checksigpq-wallet-abandoned.py',
+    'checksigpq-wallet-unconfirmed.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',

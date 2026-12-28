@@ -2243,22 +2243,27 @@ bool CWallet::TopUpPQKeys()
     return true;
 }
 
-uint32_t CWallet::PQChangePaid(unsigned char alg) const
+uint32_t CWallet::PQChangePaid(unsigned char alg, uint32_t& nConfirmed) const
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(cs_wallet);
     uint32_t nPaid = 0;
+    nConfirmed = 0;
     for (const std::pair<const uint256, CWalletTx>& item : mapWallet) {
+        const int nDepth = item.second.GetDepthInMainChain();
         // a payment that cannot confirm pays no key a restored wallet will see paid
-        if (item.second.isAbandoned() || item.second.GetDepthInMainChain() < 0)
+        if (item.second.isAbandoned() || nDepth < 0)
             continue;
         for (const CTxOut& txout : item.second.tx->vout) {
             std::vector<unsigned char> commit;
             if (!IsMinePQ(txout.scriptPubKey, commit))
                 continue;
             const CPQKeyRecord& record = mapPQKeys.at(commit);
-            if (record.alg == alg && record.chain == BIP44_INTERNAL_CHAIN_VALUE && record.masterKeyID == hdChain.masterKeyID)
-                nPaid = std::max(nPaid, record.index + 1);
+            if (record.alg != alg || record.chain != BIP44_INTERNAL_CHAIN_VALUE || record.masterKeyID != hdChain.masterKeyID)
+                continue;
+            nPaid = std::max(nPaid, record.index + 1);
+            if (nDepth > 0)
+                nConfirmed = std::max(nConfirmed, record.index + 1);
         }
     }
     return nPaid;
@@ -2269,7 +2274,12 @@ bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& 
     LOCK(cs_wallet);
     const unsigned char chain = fChange ? BIP44_INTERNAL_CHAIN_VALUE : BIP44_EXTERNAL_CHAIN_VALUE;
     const PQChainID key(std::make_pair(alg, chain), hdChain.masterKeyID);
-    const uint32_t nIssued = fChange ? PQChangePaid(alg) : mapPQIssued.count(key) ? mapPQIssued[key] : 0;
+    const uint64_t nAhead = std::max<int64_t>(GetArg("-pqlookahead", DEFAULT_PQ_LOOKAHEAD), 1);
+    uint32_t nConfirmed = 0;
+    const uint32_t nPaid = fChange ? PQChangePaid(alg, nConfirmed) : 0;
+    // a restored wallet looks no further than -pqlookahead keys past the last one paid in the
+    // chain, so payments that are not in it yet share the last of those keys
+    const uint32_t nIssued = fChange ? (uint32_t)std::min<uint64_t>(nPaid, nConfirmed + nAhead - 1) : mapPQIssued.count(key) ? mapPQIssued[key] : 0;
     for (uint32_t nIndex = nIssued; ; nIndex++) {
         bool fHave = false;
         for (const std::pair<const std::vector<unsigned char>, CPQKeyRecord>& item : mapPQKeys) {
@@ -2285,8 +2295,7 @@ bool CWallet::GetNewPQCommitment(unsigned char alg, std::vector<unsigned char>& 
         // in the wallet to count it yet
         if (!fChange || !setSigningChange.count(commit))
             break;
-        // a restored wallet looks no further than -pqlookahead keys past the last one paid
-        if (nIndex + 1 - nIssued >= (uint32_t)std::max<int64_t>(GetArg("-pqlookahead", DEFAULT_PQ_LOOKAHEAD), 1)) {
+        if (nIndex + 1 - nConfirmed >= nAhead) {
             if (pfBusy)
                 *pfBusy = true;
             return false;
