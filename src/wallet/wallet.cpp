@@ -2223,6 +2223,10 @@ bool CWallet::TopUpPQKeys()
     if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
         return true;
     const uint64_t nAhead = std::max<int64_t>(GetArg("-pqlookahead", DEFAULT_PQ_LOOKAHEAD), 0);
+    // A reorg past PQ_CHANGE_SETTLED_DEPTH takes change keys counted as settled out of the
+    // chain, and the payments made while they were counted pay keys that far past the last one
+    // the chain still shows paid. A rescan reads across that gap on the change chain.
+    const uint64_t nRescan = std::max<uint64_t>(nAhead, std::max<int64_t>(GetArg("-pqrescanlookahead", DEFAULT_PQ_RESCAN_LOOKAHEAD), 0));
     static const unsigned char algs[] = {PQ_ALG_FALCON512, PQ_ALG_SPHINCS128S, PQ_ALG_MLDSA44, PQ_ALG_SHRINCS, PQ_ALG_MLDSA87};
     for (unsigned char alg : algs) {
         if ((alg == PQ_ALG_FALCON512 && !consensus.fCheckSigPQFalcon) || (alg == PQ_ALG_SHRINCS && !consensus.fCheckSigPQShrincs))
@@ -2235,7 +2239,8 @@ bool CWallet::TopUpPQKeys()
                 if (item.second.alg == alg && item.second.chain == chain && item.second.masterKeyID == hdChain.masterKeyID)
                     setHave.insert(item.second.index);
             std::vector<unsigned char> commit;
-            for (uint64_t index = nIssued; index < nIssued + nAhead && !(index >> 31); index++)
+            const uint64_t nGap = (fPQRescan && chain == BIP44_INTERNAL_CHAIN_VALUE) ? nRescan : nAhead;
+            for (uint64_t index = nIssued; index < nIssued + nGap && !(index >> 31); index++)
                 if (!setHave.count((uint32_t)index) && !AddPQKey(alg, chain, (uint32_t)index, commit))
                     return false;
         }
@@ -2546,6 +2551,14 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool f
     CBlockIndex* pindex = pindexStart;
     {
         LOCK2(cs_main, cs_wallet);
+        // the change chain is derived -pqrescanlookahead ahead while this reads the chain
+        struct Scanning {
+            bool& f;
+            Scanning(bool& b) : f(b) { f = true; }
+            ~Scanning() { f = false; }
+        } scanning(fPQRescan);
+        // a reorg can strand the first change keys too, so widen the reach before the first block
+        TopUpPQKeys();
 
         // no need to read and scan block, if block was created before
         // our wallet birthday (as adjusted for block time variability)
@@ -4812,6 +4825,7 @@ std::string CWallet::GetWalletHelpString(bool showDebug)
     std::string strUsage = HelpMessageGroup(_("Wallet options:"));
     strUsage += HelpMessageOpt("-disablewallet", _("Do not load the wallet and disable wallet RPC calls"));
     strUsage += HelpMessageOpt("-pqlookahead=<n>", strprintf(_("Derive <n> post-quantum keys of each algorithm ahead of the last one given out or paid, so that a restored wallet finds their outputs (default: %u)"), DEFAULT_PQ_LOOKAHEAD));
+    strUsage += HelpMessageOpt("-pqrescanlookahead=<n>", strprintf(_("Derive <n> post-quantum change keys of each algorithm ahead while a rescan reads the chain (default: %u)"), DEFAULT_PQ_RESCAN_LOOKAHEAD));
     strUsage += HelpMessageOpt("-keypool=<n>", strprintf(_("Set key pool size to <n> (default: %u)"), DEFAULT_KEYPOOL_SIZE));
     strUsage += HelpMessageOpt("-discardthreshold=<amt>", strprintf(_("The minimum transaction output size (in %s) used to validate wallet transactions and discard change (to fee) (default: %s)"),
                                                                     CURRENCY_UNIT, FormatMoney(DEFAULT_DISCARD_THRESHOLD)));

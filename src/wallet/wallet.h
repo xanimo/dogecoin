@@ -57,6 +57,8 @@ extern bool fWalletRbf;
 static const unsigned int DEFAULT_PQ_LOOKAHEAD = 5;
 //! A payment this deep is taken to stay in the chain when change keys are counted, as an output of another wallet is when it is spent
 static const int PQ_CHANGE_SETTLED_DEPTH = 6;
+//! -pqrescanlookahead default: a reorg past PQ_CHANGE_SETTLED_DEPTH can leave that many change keys unpaid in the chain, and a rescan reads across the gap
+static const unsigned int DEFAULT_PQ_RESCAN_LOOKAHEAD = 20;
 static const unsigned int DEFAULT_KEYPOOL_SIZE = 100;
 //! -paytxfee default
 static const CAmount DEFAULT_TRANSACTION_FEE = RECOMMENDED_MIN_TX_FEE;
@@ -728,6 +730,8 @@ public:
     std::set<COutPoint> setSigningCoins;
     /** The change keys of those payments, by commitment. A payment made meanwhile takes the key after. */
     std::set<std::vector<unsigned char> > setSigningChange;
+    /** Set while a rescan reads the chain, so the change chain is derived -pqrescanlookahead ahead and not -pqlookahead. */
+    bool fPQRescan = false;
 
     const CWalletTx* GetWalletTx(const uint256& hash) const;
 
