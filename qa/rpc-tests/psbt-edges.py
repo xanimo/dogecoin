@@ -4,7 +4,8 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #
 # Calls of the PSBT RPCs at their edges: nothing to combine, a PSBT without inputs, a signed
-# transaction to convert, text after the base64 and fields only the second of two PSBTs has.
+# transaction to convert, text after the base64, fields only the second of two PSBTs has and a
+# key given twice whose first value is empty.
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
@@ -17,11 +18,13 @@ def kv(key, value):
     return ser_compact_size(len(key)) + key + ser_compact_size(len(value)) + value
 
 
-def psbt(tx, glob=b'', ins=None):
+def psbt(tx, glob=b'', ins=None, outs=None):
     s = b'psbt\xff' + kv(b'\x00', tx.serialize_without_witness()) + glob + b'\x00'
     for i in range(len(tx.vin)):
         s += (ins[i] if ins else b'') + b'\x00'
-    return base64.b64encode(s + b'\x00' * len(tx.vout)).decode()
+    for i in range(len(tx.vout)):
+        s += (outs[i] if outs else b'') + b'\x00'
+    return base64.b64encode(s).decode()
 
 
 class PSBTEdgesTest(BitcoinTestFramework):
@@ -80,6 +83,22 @@ class PSBTEdgesTest(BitcoinTestFramework):
             else:
                 assert_raises_jsonrpc(-22, "Unsupported version number", node.decodepsbt, versioned)
                 assert_raises_jsonrpc(-22, "Unsupported version number", node.walletprocesspsbt, versioned)
+
+        # a key given twice was read twice when its first value was empty: sighash 0, an empty
+        # script, an empty witness or a witness utxo of the null output
+        null_output = struct.pack('<q', -1) + b'\x00'
+        fields = [('in', b'\x01', null_output), ('in', b'\x03', struct.pack('<I', 0)), ('in', b'\x04', b''),
+                  ('in', b'\x05', b''), ('in', b'\x07', b''), ('in', b'\x08', b'\x00'),
+                  ('out', b'\x00', b''), ('out', b'\x01', b'')]
+        for where, key, value in fields:
+            for count in (1, 2):
+                field = [kv(key, value) * count]
+                given = psbt(tx, ins=field) if where == 'in' else psbt(tx, outs=field)
+                if count == 1:
+                    node.decodepsbt(given)
+                else:
+                    assert_raises_jsonrpc(-22, "Duplicate Key", node.decodepsbt, given)
+                    assert_raises_jsonrpc(-22, "Duplicate Key", node.combinepsbt, [given])
 
 if __name__ == '__main__':
     PSBTEdgesTest().main()

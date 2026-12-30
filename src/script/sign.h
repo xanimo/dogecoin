@@ -7,6 +7,7 @@
 #define BITCOIN_SCRIPT_SIGN_H
 
 #include <boost/optional.hpp>
+#include <set>
 #include "hash.h"
 #include "pubkey.h"
 #include "script/interpreter.h"
@@ -302,6 +303,7 @@ struct PSBTInput
     inline void Unserialize(Stream& s) {
         // Read loop
         bool found_sep = false;
+        std::set<std::vector<unsigned char>> key_lookup;
         while(!s.empty()) {
             // Read
             std::vector<unsigned char> key;
@@ -316,6 +318,8 @@ struct PSBTInput
 
             // First byte of key is the type
             unsigned char type = key[0];
+            // Read once whatever the first value was, since an empty one is a value too.
+            const bool fSeen = !key_lookup.insert(key).second;
 
             // Do stuff based on type
             switch(type) {
@@ -422,6 +426,9 @@ struct PSBTInput
                     unknown.emplace(std::move(key), std::move(val_bytes));
                     break;
             }
+            if (fSeen) {
+                throw std::ios_base::failure("Duplicate Key, key already provided");
+            }
         }
 
         if (!found_sep) {
@@ -481,6 +488,7 @@ struct PSBTOutput
     inline void Unserialize(Stream& s) {
         // Read loop
         bool found_sep = false;
+        std::set<std::vector<unsigned char>> key_lookup;
         while(!s.empty()) {
             // Read
             std::vector<unsigned char> key;
@@ -495,6 +503,8 @@ struct PSBTOutput
 
             // First byte of key is the type
             unsigned char type = key[0];
+            // Read once whatever the first value was, since an empty one is a value too.
+            const bool fSeen = !key_lookup.insert(key).second;
 
             // Do stuff based on type
             switch(type) {
@@ -534,6 +544,9 @@ struct PSBTOutput
                     unknown.emplace(std::move(key), std::move(val_bytes));
                     break;
                 }
+            }
+            if (fSeen) {
+                throw std::ios_base::failure("Duplicate Key, key already provided");
             }
         }
 
@@ -615,6 +628,7 @@ struct PartiallySignedTransaction
 
         // Read global data
         bool found_sep = false;
+        std::set<std::vector<unsigned char>> key_lookup;
         while(!s.empty()) {
             // Read
             std::vector<unsigned char> key;
@@ -629,6 +643,8 @@ struct PartiallySignedTransaction
 
             // First byte of key is the type
             unsigned char type = key[0];
+            // Read once whatever the first value was, since an empty one is a value too.
+            const bool fSeen = !key_lookup.insert(key).second;
 
             // Do stuff based on type
             switch(type) {
@@ -664,6 +680,9 @@ struct PartiallySignedTransaction
                     }
                     unknown.emplace(std::move(key), std::move(val_bytes));
                 }
+            }
+            if (fSeen) {
+                throw std::ios_base::failure("Duplicate Key, key already provided");
             }
         }
 
