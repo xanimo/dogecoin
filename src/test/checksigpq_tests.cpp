@@ -13,7 +13,9 @@
 #include "data/shrincs_spend.json.h"
 #include "consensus/consensus.h"
 #include "key.h"
+#include "miner.h"
 #include "policy/policy.h"
+#include "pow.h"
 #include "pqrescue.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
@@ -2004,16 +2006,38 @@ struct RescueSetup : public TestChain240Setup {
         UpdateRegtestPQRescue(std::numeric_limits<int>::max(), 1440);
     }
 
+    // A block of txns, true if it is the tip after. It is built from a template over the mempool,
+    // which checks what the mempool holds against the next block as a miner's does, and holds
+    // none of it. CreateAndProcessBlock leaves those transactions out and keeps their fees in
+    // the coinbase, so a block it builds while the mempool holds one is invalid.
+    bool Mine(const std::vector<CMutableTransaction>& txns)
+    {
+        const CChainParams& chainparams = Params();
+        std::unique_ptr<CBlockTemplate> pblocktemplate = BlockAssembler(chainparams).CreateNewBlock(scriptCoinbase, true);
+        CBlock& block = pblocktemplate->block;
+        block.vtx.resize(1);
+        CMutableTransaction coinbase(*block.vtx[0]);
+        coinbase.vout[0].nValue += pblocktemplate->vTxFees[0];
+        block.vtx[0] = MakeTransactionRef(coinbase);
+        for (const CMutableTransaction& tx : txns)
+            block.vtx.push_back(MakeTransactionRef(tx));
+        unsigned int nExtraNonce = 0;
+        IncrementExtraNonce(&block, chainActive.Tip(), nExtraNonce);
+        while (!CheckProofOfWork(block.GetPoWHash(), block.nBits, chainparams.GetConsensus(0)))
+            ++block.nNonce;
+        ProcessNewBlock(chainparams, std::make_shared<const CBlock>(block), true, NULL);
+        return chainActive.Tip()->GetBlockHash() == block.GetHash();
+    }
+
     bool Mine(const CMutableTransaction& tx)
     {
-        CBlock block = CreateAndProcessBlock(std::vector<CMutableTransaction>(1, tx), scriptCoinbase);
-        return chainActive.Tip()->GetBlockHash() == block.GetHash();
+        return Mine(std::vector<CMutableTransaction>(1, tx));
     }
 
     void MineEmpty(int n)
     {
         for (int i = 0; i < n; i++)
-            CreateAndProcessBlock(std::vector<CMutableTransaction>(), scriptCoinbase);
+            BOOST_REQUIRE(Mine(std::vector<CMutableTransaction>()));
     }
 
     // a transaction spending the next coinbase to the given outputs, which the coinbase key signs
@@ -2091,6 +2115,33 @@ struct RescueSetup : public TestChain240Setup {
         BOOST_REQUIRE(key.Sign(hash, vchSig));
         vchSig.push_back((unsigned char)SIGHASH_ALL);
         tx.vin[0].scriptSig << vchSig << ToByteVector(key.GetPubKey());
+        return tx;
+    }
+
+    // An opening of the claim of x for scriptTo that MineOutput put at nClaimHeight, which is the
+    // first output of the block's second transaction, signed by signer as signmessage signs
+    static CScript OpeningOf(const valtype& x, const CScript& scriptTo, int nClaimHeight, const CKey& signer)
+    {
+        CPQClaim claim;
+        BOOST_REQUIRE(PQParseClaim(PQClaimScript(x, scriptTo), claim));
+        valtype vchSig;
+        BOOST_REQUIRE(signer.SignCompact(PQOpeningHash(claim), vchSig));
+        return PQOpeningScript(nClaimHeight, 1, 0, vchSig);
+    }
+
+    // spend an output locked to the hash of the redeem script that pays to the hash of key
+    CMutableTransaction SpendWrapped(const COutPoint& prevout, const CScript& scriptTo, CAmount nValue)
+    {
+        CMutableTransaction tx;
+        tx.nVersion = 1;
+        tx.vin.resize(1);
+        tx.vin[0].prevout = prevout;
+        tx.vout.push_back(CTxOut(nValue, scriptTo));
+        valtype vchSig;
+        uint256 hash = SignatureHash(scriptKey, tx, 0, SIGHASH_ALL, 0, SIGVERSION_BASE);
+        BOOST_REQUIRE(key.Sign(hash, vchSig));
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        tx.vin[0].scriptSig << vchSig << ToByteVector(key.GetPubKey()) << ToByteVector(scriptKey);
         return tx;
     }
 };
@@ -2559,6 +2610,561 @@ BOOST_FIXTURE_TEST_CASE(mempool_applies_the_rule, RescueSetup)
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, vout)), "bad-txns-pqrescue-destination");
     BOOST_CHECK_EQUAL(Refusal(Spend(coin, scriptDest, nValue - COIN)), "");
     BOOST_CHECK_EQUAL(mempool.size(), 1U);
+}
+
+BOOST_FIXTURE_TEST_CASE(opening_encoding, BasicTestingSetup)
+{
+    CKey key;
+    key.MakeNewKey(true);
+    const valtype x = ToByteVector(key.GetPubKey());
+    CPQClaim claim;
+    BOOST_REQUIRE(PQParseClaim(PQClaimScript(x, CScript() << OP_1), claim));
+
+    // what is signed is the text signmessage takes, hashed as it hashes it
+    const std::string text = PQOpeningText(claim);
+    BOOST_CHECK_EQUAL(text.size(), 102U);
+    BOOST_CHECK_EQUAL(text, "pq-rescue " + HexStr(claim.tag) + HexStr(claim.dest.begin(), claim.dest.end()));
+    CHashWriter ss(SER_GETHASH, 0);
+    ss << strMessageMagic << text;
+    BOOST_CHECK(PQOpeningHash(claim) == ss.GetHash());
+
+    valtype vchSig;
+    BOOST_REQUIRE(key.SignCompact(PQOpeningHash(claim), vchSig));
+    const CScript script = PQOpeningScript(1234, 5, 6, vchSig);
+    BOOST_CHECK_EQUAL(script.size(), 3 + PQ_OPENING_SIZE);
+    BOOST_CHECK(script.size() <= MAX_OP_RETURN_RELAY);
+    CPQOpening opening;
+    BOOST_REQUIRE(PQParseOpening(script, opening));
+    BOOST_CHECK_EQUAL(opening.nHeight, 1234U);
+    BOOST_CHECK_EQUAL(opening.nTx, 5U);
+    BOOST_CHECK_EQUAL(opening.nOut, 6U);
+    BOOST_CHECK(opening.vchSig == vchSig);
+    // little-endian, after the marker
+    BOOST_CHECK(valtype(script.begin() + 3, script.begin() + 9) == ParseHex("5052d2040000"));
+
+    // it recovers the claim's key
+    valtype recovered;
+    BOOST_CHECK(PQOpeningKey(claim, opening, recovered));
+    BOOST_CHECK(recovered == x);
+
+    // another key opens nothing, and nor does the key signing for another destination
+    CKey other;
+    other.MakeNewKey(true);
+    BOOST_REQUIRE(other.SignCompact(PQOpeningHash(claim), vchSig));
+    BOOST_REQUIRE(PQParseOpening(PQOpeningScript(1234, 5, 6, vchSig), opening));
+    BOOST_CHECK(!PQOpeningKey(claim, opening, recovered));
+    CPQClaim elsewhere;
+    BOOST_REQUIRE(PQParseClaim(PQClaimScript(x, CScript() << OP_2), elsewhere));
+    BOOST_REQUIRE(key.SignCompact(PQOpeningHash(elsewhere), vchSig));
+    BOOST_REQUIRE(PQParseOpening(PQOpeningScript(1234, 5, 6, vchSig), opening));
+    BOOST_CHECK(!PQOpeningKey(claim, opening, recovered));
+    BOOST_CHECK(PQOpeningKey(elsewhere, opening, recovered));
+
+    // an uncompressed key is recovered in that serialization
+    CKey full;
+    full.MakeNewKey(false);
+    const valtype xFull = ToByteVector(full.GetPubKey());
+    BOOST_REQUIRE_EQUAL(xFull.size(), 65U);
+    CPQClaim claimFull;
+    BOOST_REQUIRE(PQParseClaim(PQClaimScript(xFull, CScript() << OP_1), claimFull));
+    BOOST_REQUIRE(full.SignCompact(PQOpeningHash(claimFull), vchSig));
+    BOOST_REQUIRE(PQParseOpening(PQOpeningScript(1, 1, 0, vchSig), opening));
+    BOOST_CHECK(PQOpeningKey(claimFull, opening, recovered));
+    BOOST_CHECK(recovered == xFull);
+
+    // the header byte is one of the eight signmessage makes
+    valtype data(script.begin() + 3, script.end());
+    for (unsigned char header : {26, 35, 0, 255}) {
+        data[14] = header;
+        BOOST_CHECK(!PQParseOpening(CScript() << OP_RETURN << data, opening));
+    }
+    for (unsigned char header = 27; header <= 34; header++) {
+        data[14] = header;
+        BOOST_CHECK(PQParseOpening(CScript() << OP_RETURN << data, opening));
+    }
+
+    // other data carriers are not openings, and a claim is not one
+    BOOST_CHECK(!PQParseOpening(CScript() << OP_RETURN << valtype(PQ_OPENING_SIZE, 0), opening));
+    BOOST_CHECK(!PQParseOpening(CScript() << OP_RETURN << valtype(data.begin(), data.end() - 1), opening));
+    BOOST_CHECK(!PQParseOpening(CScript(script) << OP_1, opening));
+    BOOST_CHECK(!PQParseOpening(PQClaimScript(x, CScript() << OP_1), opening));
+}
+
+BOOST_FIXTURE_TEST_CASE(a_claim_its_maker_cannot_open_is_displaced, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+    const int N = 3, W = 5;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    // someone who has the public key, read from an extended public key, claims it first
+    MineOutput(PQClaimScript(x, scriptThief));
+    // the owner claims after
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineEmpty(N);
+
+    // the owner opens theirs below the height, which the first claim's maker cannot do for their own
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+    const int nOpenHeight = chainActive.Height();
+    BOOST_CHECK(nOpenHeight - nClaimHeight >= N);
+    UpdateRegtestPQRescue(nOpenHeight + 1, N, W);
+
+    // the first claim holds in every block less than W above the opening
+    MineEmpty(W - 2);
+    BOOST_CHECK_EQUAL(chainActive.Height() + 1 - nOpenHeight, W - 1);
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue)));
+
+    // and from W above it the owner's claim counts, though the window ends above the height
+    MineEmpty(1);
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+    BOOST_CHECK(!Mine(Spend(coin2, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin2, scriptDest, nValue)));
+}
+
+// The owner's claim is second and its opening goes in the block nAbove above the rescue height,
+// which is at it for 0. True if the owner's claim is the claim once the window has passed.
+static bool OpenedAt(RescueSetup& s, int nAbove)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = s.Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(s.key.GetPubKey());
+
+    s.MineOutput(PQClaimScript(x, s.scriptThief));
+    s.MineOutput(PQClaimScript(x, s.scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    s.MineEmpty(N + 2);
+    const int nRescueHeight = chainActive.Height() + 2;
+    UpdateRegtestPQRescue(nRescueHeight, N, W);
+    s.MineEmpty(1 + nAbove);
+    s.MineOutput(RescueSetup::OpeningOf(x, s.scriptDest, nClaimHeight, s.key));
+    BOOST_CHECK_EQUAL(chainActive.Height(), nRescueHeight + nAbove);
+    s.MineEmpty(W + 2);
+
+    const bool fOwner = s.Mine(s.Spend(coin, s.scriptDest, nValue));
+    // one claim or the other is the claim
+    BOOST_CHECK(fOwner || s.Mine(s.Spend(coin, s.scriptThief, nValue)));
+    return fOwner;
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_below_the_height_counts, RescueSetup)
+{
+    BOOST_CHECK(OpenedAt(*this, -1));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_at_the_height_is_nothing, RescueSetup)
+{
+    BOOST_CHECK(!OpenedAt(*this, 0));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_above_the_height_is_nothing, RescueSetup)
+{
+    BOOST_CHECK(!OpenedAt(*this, 1));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_needs_the_depth_and_the_key, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+    CKey other;
+    other.MakeNewKey(true);
+
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nFirstHeight = chainActive.Height();
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+
+    // an opening less than N above its claim opens nothing
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+    MineEmpty(N);
+    // nor does one signed by another key, for either claim, at any depth
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, other));
+    MineOutput(OpeningOf(x, scriptThief, nFirstHeight, other));
+    // nor one that names another claim's position, or a position where no claim is
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight - 1, key));
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight + 1, key));
+
+    // so from the height, W blocks on, the first claim is still the claim
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    MineEmpty(W);
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptThief, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opened_first_claim_is_not_displaced, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    // an attacker who learnt x and can sign under the key, here with the key itself, claims after
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nLateHeight = chainActive.Height();
+    MineEmpty(N);
+    // both open below the height, the attacker first
+    MineOutput(OpeningOf(x, scriptThief, nLateHeight, key));
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    MineEmpty(2 * W);
+
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
+// The owner claims first and does not open, and someone who can sign claims later and opens below
+// the height. The owner opens fOwnerBelow the height or at it. True if the owner's claim is the
+// claim once the later claim's window has passed.
+static bool OwnerAnswers(RescueSetup& s, bool fOwnerBelow)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = s.Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(s.key.GetPubKey());
+
+    s.MineOutput(PQClaimScript(x, s.scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    s.MineOutput(PQClaimScript(x, s.scriptThief));
+    const int nLateHeight = chainActive.Height();
+    s.MineEmpty(N);
+    s.MineOutput(RescueSetup::OpeningOf(x, s.scriptThief, nLateHeight, s.key));
+    s.MineEmpty(W);
+
+    // the later claim has been open for W blocks, and the owner's opening is the next block
+    UpdateRegtestPQRescue(chainActive.Height() + (fOwnerBelow ? 2 : 1), N, W);
+    s.MineOutput(RescueSetup::OpeningOf(x, s.scriptDest, nClaimHeight, s.key));
+    const bool fOwner = s.Mine(s.Spend(coin, s.scriptDest, nValue));
+    BOOST_CHECK(fOwner || s.Mine(s.Spend(coin, s.scriptThief, nValue)));
+    return fOwner;
+}
+
+BOOST_FIXTURE_TEST_CASE(an_unopened_first_claim_is_displaced_until_opened, RescueSetup)
+{
+    // an owner who opens the earlier claim below the height has it back from the next block
+    BOOST_CHECK(OwnerAnswers(*this, true));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_unopened_first_claim_is_not_opened_from_the_height, RescueSetup)
+{
+    BOOST_CHECK(!OwnerAnswers(*this, false));
+}
+
+BOOST_FIXTURE_TEST_CASE(a_displaced_claim_is_not_opened_from_the_height, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    // the first claim is by someone who cannot sign, and the owner claims and opens below the height
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nFirstHeight = chainActive.Height();
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineEmpty(N);
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    MineEmpty(W - 1);
+
+    // the key is public from that opening. whoever derives the private key and opens the first
+    // claim, at the height or above it, opens nothing
+    MineOutput(OpeningOf(x, scriptThief, nFirstHeight, key));
+    MineEmpty(W);
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_puts_its_key_on_chain, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    // the owner claims and opens a block later, too close above the claim to open it, and the
+    // opening still puts the key on chain, since anyone can recover it from there
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+
+    // so a claim made after it, opened by someone who derived the key, does not count
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nLateHeight = chainActive.Height();
+    MineEmpty(N);
+    MineOutput(OpeningOf(x, scriptThief, nLateHeight, key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    MineEmpty(2 * W);
+
+    // and displaces nothing: the owner's claim, never opened, still counts
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+    BOOST_CHECK(!Mine(Spend(coin2, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin2, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_on_another_branch_opens_nothing, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    MineOutput(PQClaimScript(x, scriptThief));
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineEmpty(N);
+    CBlockIndex* pindexFork = chainActive.Tip();
+
+    // on one branch the owner opens below the height, and from W above the opening the owner's
+    // claim counts
+    const CMutableTransaction opening = FromCoinbase(std::vector<CTxOut>(1, CTxOut(0, OpeningOf(x, scriptDest, nClaimHeight, key))));
+    BOOST_REQUIRE(Mine(opening));
+    CBlockIndex* pindexOpening = chainActive.Tip();
+    UpdateRegtestPQRescue(pindexOpening->nHeight + 1, N, W);
+    MineEmpty(W - 1);
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+
+    // a longer branch where the block below the height is another and the same opening is in
+    // the block at the height: it is nothing there, and the first claim holds
+    {
+        LOCK(cs_main);
+        CValidationState state;
+        BOOST_REQUIRE(InvalidateBlock(state, Params(), pindexOpening));
+    }
+    CValidationState state;
+    BOOST_REQUIRE(ActivateBestChain(state, Params()));
+    BOOST_REQUIRE(chainActive.Tip() == pindexFork);
+    mempool.clear(); // the opening and the spend are back in it
+    MineEmpty(1);
+    BOOST_REQUIRE(Mine(opening));
+    BOOST_CHECK_EQUAL(chainActive.Height(), pindexOpening->nHeight + 1);
+    MineEmpty(W + 2);
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptThief, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_beside_its_claim_gives_the_key_with_it, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    // the claim and an opening of it in one transaction below the height: the key is on chain
+    // at the claim's height, so the claim is not below it and does not count
+    std::vector<CTxOut> vout;
+    vout.push_back(CTxOut(0, PQClaimScript(x, scriptDest)));
+    vout.push_back(CTxOut(0, OpeningOf(x, scriptDest, chainActive.Height() + 1, key)));
+    BOOST_REQUIRE(Mine(FromCoinbase(vout)));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    MineEmpty(N + W);
+
+    // and the output is spent as it always was
+    const CScript scriptOther = GetScriptForDestination(CScriptID(CScript() << OP_3));
+    BOOST_CHECK(Mine(Spend(coin, scriptOther, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_beside_its_claim_at_the_height_gives_nothing, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    // the same transaction in the block at the height: the opening is nothing, the key is not
+    // on chain by it and the claim counts
+    std::vector<CTxOut> vout;
+    vout.push_back(CTxOut(0, PQClaimScript(x, scriptDest)));
+    vout.push_back(CTxOut(0, OpeningOf(x, scriptDest, chainActive.Height() + 1, key)));
+    BOOST_REQUIRE(Mine(FromCoinbase(vout)));
+    MineEmpty(N + W);
+
+    const CScript scriptOther = GetScriptForDestination(CScriptID(CScript() << OP_3));
+    BOOST_CHECK(!Mine(Spend(coin, scriptOther, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(a_claim_made_once_the_key_was_spent_displaces_nothing, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    // the owner claims, never opens, and moves one output, which gives the key
+    MineOutput(PQClaimScript(x, scriptDest));
+    MineEmpty(N);
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+
+    // someone who derives the private key from that spend claims and opens below the height
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nLateHeight = chainActive.Height();
+    MineEmpty(N);
+    MineOutput(OpeningOf(x, scriptThief, nLateHeight, key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    MineEmpty(2 * W);
+
+    BOOST_CHECK(!Mine(Spend(coin2, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin2, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(a_wrapped_key_hash_is_claimed_by_its_key, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    const CScript scriptWrapped = GetScriptForDestination(CScriptID(scriptKey));
+    COutPoint wrapped = FundTo(scriptWrapped, nValue);
+    COutPoint wrapped2 = FundTo(scriptWrapped, nValue);
+    COutPoint plain = Fund(nValue);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+
+    // anyone who has seen the plain address rebuilds the redeem script and claims it first
+    MineOutput(PQClaimScript(ToByteVector(scriptKey), scriptThief));
+    // the owner claims the key
+    MineOutput(PQClaimScript(ToByteVector(key.GetPubKey()), scriptDest));
+    MineEmpty(3);
+
+    BOOST_CHECK(!Mine(SpendWrapped(wrapped, scriptThief, nValue)));
+    BOOST_CHECK(Mine(SpendWrapped(wrapped, scriptDest, nValue)));
+
+    // a spend whose push before the redeem script is not the key is refused before its script runs
+    CMutableTransaction tx = SpendWrapped(wrapped2, scriptDest, nValue);
+    CKey other;
+    other.MakeNewKey(true);
+    tx.vin[0].scriptSig = CScript() << valtype(71, 1) << ToByteVector(other.GetPubKey()) << ToByteVector(scriptKey);
+    CValidationState state;
+    {
+        LOCK(cs_main);
+        CCoinsViewCache view(pcoinsTip);
+        BOOST_CHECK(!CheckPQRescue(tx, view, chainActive.Tip(), Params(), state, false));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-txns-pqrescue-scriptsig");
+    }
+
+    // and the one claim covers the key's plain address
+    BOOST_CHECK(!Mine(Spend(plain, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(plain, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_is_no_signature_operation, RescueSetup)
+{
+    // the coinbase's one signature, 999 OP_CHECKMULTISIG at 20 each, and nOpenings openings
+    auto Heavy = [&](int nOpenings) {
+        CScript scriptHeavy;
+        for (int i = 0; i < 999; i++)
+            scriptHeavy << OP_CHECKMULTISIG;
+        std::vector<CTxOut> vout(1, CTxOut(0, scriptHeavy));
+        for (int i = 0; i < nOpenings; i++)
+            vout.push_back(CTxOut(0, PQOpeningScript(0, 0, i, valtype(65, 27))));
+        return FromCoinbase(vout);
+    };
+    BOOST_REQUIRE_EQUAL(MAX_BLOCK_SIGOPS_COST, 1 + 999 * 20 + 19);
+
+    // an opening is a data carrier to the limit, below the height and from it, where a node
+    // does not recover its key
+    BOOST_CHECK(Mine(Heavy(20)));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, 3);
+    BOOST_CHECK(Mine(Heavy(20)));
+}
+
+BOOST_FIXTURE_TEST_CASE(the_mempool_follows_openings, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    COutPoint coin2 = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    auto Accept = [](const CMutableTransaction& tx) {
+        LOCK(cs_main);
+        CValidationState state;
+        return AcceptToMemoryPool(mempool, state, MakeTransactionRef(tx), false, NULL, NULL, true, 0);
+    };
+    auto InPool = [](const CMutableTransaction& tx) {
+        LOCK(mempool.cs);
+        return mempool.exists(tx.GetHash());
+    };
+
+    // the owner's claim is second and opened below the height, and from the height a spend to
+    // the first claim's destination is admitted
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nFirstHeight = chainActive.Height();
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineEmpty(N);
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    const CMutableTransaction toFirst = Spend(coin, scriptThief, nValue - COIN);
+    BOOST_CHECK(Accept(toFirst));
+
+    // until the block before the window ends, above the height, which leaves it out of the
+    // next block's template
+    MineEmpty(W - 2);
+    BOOST_CHECK(InPool(toFirst));
+    MineEmpty(1);
+    BOOST_CHECK(!InPool(toFirst));
+    const CMutableTransaction toOwner = Spend(coin2, scriptDest, nValue - COIN);
+    BOOST_CHECK(Accept(toOwner));
+
+    // an opening of the first claim from the height, by someone who can sign, moves nothing
+    MineOutput(OpeningOf(x, scriptThief, nFirstHeight, key));
+    MineEmpty(W);
+    BOOST_CHECK(InPool(toOwner));
+}
+
+BOOST_FIXTURE_TEST_CASE(the_mempool_follows_a_late_opening, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    auto Accept = [](const CMutableTransaction& tx) {
+        LOCK(cs_main);
+        CValidationState state;
+        return AcceptToMemoryPool(mempool, state, MakeTransactionRef(tx), false, NULL, NULL, true, 0);
+    };
+
+    // the owner claims first and does not open, and an attacker who can sign claims and opens
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineOutput(PQClaimScript(x, scriptThief));
+    const int nLateHeight = chainActive.Height();
+    MineEmpty(N);
+    MineOutput(OpeningOf(x, scriptThief, nLateHeight, key));
+    MineEmpty(W - 1);
+    const CMutableTransaction toThief = Spend(coin, scriptThief, nValue - COIN);
+    BOOST_CHECK(Accept(toThief));
+
+    // the owner's opening in the last block below the height leaves the spend invalid for the
+    // block at the height
+    UpdateRegtestPQRescue(chainActive.Height() + 2, N, W);
+    MineOutput(OpeningOf(x, scriptDest, nClaimHeight, key));
+    {
+        LOCK(mempool.cs);
+        BOOST_CHECK(!mempool.exists(toThief.GetHash()));
+    }
+    BOOST_CHECK(Accept(Spend(coin, scriptDest, nValue - COIN)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

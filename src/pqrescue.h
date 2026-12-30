@@ -10,7 +10,10 @@
 #include "serialize.h"
 #include "uint256.h"
 
+#include <string>
 #include <vector>
+
+class CTransaction;
 
 /**
  * Moving a hashed output to a post-quantum key, as doc/pq-rescue.md describes.
@@ -62,5 +65,43 @@ std::vector<std::vector<unsigned char> > PQKeyForms(const std::vector<unsigned c
 
 /** The most a transaction may take as fee from a rescued input of this value */
 CAmount PQRescueMaxFee(CAmount nValue, CAmount nMaxFeePerInput);
+
+/**
+ * A wrapped key hash is a pay-to-script-hash output whose redeem script pays to the hash of a key.
+ * That script is the plain address's hash in a fixed template, which anyone who has seen the
+ * address can rebuild, so x for it is the key. True if redeem has that form, with its key hash.
+ */
+bool PQIsWrappedKeyHash(const std::vector<unsigned char>& redeem, uint160& hashKey);
+/**
+ * The key a spend of a wrapped key hash carries: the push before the redeem script, which is
+ * the scriptSig's last push, if there is one and it hashes to the key hash in redeem.
+ */
+bool PQWrappedKey(const CScript& scriptSig, const std::vector<unsigned char>& redeem, std::vector<unsigned char>& key);
+
+/**
+ * An opening shows that whoever made a claim of a key holds its private key. It names the claim
+ * by the height of its block and its transaction's and output's positions, and carries a compact
+ * signature, as the client's message signing makes, from which the claim's key is recovered.
+ */
+static const size_t PQ_OPENING_SIZE = 2 + 4 + 4 + 4 + 65;
+
+struct CPQOpening
+{
+    uint32_t nHeight;
+    uint32_t nTx;
+    uint32_t nOut;
+    std::vector<unsigned char> vchSig; // 65 bytes, the header byte from 27 to 34
+};
+
+/** What an opening signs for a claim: "pq-rescue ", then the hex of the claim's t and d */
+std::string PQOpeningText(const CPQClaim& claim);
+/** The hash the client takes of that text as a signed message */
+uint256 PQOpeningHash(const CPQClaim& claim);
+/** The OP_RETURN output that carries an opening of the claim at a position */
+CScript PQOpeningScript(uint32_t nHeight, uint32_t nTx, uint32_t nOut, const std::vector<unsigned char>& vchSig);
+/** Read an opening out of an output script, if it has the form of one */
+bool PQParseOpening(const CScript& scriptPubKey, CPQOpening& opening);
+/** The key an opening recovers for a claim, true only if the claim is a claim of that key */
+bool PQOpeningKey(const CPQClaim& claim, const CPQOpening& opening, std::vector<unsigned char>& x);
 
 #endif // DOGECOIN_PQRESCUE_H

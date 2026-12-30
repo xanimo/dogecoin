@@ -141,8 +141,9 @@ void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
 void UpdateRegtestCheckSigPQShrincs(bool fShrincs);
 
 /**
- * Enforce the rescue rule of doc/pq-rescue.md on regtest from the given height, with claims needing the given depth.
+ * Enforce the rescue rule of doc/pq-rescue.md on regtest from the given height, with claims needing the given depth,
+ * and an unopened claim displaced once a later one has been open for the given window.
  */
-void UpdateRegtestPQRescue(int nHeight, int nClaimDepth);
+void UpdateRegtestPQRescue(int nHeight, int nClaimDepth, int nOpenWindow = Consensus::Params().nPQRescueOpenWindow);
 
 #endif // BITCOIN_CHAINPARAMS_H

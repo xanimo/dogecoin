@@ -99,7 +99,8 @@ CTxMemPool mempool(::minRelayTxFeeRate);
  */
 static bool IsSuperMajority(int minVersion, const CBlockIndex* pstart, unsigned nRequired, const Consensus::Params& consensusParams);
 static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, bool fRuleApplies, std::map<uint160, unsigned char>& mapPublished);
-static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const std::map<uint160, unsigned char>& mapPublished);
+static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, std::map<uint160, unsigned char>& mapPublished);
+static bool PQOpeningsAt(const CBlockIndex* pindex);
 static void CheckBlockIndex(const Consensus::Params& consensusParams);
 
 /** Constant stuff for coinbase transactions we create: */
@@ -2634,7 +2635,18 @@ static bool ActivateBestChainStep(CValidationState& state, const CChainParams& c
     const int nRescueHeight = chainparams.GetConsensus(0).nPQRescueHeight;
     const bool fRescueStarted = (pindexOldTip ? pindexOldTip->nHeight : -1) + 1 < nRescueHeight &&
                                 chainActive.Height() + 1 >= nRescueHeight;
-    if (fBlocksDisconnected || fRescueStarted) {
+    // An opening changes the claim of x from the block after the one that carries it, and again
+    // from the block that ends the window it starts. A transaction admitted before either can be
+    // invalid after it, as after a reorg.
+    bool fOpeningsMoved = false;
+    if (fPQClaimIndexed && chainActive.Height() + 1 >= nRescueHeight) {
+        const int64_t nWindow = chainparams.GetConsensus(0).nPQRescueOpenWindow;
+        for (const CBlockIndex* pindex = chainActive.Tip(); pindex != NULL && pindex != pindexFork && !fOpeningsMoved; pindex = pindex->pprev) {
+            const int64_t nEnds = (int64_t)pindex->nHeight + 1 - nWindow;
+            fOpeningsMoved = PQOpeningsAt(pindex) || (nEnds >= 0 && nEnds <= chainActive.Height() && PQOpeningsAt(chainActive[nEnds]));
+        }
+    }
+    if (fBlocksDisconnected || fRescueStarted || fOpeningsMoved) {
         if (fBlocksDisconnected)
             mempool.removeForReorg(pcoinsTip, chainActive.Height() + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
         RemoveForPQRescue(chainparams);
@@ -3559,6 +3571,97 @@ struct CPQClaimKey {
         s.read((char*)hashBlock.begin(), 32);
     }
 };
+
+// A claim again under 'p', by its position alone, so that an opening that names a position finds
+// the claim with one read. The key ends in the block hash as the claim's does, and a lookup builds
+// it from the ancestor at that height.
+struct CPQClaimPosKey {
+    uint32_t nHeight;
+    uint32_t nTx;
+    uint32_t nOut;
+    uint256 hashBlock;
+
+    template <typename Stream> void Serialize(Stream& s) const {
+        ser_writedata8(s, 'p');
+        for (uint32_t n : {nHeight, nTx, nOut})
+            for (int shift = 24; shift >= 0; shift -= 8)
+                ser_writedata8(s, (n >> shift) & 0xff);
+        s.write((const char*)hashBlock.begin(), 32);
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        if (ser_readdata8(s) != 'p')
+            throw std::ios_base::failure("not a claim position");
+        for (uint32_t* p : {&nHeight, &nTx, &nOut}) {
+            *p = 0;
+            for (int i = 0; i < 4; i++)
+                *p = (*p << 8) | ser_readdata8(s);
+        }
+        s.read((char*)hashBlock.begin(), 32);
+    }
+};
+
+// A valid opening under 'o', by the claim's tag, the height of the block that carries the
+// opening, the claim's position and that block's hash, so that the openings under a tag are read
+// in the order of the chain, as the claims are, and a read can resume past a height.
+struct CPQOpenedKey {
+    std::vector<unsigned char> tag;
+    uint32_t nOpenHeight;
+    uint32_t nHeight;
+    uint32_t nTx;
+    uint32_t nOut;
+    uint256 hashBlock;
+
+    template <typename Stream> void Serialize(Stream& s) const {
+        ser_writedata8(s, 'o');
+        s.write((const char*)tag.data(), PQ_CLAIM_TAG_SIZE);
+        for (uint32_t n : {nOpenHeight, nHeight, nTx, nOut})
+            for (int shift = 24; shift >= 0; shift -= 8)
+                ser_writedata8(s, (n >> shift) & 0xff);
+        s.write((const char*)hashBlock.begin(), 32);
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        if (ser_readdata8(s) != 'o')
+            throw std::ios_base::failure("not an opening");
+        tag.resize(PQ_CLAIM_TAG_SIZE);
+        s.read((char*)tag.data(), PQ_CLAIM_TAG_SIZE);
+        for (uint32_t* p : {&nOpenHeight, &nHeight, &nTx, &nOut}) {
+            *p = 0;
+            for (int i = 0; i < 4; i++)
+                *p = (*p << 8) | ser_readdata8(s);
+        }
+        s.read((char*)hashBlock.begin(), 32);
+    }
+};
+
+// A block that carries a valid opening, under 'w'. The claim of x can change at the block after
+// it and at the block that ends the window it starts, and the mempool is checked again at both.
+struct CPQOpeningBlockKey {
+    uint32_t nHeight;
+    uint256 hashBlock;
+
+    template <typename Stream> void Serialize(Stream& s) const {
+        ser_writedata8(s, 'w');
+        for (int shift = 24; shift >= 0; shift -= 8)
+            ser_writedata8(s, (nHeight >> shift) & 0xff);
+        s.write((const char*)hashBlock.begin(), 32);
+    }
+    template <typename Stream> void Unserialize(Stream& s) {
+        if (ser_readdata8(s) != 'w')
+            throw std::ios_base::failure("not a block with an opening");
+        nHeight = 0;
+        for (int i = 0; i < 4; i++)
+            nHeight = (nHeight << 8) | ser_readdata8(s);
+        s.read((char*)hashBlock.begin(), 32);
+    }
+};
+}
+
+static bool PQOpeningsAt(const CBlockIndex* pindex)
+{
+    CPQOpeningBlockKey key;
+    key.nHeight = pindex->nHeight;
+    key.hashBlock = pindex->GetBlockHash();
+    return pblocktree->Exists(key);
 }
 
 /**
@@ -3676,6 +3779,18 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, b
         // otherwise void a claim less than the depth below it with no key and no reorganisation.
         if (type == TX_SCRIPTHASH && (x.size() == 33 || x.size() == 65) && CPubKey(x).IsFullyValid())
             continue;
+        // A wrapped key hash, whose redeem script is the plain address's hash in a fixed template.
+        // x for it is the key, and its spend needs a signature under the key as a key-hash spend
+        // does, so it gives the key as that spend does. The script is nobody's to claim.
+        bool fWrapped = false;
+        uint160 hashKey;
+        if (type == TX_SCRIPTHASH && PQIsWrappedKeyHash(x, hashKey)) {
+            std::vector<unsigned char> key;
+            if (!PQWrappedKey(txin.scriptSig, x, key))
+                continue;
+            x = key;
+            fWrapped = true;
+        }
         // given for an output locked to its hash, which from the height is valid only under a
         // matured claim, so nobody can put x on chain this way ahead of its owner's spend
         // From the height, only for x as given. In its other forms the key is on chain and no
@@ -3686,7 +3801,7 @@ static void PQPublished(const CTransaction& tx, const CCoinsViewCache& inputs, b
         // otherwise claim another form a block ahead and hold that form's outputs.
         PQPublish(x, setPublished, fRuleApplies ? PQ_PUBLISHED : PQ_PUBLISHED_BY_SPEND);
         setPublished[Hash160(x)] = PQ_PUBLISHED_BY_SPEND;
-        if (type != TX_SCRIPTHASH)
+        if (type != TX_SCRIPTHASH || fWrapped)
             continue;
         const CScript redeem(x.begin(), x.end());
         std::vector<unsigned char> push;
@@ -3766,17 +3881,89 @@ static bool WipePQClaimIndex()
                 return false;
         }
     }
+    CPQClaimPosKey pos;
+    pos.nHeight = pos.nTx = pos.nOut = 0;
+    for (it->Seek(pos); it->Valid() && it->GetKey(pos); it->Next()) {
+        batch->Erase(pos);
+        if (!erased())
+            return false;
+    }
+    CPQOpenedKey opened;
+    opened.tag.assign(PQ_CLAIM_TAG_SIZE, 0);
+    opened.nHeight = opened.nTx = opened.nOut = opened.nOpenHeight = 0;
+    for (it->Seek(opened); it->Valid() && it->GetKey(opened); it->Next()) {
+        batch->Erase(opened);
+        if (!erased())
+            return false;
+    }
+    CPQOpeningBlockKey withOpening;
+    withOpening.nHeight = 0;
+    for (it->Seek(withOpening); it->Valid() && it->GetKey(withOpening); it->Next()) {
+        batch->Erase(withOpening);
+        if (!erased())
+            return false;
+    }
     batch->Erase('Q');
     if (nErased > 0)
         LogPrintf("%s: dropped %u entries of the post-quantum claim index\n", __func__, (unsigned int)nErased);
     return pblocktree->WriteBatch(*batch, true);
 }
 
-static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const std::map<uint160, unsigned char>& mapPublished)
+static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, std::map<uint160, unsigned char>& mapPublished)
 {
     CDBBatch batch(*pblocktree);
+    // An opening names a claim in this block or an ancestor by its position. It is valid if the
+    // key it recovers is the claim's, and whether it opens the claim, which takes the depth, is
+    // read with the claim. Its key goes on chain whatever the depth, since anyone can recover it.
+    // From the rescue height a signature no longer shows who holds a key, and an opening is nothing.
+    const bool fOpeningsCount = pindex->nHeight < Params().GetConsensus(0).nPQRescueHeight;
+    bool fOpenings = false;
+    for (size_t i = 0; fOpeningsCount && i < block.vtx.size(); i++) {
+        for (size_t j = 0; j < block.vtx[i]->vout.size(); j++) {
+            CPQOpening opening;
+            if (!PQParseOpening(block.vtx[i]->vout[j].scriptPubKey, opening))
+                continue;
+            CPQClaim claim;
+            if ((int64_t)opening.nHeight > pindex->nHeight) {
+                continue; // above this block
+            } else if ((int64_t)opening.nHeight == pindex->nHeight) {
+                // which opens nothing, being less than the depth above it, and gives the key
+                if (opening.nTx >= block.vtx.size() || opening.nOut >= block.vtx[opening.nTx]->vout.size() ||
+                    !PQParseClaim(block.vtx[opening.nTx]->vout[opening.nOut].scriptPubKey, claim))
+                    continue;
+            } else {
+                CPQClaimPosKey pos;
+                pos.nHeight = opening.nHeight;
+                pos.nTx = opening.nTx;
+                pos.nOut = opening.nOut;
+                pos.hashBlock = pindex->GetAncestor(opening.nHeight)->GetBlockHash();
+                if (!pblocktree->Read(pos, claim))
+                    continue; // no claim there on this chain
+            }
+            std::vector<unsigned char> x;
+            if (!PQOpeningKey(claim, opening, x))
+                continue; // signed by another key, or for another claim
+            CPQOpenedKey key;
+            key.tag = claim.tag;
+            key.nHeight = opening.nHeight;
+            key.nTx = opening.nTx;
+            key.nOut = opening.nOut;
+            key.nOpenHeight = pindex->nHeight;
+            key.hashBlock = pindex->GetBlockHash();
+            batch.Write(key, (unsigned char)1);
+            PQPublish(x, mapPublished);
+            fOpenings = true;
+        }
+    }
+    if (fOpenings) {
+        CPQOpeningBlockKey key;
+        key.nHeight = pindex->nHeight;
+        key.hashBlock = pindex->GetBlockHash();
+        batch.Write(key, (unsigned char)1);
+    }
+
     // Synced for either: a published key lost is a key anyone may later claim.
-    bool fAny = !mapPublished.empty();
+    bool fAny = !mapPublished.empty() || fOpenings;
     for (const std::pair<const uint160, unsigned char>& published : mapPublished) {
         CPQPublishedKey key;
         key.hash = published.first;
@@ -3800,6 +3987,12 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const 
             key.nOut = j;
             key.hashBlock = pindex->GetBlockHash();
             batch.Write(key, std::make_pair(pindex->GetBlockHash(), claim));
+            CPQClaimPosKey pos;
+            pos.nHeight = pindex->nHeight;
+            pos.nTx = i;
+            pos.nOut = j;
+            pos.hashBlock = pindex->GetBlockHash();
+            batch.Write(pos, claim);
             fAny = true;
         }
     }
@@ -3807,13 +4000,21 @@ static bool WritePQClaims(const CBlock& block, const CBlockIndex* pindex, const 
     return pblocktree->WriteBatch(batch, fAny);
 }
 
+/** A claim whose MAC verifies against x, at its position on the chain it was read along */
+struct CPQFoundClaim {
+    int nHeight;
+    uint32_t nTx;
+    uint32_t nOut;
+    uint256 dest;
+};
+
 /**
  * The first claim under the tag of x whose MAC verifies, among the claims in blocks from
  * nFromHeight to pindexPrev on the chain ending there. Junk under a tag is read here and
  * nowhere else, and FindPQClaim resumes where this stopped, so each claim is read once
  * for each x however often x is asked about.
  */
-static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nFromHeight, uint256& dest, int& nClaimHeight)
+static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nFromHeight, CPQFoundClaim& found)
 {
     CPQClaimKey key;
     key.tag = PQClaimTag(x);
@@ -3839,44 +4040,113 @@ static bool WalkPQClaims(const std::vector<unsigned char>& x, const CBlockIndex*
             continue; // not on this chain
         if (PQClaimMac(x, value.second.dest) != value.second.mac)
             continue; // made without x
-        dest = value.second.dest;
-        nClaimHeight = mi->second->nHeight;
+        found.nHeight = mi->second->nHeight;
+        found.nTx = key.nTx;
+        found.nOut = key.nOut;
+        found.dest = value.second.dest;
         return true;
     }
     return false;
 }
 
+/** A claim's position, which orders claims as the chain does */
+typedef std::tuple<int, uint32_t, uint32_t> PQClaimPos;
+
+/** A claim of x that an opening at least the depth above it opened, and the first such opening */
+struct CPQOpenedClaim {
+    uint256 dest;
+    int nOpenHeight;
+};
+
 /**
- * What WalkPQClaims has found for x so far: the block it read up to, and the first claim that
- * verifies if there is one. An entry holds for any chain that contains that block, since a
- * claim found there stays the first and a search that found none resumes past it. A peer
- * that puts claims under its own tag and asks about its key again at every tip makes the node
- * read each claim once and not once a tip.
+ * Every claim of x that an opening in a block from nFromHeight to pindexPrev, on the chain ending
+ * there and at least nGap blocks above the claim, opens, with that opening's height, added to
+ * mapOpened if it is not there yet. The openings under a tag are in the order of the blocks that
+ * carry them, so the first that opens a claim is the lowest, and FindPQClaim resumes where this
+ * stopped. Only a holder of a key can make an opening the index has, so each read here is one
+ * that someone who could sign paid for.
+ */
+static void WalkPQOpenings(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nFromHeight, int nGap, std::map<PQClaimPos, CPQOpenedClaim>& mapOpened)
+{
+    CPQOpenedKey key;
+    key.tag = PQClaimTag(x);
+    key.nOpenHeight = nFromHeight;
+    key.nHeight = key.nTx = key.nOut = 0;
+    const std::vector<unsigned char> tag = key.tag;
+
+    std::unique_ptr<CDBIterator> it(pblocktree->NewIterator());
+    for (it->Seek(key); it->Valid(); it->Next()) {
+        try {
+            if (!it->GetKey(key) || key.tag != tag)
+                break;
+        } catch (const std::exception&) {
+            break; // past the openings
+        }
+        if ((int64_t)key.nOpenHeight > pindexPrev->nHeight)
+            break;
+        if ((int64_t)key.nOpenHeight - (int64_t)key.nHeight < nGap)
+            continue; // too close above its claim to open it
+        const PQClaimPos pos = std::make_tuple((int)key.nHeight, key.nTx, key.nOut);
+        if (mapOpened.count(pos))
+            continue; // opened lower already
+        BlockMap::const_iterator mi = mapBlockIndex.find(key.hashBlock);
+        if (mi == mapBlockIndex.end() || pindexPrev->GetAncestor(mi->second->nHeight) != mi->second)
+            continue; // opened on another chain
+        // the claim at the position on this chain, which the opening's key opened, if it is x
+        CPQClaimPosKey claimKey;
+        claimKey.nHeight = key.nHeight;
+        claimKey.nTx = key.nTx;
+        claimKey.nOut = key.nOut;
+        claimKey.hashBlock = pindexPrev->GetAncestor(key.nHeight)->GetBlockHash();
+        CPQClaim claim;
+        if (!pblocktree->Read(claimKey, claim) || claim.tag != tag || PQClaimMac(x, claim.dest) != claim.mac)
+            continue;
+        CPQOpenedClaim& opened = mapOpened[pos];
+        opened.dest = claim.dest;
+        opened.nOpenHeight = key.nOpenHeight;
+    }
+}
+
+/**
+ * What FindPQClaim has read for x so far: the first claim that verifies once one is found, with
+ * the block the claims were read up to, and the claims of x opened at nGap, with the block the
+ * openings were read up to. Each part holds for any chain that contains its block, since what
+ * was read there stays where it is and a read resumes past it. A peer that puts claims under its
+ * own tag and asks about its key again at every tip makes the node read each claim once and not
+ * once a tip. A claim after the first matters only once it is opened, and is read then.
  */
 struct CPQClaimScan {
     uint256 hashScanned;
     int nScanned;
     bool fFound;
-    uint256 dest;
-    int nClaimHeight;
+    CPQFoundClaim first;
+    uint256 hashOpenScanned;
+    int nOpenScanned;
+    int nGap;
+    std::map<PQClaimPos, CPQOpenedClaim> mapOpened;
 };
 static std::map<std::vector<unsigned char>, CPQClaimScan> mapPQClaimCache;
 static const size_t MAX_PQ_CLAIM_CACHE = 100000;
 
+static bool PQReadAlong(const uint256& hash, const CBlockIndex* pindexPrev)
+{
+    BlockMap::const_iterator mi = mapBlockIndex.find(hash);
+    return mi != mapBlockIndex.end() && mi->second->nHeight <= pindexPrev->nHeight && pindexPrev->GetAncestor(mi->second->nHeight) == mi->second;
+}
+
 /**
- * The claim of x for a block whose parent is pindexPrev, which counts only if it is at least
- * nGap blocks below the height x is first on chain at.
+ * The claim of x for a block whose parent is pindexPrev. Of the claims of x below the height x is
+ * first on chain at and at least nGap blocks below the first spend that gives x, it is the first
+ * that is not displaced, where a claim is displaced if it is not opened and a later one of them
+ * was opened at least nWindow blocks below the block.
  */
-static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nGap, uint256& dest, int& nClaimHeight, bool& fPublished)
+static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* pindexPrev, int nGap, int nWindow, uint256& dest, int& nClaimHeight, bool& fPublished)
 {
     AssertLockHeld(cs_main);
     std::map<std::vector<unsigned char>, CPQClaimScan>::iterator it = mapPQClaimCache.find(x);
-    if (it != mapPQClaimCache.end()) {
-        BlockMap::const_iterator mi = mapBlockIndex.find(it->second.hashScanned);
-        if (mi == mapBlockIndex.end() || mi->second->nHeight > pindexPrev->nHeight || pindexPrev->GetAncestor(mi->second->nHeight) != mi->second) {
-            mapPQClaimCache.erase(it); // read along another chain
-            it = mapPQClaimCache.end();
-        }
+    if (it != mapPQClaimCache.end() && !PQReadAlong(it->second.hashScanned, pindexPrev)) {
+        mapPQClaimCache.erase(it); // read along another chain
+        it = mapPQClaimCache.end();
     }
     if (it == mapPQClaimCache.end()) {
         if (mapPQClaimCache.size() >= MAX_PQ_CLAIM_CACHE)
@@ -3884,14 +4154,25 @@ static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* 
         CPQClaimScan scan;
         scan.fFound = false;
         scan.nScanned = -1;
-        scan.nClaimHeight = -1;
+        scan.nOpenScanned = -1;
+        scan.nGap = nGap;
         it = mapPQClaimCache.insert(std::make_pair(x, scan)).first;
     }
     CPQClaimScan& scan = it->second;
     if (!scan.fFound && scan.nScanned < pindexPrev->nHeight) {
-        scan.fFound = WalkPQClaims(x, pindexPrev, scan.nScanned + 1, scan.dest, scan.nClaimHeight);
+        scan.fFound = WalkPQClaims(x, pindexPrev, scan.nScanned + 1, scan.first);
         scan.nScanned = pindexPrev->nHeight;
         scan.hashScanned = pindexPrev->GetBlockHash();
+    }
+    if (scan.nGap != nGap || (scan.nOpenScanned >= 0 && !PQReadAlong(scan.hashOpenScanned, pindexPrev))) {
+        scan.mapOpened.clear(); // read at another depth or along another chain
+        scan.nOpenScanned = -1;
+        scan.nGap = nGap;
+    }
+    if (scan.fFound && scan.nOpenScanned < pindexPrev->nHeight) {
+        WalkPQOpenings(x, pindexPrev, scan.nOpenScanned + 1, nGap, scan.mapOpened);
+        scan.nOpenScanned = pindexPrev->nHeight;
+        scan.hashOpenScanned = pindexPrev->GetBlockHash();
     }
 
     const int nPublished = PQPublishedHeight(x, pindexPrev, 'k');
@@ -3901,11 +4182,37 @@ static bool FindPQClaim(const std::vector<unsigned char>& x, const CBlockIndex* 
     // first spend that gave x, since x was public from that spend's broadcast. x put on chain any
     // other way does not move a claim made before it: anyone who has learnt x could put it there,
     // by a reorganisation if need be, above a claim whose owner has just broadcast its spend.
-    if (!scan.fFound || (fPublished && scan.nClaimHeight >= nPublished) ||
-        (nSpent >= 0 && scan.nClaimHeight > nSpent - nGap))
+    // Both bound a claim's height from above, so the claims that count come first.
+    auto Counts = [&](int nHeight) {
+        return !(fPublished && nHeight >= nPublished) && !(nSpent >= 0 && nHeight > nSpent - nGap);
+    };
+    if (!scan.fFound || !Counts(scan.first.nHeight))
         return false; // none, or none made while x was known to its owner alone
-    dest = scan.dest;
-    nClaimHeight = scan.nClaimHeight;
+
+    // The MAC shows that a claim's maker knew x, and an opening that they hold its private key.
+    // The first claim counts unless it is not opened and a later claim that counts was opened at
+    // least nWindow blocks below this block. Every claim between the two is unopened too, and
+    // displaced with it, so the claim that counts is then the first that is opened. A maker who
+    // cannot sign never opens, and one who can keeps the earlier claim by opening it in time. A
+    // claim that does not count displaces none, so whoever derives the key from x once it is
+    // public cannot claim and open their way past an earlier claim.
+    std::map<PQClaimPos, CPQOpenedClaim>::const_iterator itFirstOpened = scan.mapOpened.end();
+    int nFirstOpening = -1;
+    for (std::map<PQClaimPos, CPQOpenedClaim>::const_iterator mi = scan.mapOpened.begin(); mi != scan.mapOpened.end() && Counts(std::get<0>(mi->first)); mi++) {
+        if (itFirstOpened == scan.mapOpened.end())
+            itFirstOpened = mi;
+        if (nFirstOpening < 0 || mi->second.nOpenHeight < nFirstOpening)
+            nFirstOpening = mi->second.nOpenHeight;
+    }
+    const PQClaimPos posFirst = std::make_tuple(scan.first.nHeight, scan.first.nTx, scan.first.nOut);
+    if (itFirstOpened != scan.mapOpened.end() && itFirstOpened->first != posFirst &&
+        (int64_t)pindexPrev->nHeight + 1 - nFirstOpening >= nWindow) {
+        dest = itFirstOpened->second.dest;
+        nClaimHeight = std::get<0>(itFirstOpened->first);
+        return true;
+    }
+    dest = scan.first.dest;
+    nClaimHeight = scan.first.nHeight;
     return true;
 }
 
@@ -3950,6 +4257,14 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         // script-valid with a non-push last, and spendable that way below the height
         if (Hash160(x) != uint160(vSolutions[0]))
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
+        // a wrapped key hash is claimed by its key, which is the push before the redeem script
+        uint160 hashKey;
+        if (type == TX_SCRIPTHASH && PQIsWrappedKeyHash(x, hashKey)) {
+            std::vector<unsigned char> key;
+            if (!PQWrappedKey(txin.scriptSig, x, key))
+                return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-scriptsig");
+            x = key;
+        }
 
         uint256 dest;
         int nClaimHeight;
@@ -3957,7 +4272,7 @@ bool CheckPQRescue(const CTransaction& tx, const CCoinsViewCache& inputs, const 
         // x is public from the moment the transaction that carries it is broadcast, and a miner
         // that sees it could confirm a claim of its own a block ahead of that transaction, so a
         // claim counts only N blocks below the height x goes on chain at
-        if (!FindPQClaim(x, pindexPrev, base.nPQRescueClaimDepth, dest, nClaimHeight, fPublished)) {
+        if (!FindPQClaim(x, pindexPrev, base.nPQRescueClaimDepth, base.nPQRescueOpenWindow, dest, nClaimHeight, fPublished)) {
             if (fPublished)
                 continue; // public before any claim, so nobody's to claim: spent as it always was
             return state.DoS(nChainDoS, false, REJECT_INVALID, "bad-txns-pqrescue-noclaim");
@@ -4437,7 +4752,7 @@ bool static LoadBlockIndexDB(const CChainParams& chainparams)
     // Check whether we have a transaction index
     pblocktree->ReadFlag("txindex", fTxIndex);
     fPQClaimIndexed = false;
-    pblocktree->ReadFlag("pqclaimindex9", fPQClaimIndexed);
+    pblocktree->ReadFlag("pqclaimindex10", fPQClaimIndexed);
     // What a spend puts in the index depends on the height of the rule, so an index made under
     // another height is not this chain's index.
     int nIndexedHeight = 0;
@@ -4729,7 +5044,7 @@ bool InitBlockIndex(const CChainParams& chainparams)
         return error("%s: failed to clear the post-quantum claim index", __func__);
     fPQClaimIndexed = chainparams.GetConsensus(0).fPQClaimIndex;
     pblocktree->Write(std::string("pqrescueheight"), chainparams.GetConsensus(0).nPQRescueHeight);
-    pblocktree->WriteFlag("pqclaimindex9", fPQClaimIndexed);
+    pblocktree->WriteFlag("pqclaimindex10", fPQClaimIndexed);
     LogPrintf("Initializing databases...\n");
 
     // Only add the genesis block if not reindexing (in which case we reuse the one already on disk)

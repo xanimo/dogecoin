@@ -4,13 +4,20 @@
 
 #include "pqrescue.h"
 
+#include "crypto/common.h"
 #include "crypto/sha256.h"
+#include "hash.h"
+#include "primitives/transaction.h"
 #include "pubkey.h"
+#include "script/standard.h"
+#include "utilstrencodings.h"
+#include "validation.h"
 
 #include <algorithm>
 #include <string.h>
 
 static const unsigned char PQ_CLAIM_MARKER[2] = {'P', 'Q'};
+static const unsigned char PQ_OPENING_MARKER[2] = {'P', 'R'};
 static const char PQ_TAG_DOMAIN[] = "pq-rescue/tag";
 static const char PQ_MAC_DOMAIN[] = "pq-rescue/mac";
 
@@ -93,4 +100,95 @@ CAmount PQRescueMaxFee(CAmount nValue, CAmount nMaxFeePerInput)
     // flat per input, so padding the transaction does not raise it, and no more than the
     // input holds, so neither does adding inputs worth less
     return std::min(nValue, nMaxFeePerInput);
+}
+
+bool PQIsWrappedKeyHash(const std::vector<unsigned char>& redeem, uint160& hashKey)
+{
+    // read as an output script is, so a key hash under OP_PUSHDATA1 has the form too
+    txnouttype type;
+    std::vector<std::vector<unsigned char> > vSolutions;
+    if (!Solver(CScript(redeem.begin(), redeem.end()), type, vSolutions) || type != TX_PUBKEYHASH)
+        return false;
+    hashKey = uint160(vSolutions[0]);
+    return true;
+}
+
+bool PQWrappedKey(const CScript& scriptSig, const std::vector<unsigned char>& redeem, std::vector<unsigned char>& key)
+{
+    uint160 hashKey;
+    if (!PQIsWrappedKeyHash(redeem, hashKey))
+        return false;
+    // The redeem script takes the key from the top of the stack it leaves, which is the push
+    // before it. A script-hash spend is push only, so nothing after the key moves it.
+    std::vector<unsigned char> push, before;
+    opcodetype opcode, opcodeBefore = OP_INVALIDOPCODE, opcodeLast = OP_INVALIDOPCODE;
+    for (CScript::const_iterator pc = scriptSig.begin(); pc < scriptSig.end();) {
+        before.swap(push);
+        opcodeBefore = opcodeLast;
+        if (!scriptSig.GetOp(pc, opcode, push))
+            return false;
+        opcodeLast = opcode;
+    }
+    if (push != redeem || opcodeBefore > OP_PUSHDATA4 || Hash160(before) != hashKey)
+        return false;
+    key = before;
+    return true;
+}
+
+std::string PQOpeningText(const CPQClaim& claim)
+{
+    return "pq-rescue " + HexStr(claim.tag) + HexStr(claim.dest.begin(), claim.dest.end());
+}
+
+uint256 PQOpeningHash(const CPQClaim& claim)
+{
+    // as signmessage and verifymessage take it, so a wallet that signs messages can open a claim
+    CHashWriter ss(SER_GETHASH, 0);
+    ss << strMessageMagic;
+    ss << PQOpeningText(claim);
+    return ss.GetHash();
+}
+
+CScript PQOpeningScript(uint32_t nHeight, uint32_t nTx, uint32_t nOut, const std::vector<unsigned char>& vchSig)
+{
+    std::vector<unsigned char> data(PQ_OPENING_MARKER, PQ_OPENING_MARKER + 2);
+    data.resize(2 + 12);
+    WriteLE32(&data[2], nHeight);
+    WriteLE32(&data[6], nTx);
+    WriteLE32(&data[10], nOut);
+    data.insert(data.end(), vchSig.begin(), vchSig.end());
+    return CScript() << OP_RETURN << data;
+}
+
+bool PQParseOpening(const CScript& scriptPubKey, CPQOpening& opening)
+{
+    // OP_RETURN and one push of exactly the opening, and nothing after it
+    CScript::const_iterator pc = scriptPubKey.begin();
+    opcodetype opcode;
+    std::vector<unsigned char> data;
+    if (!scriptPubKey.GetOp(pc, opcode) || opcode != OP_RETURN)
+        return false;
+    if (!scriptPubKey.GetOp(pc, opcode, data) || pc != scriptPubKey.end())
+        return false;
+    if (data.size() != PQ_OPENING_SIZE || memcmp(data.data(), PQ_OPENING_MARKER, 2) != 0)
+        return false;
+    // the header byte is 27 plus the recovery id, plus 4 for a compressed key. Recovery reads
+    // any byte, so the form pins the eight that signmessage makes.
+    if (data[14] < 27 || data[14] > 34)
+        return false;
+
+    opening.nHeight = ReadLE32(&data[2]);
+    opening.nTx = ReadLE32(&data[6]);
+    opening.nOut = ReadLE32(&data[10]);
+    opening.vchSig.assign(data.begin() + 14, data.end());
+    return true;
+}
+
+bool PQOpeningKey(const CPQClaim& claim, const CPQOpening& opening, std::vector<unsigned char>& x)
+{
+    CPubKey key;
+    if (!key.RecoverCompact(PQOpeningHash(claim), opening.vchSig))
+        return false;
+    x.assign(key.begin(), key.end());
+    return PQClaimTag(x) == claim.tag && PQClaimMac(x, claim.dest) == claim.mac;
 }

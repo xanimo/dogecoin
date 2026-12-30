@@ -393,10 +393,11 @@ public:
     }
 
     // The rescue rule reads the parameters at height 0
-    void UpdatePQRescue(int nHeight, int nClaimDepth)
+    void UpdatePQRescue(int nHeight, int nClaimDepth, int nOpenWindow)
     {
         consensus.nPQRescueHeight = nHeight;
         consensus.nPQRescueClaimDepth = nClaimDepth;
+        consensus.nPQRescueOpenWindow = nOpenWindow;
     }
 
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
@@ -593,7 +594,7 @@ void UpdateRegtestCheckSigPQShrincs(bool fShrincs)
     regTestParams.UpdateCheckSigPQShrincs(fShrincs);
 }
 
-void UpdateRegtestPQRescue(int nHeight, int nClaimDepth)
+void UpdateRegtestPQRescue(int nHeight, int nClaimDepth, int nOpenWindow)
 {
-    regTestParams.UpdatePQRescue(nHeight, nClaimDepth);
+    regTestParams.UpdatePQRescue(nHeight, nClaimDepth, nOpenWindow);
 }

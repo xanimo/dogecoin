@@ -441,6 +441,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-bip9params=deployment:start:end", "Use given start/end times for specified BIP9 deployment (regtest-only)");
         strUsage += HelpMessageOpt("-pqrescueheight=<n>", "Require a claim to spend a hashed output from this height (regtest-only, default: never)");
         strUsage += HelpMessageOpt("-pqrescuedepth=<n>", strprintf("Depth a claim needs before it is honoured (regtest-only, default: %d)", Params(CBaseChainParams::REGTEST).GetConsensus(0).nPQRescueClaimDepth));
+        strUsage += HelpMessageOpt("-pqrescuewindow=<n>", strprintf("Blocks a later claim has to be open before an earlier one that is not stops counting (regtest-only, default: %d)", Params(CBaseChainParams::REGTEST).GetConsensus(0).nPQRescueOpenWindow));
         strUsage += HelpMessageOpt("-checksigpqheight=<n>", "Enable OP_CHECKSIGPQVERIFY from this height and not before, 0 for genesis (regtest-only, default: 0)");
         strUsage += HelpMessageOpt("-checksigpqfalcon", "Accept Falcon-512 in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
         strUsage += HelpMessageOpt("-checksigpqshrincs", "Accept SHRINCS in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
@@ -1138,10 +1139,12 @@ bool AppInitParameterInteraction()
         }
         int64_t nHeight = GetArg("-pqrescueheight", 0);
         int64_t nDepth = GetArg("-pqrescuedepth", chainparams.GetConsensus(0).nPQRescueClaimDepth);
-        if (nHeight < 0 || nHeight > std::numeric_limits<int>::max() || nDepth < 1 || nDepth > std::numeric_limits<int>::max()) {
-            return InitError("-pqrescueheight is a height and -pqrescuedepth is at least 1.");
+        int64_t nWindow = GetArg("-pqrescuewindow", chainparams.GetConsensus(0).nPQRescueOpenWindow);
+        if (nHeight < 0 || nHeight > std::numeric_limits<int>::max() || nDepth < 1 || nDepth > std::numeric_limits<int>::max() ||
+            nWindow < 1 || nWindow > std::numeric_limits<int>::max()) {
+            return InitError("-pqrescueheight is a height, and -pqrescuedepth and -pqrescuewindow are at least 1.");
         }
-        UpdateRegtestPQRescue(nHeight, nDepth);
+        UpdateRegtestPQRescue(nHeight, nDepth, nWindow);
     }
 
     if (IsArgSet("-checksigpqheight")) {

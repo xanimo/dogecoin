@@ -112,11 +112,14 @@ struct Params {
      * fPQClaimIndex is set. From nPQRescueHeight a spend of a hashed output
      * needs a claim at least nPQRescueClaimDepth blocks deep, and may leave at
      * most nPQRescueMaxFeePerInput of the claimed value unpaid per rescued
-     * input and no more than the input holds, as fee. These are read from the parameters at height 0.
+     * input and no more than the input holds, as fee. A claim that is not
+     * opened stops counting once a later one has been open for
+     * nPQRescueOpenWindow blocks. These are read from the parameters at height 0.
      */
     bool fPQClaimIndex = false;
     int nPQRescueHeight = std::numeric_limits<int>::max();
     int nPQRescueClaimDepth = 1440;
+    int nPQRescueOpenWindow = 43200;
     int64_t nPQRescueMaxFeePerInput = 100000000;
 
     /** Height-aware consensus parameters */

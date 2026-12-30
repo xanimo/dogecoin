@@ -20,8 +20,12 @@ and the scheme does nothing for it, see the last section.
 ## the claim
 
 write x for the secret behind the output: the serialized public key of a
-pay-to-pubkey-hash output, or the redeem script of a pay-to-script-hash output.
-a claim is three values in an OP_RETURN output:
+pay-to-pubkey-hash output or of a wrapped key hash, which is a
+pay-to-script-hash output whose redeem script is a pay-to-pubkey-hash script,
+or the redeem script of any other pay-to-script-hash output. a wrapped key
+hash's redeem script is the plain address's 20 bytes in a fixed template, so
+anyone who has seen that address can rebuild it, and its x is the key. a claim
+is three values in an OP_RETURN output:
 
     t   = SHA256("pq-rescue/tag" || x), truncated to 14 bytes
     d   = SHA256 of the destination scriptPubKey
@@ -33,8 +37,9 @@ d.
 
 t indexes the claim and reveals nothing about the output, since it is a
 different hash of x from the one in the scriptPubKey. mac is what makes a claim
-count: it cannot be computed without x, so until x is published only the owner
-can make a claim that will later be honoured.
+count: it cannot be computed without x, so until x is published only someone
+who knows it can make a claim that will later be honoured. knowing a key is not
+holding it, and the opening below tells the two apart.
 
 anyone can put a claim on chain. the transaction carrying it does not need the
 owner's signature and learns nothing from it, so a holder whose only coins are
@@ -42,6 +47,60 @@ the ones being moved can hand the 80 bytes to someone else to publish.
 
 the transaction that carries a claim must not itself publish x. paying its fee
 from the address being rescued publishes x one step too early.
+
+## the opening
+
+an opening is 79 bytes in an OP_RETURN output: the marker 0x50 0x52, the
+height of the block that carries a claim, the position of the claim's
+transaction in that block and of its output in the transaction, each four bytes
+little-endian, and a 65 byte compact signature. the signature is over the hash
+signmessage takes of the text "pq-rescue ", then the hex of the claim's t and
+d, so any wallet that signs messages can open a claim, and verifymessage checks
+it. a node recovers a key from the signature and that hash, and the opening is
+valid if the claim is in its block or an ancestor and the key has the claim's t
+and mac. only the holder of the private key can make one, and only a key can be
+opened: a redeem script has no single key to sign under.
+
+an opening opens its claim if it is at least N blocks above it, so that a reorg
+of fewer blocks cannot put a claim below the owner's, made and opened by someone
+who derived the private key from the opening. a claim is displaced when it is not opened and a
+later claim that counts has been opened for W blocks: from the block W above
+that opening the earlier claim stops counting, for as long as it stays
+unopened, and the claim that counts is the first opened one. someone who learnt
+x from an extended public key or a signed message, and claimed it first, can
+never open, so the owner claims after them, opens, and the outputs follow the
+owner's claim W blocks later. an owner whose claim is first and unopened has W
+blocks to open it once a later claim is opened. only a holder of the key can
+open that one: the owner, replacing a claim of their own, or a quantum attacker
+who knew x before it was on chain.
+
+an opening counts only in a block below the height. from the height a signature
+no longer shows who holds a key, so an opening there is nothing: it opens no
+claim, starts no window and does not put its key on chain. a window that
+started below the height ends where it ends, above the height if need be. so an
+owner answers an earlier claim of its key by opening before the height or not
+at all, and a claim pushed aside below the height is not taken back from it,
+by the owner or by whoever derived the private key from the owner's opening.
+since an opening opens only N above its claim, a claim made less than N below
+the height is never opened, so an owner who answers someone else's claim claims
+at least N blocks before the height.
+
+a valid opening puts its key on chain at any depth, since anyone can recover
+the key from it, and a claim that does not count displaces nothing. so no claim
+made after the first opening of x counts, and whoever recovers the key once it
+is public, from an opening or from a spend, cannot claim and open their way past
+an earlier claim. an opening beside its claim, in the same block, puts the key
+on chain at the claim's height, so that claim does not count.
+
+the opening gives up the secrecy of x that an unopened claim keeps, and below
+the height an output whose key is on chain is spent by a signature alone. a
+wallet opens before the height and only when a later claim of one of its keys
+is opened, or when it finds an earlier claim of one that is not its own. an
+owner whose claim pushed an earlier one aside spends once the window ends.
+
+from the height an output of the opening form is a data carrier like any
+other, and a node recovers no key from it. below the height each one that names
+a claim costs a node a key recovery, and nothing limits their number in a block.
 
 ## the spend
 
@@ -52,12 +111,15 @@ and its algorithm is accepted, since otherwise anyone who has seen its redeem
 script can spend it:
 
     1. the script verifies as it does today, signature included.
-    2. take x from the scriptSig. among the claims indexed under t(x), in chain
-       order, take the first whose mac verifies against x. it must exist, be at
-       least N blocks deep, be below the first block that has x on chain, and
-       be at least N blocks below the first block that gives x as the key or
-       script of a spend of an output locked to its hash. if there is none such
-       and x is on chain, rules 2 and 3 do not apply to the input.
+    2. take x from the scriptSig: for a wrapped key hash the push before the
+       redeem script, which must hash to the key hash in it, and otherwise the
+       last push. among the claims indexed under t(x) whose mac verifies
+       against x, in chain order, keep those below the first block that has x
+       on chain and at least N blocks below the first block that gives x as the
+       key or script of a spend of an output locked to its hash. take the first
+       of them that is not displaced. it must exist and be at least N blocks
+       deep. if there is none such and x is on chain, rules 2 and 3 do not
+       apply to the input.
     3. the outputs of the transaction paying the script that hashes to that
        claim's d sum to at least the value of all such inputs for that d, less
        at most F per such input and no more than the input's own value. the
@@ -66,10 +128,13 @@ script can spend it:
        value of the inputs that claim nothing. what is withheld is therefore
        fee, and it cannot reach another claimed d.
 
-rule 2 is first valid claim wins. a claim whose mac does not verify is skipped,
-so an attacker who sees t in the mempool and gets a garbage claim mined ahead of
-the owner's achieves nothing. an attacker who learns x from the spend can make
-claims that verify, but they are later than the owner's and never the first.
+rule 2 is first valid claim wins, unless its maker never opens it and someone
+who holds the key has opened a later one W blocks ago. a claim whose mac does
+not verify is skipped, so an attacker who sees t in the mempool and gets a
+garbage claim mined ahead of the owner's achieves nothing. an attacker who
+learns x from the spend can make claims that verify, but each is less than N
+below the spend or above it, so none counts, none is first and none displaces
+the owner's, opened or not.
 
 a claim counts only if its block is below the first block that has x on chain,
 and at least N blocks below the first spend that gives x. x is public from the
@@ -101,12 +166,17 @@ under the key, so it gives nothing: the key goes on chain as a push and no claim
 moves. a pay-to-pubkey-hash spend gives its key whichever push of its scriptSig
 carries it and not only the last. a scriptSig is not signed, so a miner can
 confirm a spend it has seen with an opcode added after the key, and if that form
-gave nothing a claim the miner confirmed one block earlier would stand. a wallet claims every form it holds outputs
+gave nothing a claim the miner confirmed one block earlier would stand. a spend
+of a wrapped key hash gives its key, the push before the redeem script, as a
+pay-to-pubkey-hash spend does, since it needs the key's signature, and gives no
+script. its scriptSig is push only, and a push added before the key leaves the
+key where it is. a wallet claims every form it holds outputs
 under before it spends any of them. x is on chain when an input gives it for a hashed output, when
-it is a key pushed in a redeem script given that way, or when it is a valid
+it is a key pushed in a redeem script given that way, when a valid opening
+recovers it, or when it is a valid
 public key pushed in any scriptSig, a coinbase's included, or any output script. the last covers a key
 of a pay-to-pubkey or bare multisig output and a key pushed beside a redeem
-script that hashes it, as an HTLC or a wrapped key hash does. a key on chain in
+script that hashes it, as an HTLC does. a key on chain in
 one form puts its compressed, uncompressed and hybrid forms on chain.
 
 rule 3 binds the claim to a destination, not to one transaction. the claim
@@ -134,6 +204,19 @@ result is kept per tip, so a block or a mempool pays it once per x and not once
 per transaction. nothing caps the number of claims under one t, since a cap
 would let an attacker crowd out the owner; the cost of filling it is the
 attacker's fees.
+
+the claims again by position alone, which an opening names, so that it finds
+its claim with one read, and an index of valid openings under the claim's t, by
+the height of the block that carries the opening, then the claim's position and
+that block's hash. an opening is recorded when it is valid and below the
+height, at any depth, and
+whether it opens its claim is read with N, so N and W can change without a
+rebuild. a lookup reads the claims under t up to the first whose mac verifies
+and the openings under t, and resumes each where it stopped: a claim after the
+first is read when it is opened, and only a holder of the key can open one. the
+blocks that carry a valid opening are recorded too. the claim of x can change
+at the block after one and at the block W above it, and the mempool is checked
+again at both, as after a reorg.
 
 an index of the HASH160 of every x on chain, with the block that carries it,
 read the same way. the first entry on the chain being checked is the height x
@@ -169,9 +252,15 @@ node cannot tell: an extended public key given to a server, a key in a signed
 message, a redeem script shared with cosigners, a key reused on another chain,
 and a redeem script rebuilt from keys that are each on chain, which for a
 multisig of reused keys is a guess over their order. whoever has it can make the
-first claim, to a script of their own, and the owner's outputs are then spent
-only to that script. it takes no quantum computer. the owner's claim has to be
-first. the measurement above cannot see these.
+first claim, to a script of their own. for a key the owner claims after them
+and opens, and the outputs follow the owner's claim W blocks later, with the key
+on chain from the opening. a redeem script cannot be opened, so for one the
+first claim stands and the owner's outputs are spent only to its script, which
+takes no quantum computer. someone who has x and its private key before x is on
+chain, which takes one, can claim after the owner and open before the height,
+and an owner whose claim is first then has W blocks to open it and must open
+below the height. the measurement above cannot see
+any of these.
 
 it does not check that the destination is post-quantum. d is a hash of a
 script, and a pay-to-script-hash destination hides what is inside. a wallet has
@@ -182,9 +271,12 @@ any x' with the same hash and a key they control can claim under t(x'). grover
 puts that near 2^80 quantum evaluations of the hash, which is the same bound
 the hashed output had before this scheme and is not improved by it.
 
-a wrong destination is permanent. the first valid claim wins for good, so a
-claim to a script the owner cannot spend loses the coins, the same as paying a
-wrong address.
+a wrong destination is permanent once its claim is opened, and for a redeem
+script, which cannot be opened, it is permanent from the start: a claim to a
+script the owner cannot spend loses the coins, the same as paying a wrong
+address. an unopened claim of a key to a wrong script can be replaced while the
+key is not on chain, by a later claim to the right one, opened, W blocks after
+the opening.
 
 ## open
 
@@ -195,8 +287,15 @@ once per tip: 108000 under one tag take 92 ms the first time and under a
 millisecond at every tip after. the record is in memory and holds 100000 x, so
 a peer that asks about more than that many keys makes the node walk again.
 
-the depth N and the fee cap F. the code has 1440 blocks and 1 doge per rescued
-input as placeholders.
+the depth N, the window W and the fee cap F. the code has 1440 blocks, 43200
+blocks and 1 doge per rescued input as placeholders. W is how long an owner has
+to answer an opening of a later claim, and how long someone who knew x and
+claimed first keeps the outputs once the owner has opened. an opening below the
+height starts its window where it is, so an owner watches for openings from the
+time it claims and not from the height.
+
+an opening for a redeem script, which would need a signature under the keys the
+script names in place of one key, and a rule for which of them suffice.
 
 whether activation is one flag day or the two phases of BIP 361, the first of
 which stops new payments to outputs that are not post-quantum.

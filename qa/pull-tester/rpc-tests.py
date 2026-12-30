@@ -170,6 +170,8 @@ testScripts = [
     'pqrescue-rewritten-spend.py',
     'pqrescue-forms.py',
     'pqrescue-early-confirm.py',
+    'pqrescue-opening.py',
+    'pqrescue-opening-height.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',
