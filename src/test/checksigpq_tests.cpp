@@ -2767,6 +2767,97 @@ BOOST_FIXTURE_TEST_CASE(an_opening_above_the_height_is_nothing, RescueSetup)
     BOOST_CHECK(!OpenedAt(*this, 1));
 }
 
+// The owner's claim is second and opened nGap above it, below the height. True if it is the
+// claim once the window has passed.
+static bool OpenedAbove(RescueSetup& s, int nGap)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = s.Fund(nValue);
+    const int N = 3, W = 4;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(s.key.GetPubKey());
+
+    s.MineOutput(PQClaimScript(x, s.scriptThief));
+    s.MineOutput(PQClaimScript(x, s.scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    s.MineEmpty(nGap - 1);
+    s.MineOutput(RescueSetup::OpeningOf(x, s.scriptDest, nClaimHeight, s.key));
+    BOOST_CHECK_EQUAL(chainActive.Height() - nClaimHeight, nGap);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+    s.MineEmpty(W + 1);
+
+    const bool fOwner = s.Mine(s.Spend(coin, s.scriptDest, nValue));
+    BOOST_CHECK(fOwner || s.Mine(s.Spend(coin, s.scriptThief, nValue)));
+    return fOwner;
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_less_than_the_depth_above_opens_nothing, RescueSetup)
+{
+    BOOST_CHECK(!OpenedAbove(*this, 2));
+}
+
+BOOST_FIXTURE_TEST_CASE(an_opening_the_depth_above_opens, RescueSetup)
+{
+    BOOST_CHECK(OpenedAbove(*this, 3));
+}
+
+BOOST_FIXTURE_TEST_CASE(the_window_runs_from_the_earliest_opening, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 6;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+    const CScript scriptDest2 = GetScriptForDestination(CScriptID(CScript() << OP_4));
+
+    // the first claim is never opened, and of two later ones the third is opened first
+    MineOutput(PQClaimScript(x, scriptThief));
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nSecondHeight = chainActive.Height();
+    MineOutput(PQClaimScript(x, scriptDest2));
+    const int nThirdHeight = chainActive.Height();
+    MineEmpty(N);
+    MineOutput(OpeningOf(x, scriptDest2, nThirdHeight, key));
+    const int nOpenHeight = chainActive.Height();
+    MineEmpty(1);
+    MineOutput(OpeningOf(x, scriptDest, nSecondHeight, key));
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+
+    // W above the third's opening the first is displaced, and the second, opened, is the claim
+    MineEmpty(nOpenHeight + W - 1 - chainActive.Height());
+    BOOST_CHECK_EQUAL(chainActive.Height() + 1 - nOpenHeight, W);
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(!Mine(Spend(coin, scriptDest2, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
+BOOST_FIXTURE_TEST_CASE(a_second_opening_does_not_move_the_window, RescueSetup)
+{
+    const CAmount nValue = 1000 * COIN;
+    COutPoint coin = Fund(nValue);
+    const int N = 3, W = 6;
+    UpdateRegtestPQRescue(std::numeric_limits<int>::max(), N, W);
+    const valtype x = ToByteVector(key.GetPubKey());
+
+    MineOutput(PQClaimScript(x, scriptThief));
+    MineOutput(PQClaimScript(x, scriptDest));
+    const int nClaimHeight = chainActive.Height();
+    MineEmpty(N);
+    // the owner opens, and the same opening is mined again two blocks later
+    const CScript opening = OpeningOf(x, scriptDest, nClaimHeight, key);
+    MineOutput(opening);
+    const int nOpenHeight = chainActive.Height();
+    MineEmpty(1);
+    MineOutput(opening);
+    UpdateRegtestPQRescue(chainActive.Height() + 1, N, W);
+
+    // the window runs from the first
+    MineEmpty(nOpenHeight + W - 1 - chainActive.Height());
+    BOOST_CHECK_EQUAL(chainActive.Height() + 1 - nOpenHeight, W);
+    BOOST_CHECK(!Mine(Spend(coin, scriptThief, nValue)));
+    BOOST_CHECK(Mine(Spend(coin, scriptDest, nValue)));
+}
+
 BOOST_FIXTURE_TEST_CASE(an_opening_needs_the_depth_and_the_key, RescueSetup)
 {
     const CAmount nValue = 1000 * COIN;
