@@ -93,9 +93,11 @@ struct CPQOpening
     std::vector<unsigned char> vchSig; // 65 bytes, the header byte from 27 to 34
 };
 
+/** The magic an opening is hashed under, which is not the one a signed message takes */
+extern const std::string strPQOpeningMagic;
 /** What an opening signs for a claim: "pq-rescue ", then the hex of the claim's t and d */
 std::string PQOpeningText(const CPQClaim& claim);
-/** The hash the client takes of that text as a signed message */
+/** The hash of that text under strPQOpeningMagic, in the form the client signs messages in */
 uint256 PQOpeningHash(const CPQClaim& claim);
 /** The OP_RETURN output that carries an opening of the claim at a position */
 CScript PQOpeningScript(uint32_t nHeight, uint32_t nTx, uint32_t nOut, const std::vector<unsigned char>& vchSig);

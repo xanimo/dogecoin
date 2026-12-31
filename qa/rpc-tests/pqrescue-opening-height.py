@@ -78,12 +78,13 @@ class PQRescueOpeningHeightTest(BitcoinTestFramework):
         assert_equal(len(vout), 1)
         return data, (block['height'], block['tx'].index(txid), vout[0])
 
-    def opening(self, node, address, data, position):
-        # what verifymessage checks for the text below, with the claim's position before it
+    def opening(self, node, address, dest, data, position, foreign=False):
+        # an opening is hashed under its own magic, so signmessage does not make one and
+        # signpqopening does, for the destination the claim pays
         text = "pq-rescue " + bytes_to_hex_str(data[2:16]) + bytes_to_hex_str(data[16:48])
         assert_equal(len(text), 102)
-        signature = node.signmessage(address, text)
-        assert node.verifymessage(address, signature, text)
+        signature = node.signpqopening(address, dest, foreign)
+        assert not node.verifymessage(address, signature, text)
         sig = base64.b64decode(signature)
         assert_equal(len(sig), 65)
         return b"PR" + struct.pack("<III", *position) + sig
@@ -115,7 +116,7 @@ class PQRescueOpeningHeightTest(BitcoinTestFramework):
         data, position = self.mine_claim(node0, x, dest)
         node0.generate(CLAIM_DEPTH)
         self.sync_all()
-        self.send_data(node0, self.opening(node0, owner, data, position))
+        self.send_data(node0, self.opening(node0, owner, dest, data, position))
         self.sync_all()
         node0.generate(1)
         self.sync_all()
@@ -136,8 +137,8 @@ class PQRescueOpeningHeightTest(BitcoinTestFramework):
         # from the height node 1 has the first private key, which the owner's opening made
         # derivable, and opens the first claim, and opens its claim of the second key
         node1.importprivkey(node0.dumpprivkey(owner), "", False)
-        self.send_data(node1, self.opening(node1, owner, first, first_position))
-        self.send_data(node1, self.opening(node1, owner2, late, late_position))
+        self.send_data(node1, self.opening(node1, owner, thief, first, first_position))
+        self.send_data(node1, self.opening(node1, owner2, thief2, late, late_position))
         sync_mempools(self.nodes)
         node0.generate(1)
         self.sync_all()

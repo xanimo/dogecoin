@@ -2625,7 +2625,7 @@ BOOST_FIXTURE_TEST_CASE(opening_encoding, BasicTestingSetup)
     BOOST_CHECK_EQUAL(text.size(), 102U);
     BOOST_CHECK_EQUAL(text, "pq-rescue " + HexStr(claim.tag) + HexStr(claim.dest.begin(), claim.dest.end()));
     CHashWriter ss(SER_GETHASH, 0);
-    ss << strMessageMagic << text;
+    ss << strPQOpeningMagic << text;
     BOOST_CHECK(PQOpeningHash(claim) == ss.GetHash());
 
     valtype vchSig;

@@ -10,6 +10,7 @@
 #include "consensus/validation.h"
 #include "core_io.h"
 #include "init.h"
+#include "pqrescue.h"
 #include "validation.h"
 #include "net.h"
 #include "policy/policy.h"
@@ -537,6 +538,73 @@ UniValue signmessage(const JSONRPCRequest& request)
 
     vector<unsigned char> vchSig;
     if (!key.SignCompact(ss.GetHash(), vchSig))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sign failed");
+
+    return EncodeBase64(&vchSig[0], vchSig.size());
+}
+
+UniValue signpqopening(const JSONRPCRequest& request)
+{
+    if (!EnsureWalletIsAvailable(request.fHelp))
+        return NullUniValue;
+
+    if (request.fHelp || request.params.size() < 2 || request.params.size() > 3)
+        throw runtime_error(
+            "signpqopening \"address\" \"destination\" ( foreign )\n"
+            "\nSign the opening of a post-quantum rescue claim of the key behind an address, which\n"
+            "shows that the holder of that key made the claim. Whoever holds an opening of a claim\n"
+            "can make it count, so a destination that is not this wallet's is refused unless\n"
+            "foreign is true. A signed message is not an opening.\n"
+            + HelpRequiringPassphrase() +
+            "\nArguments:\n"
+            "1. \"address\"         (string, required) The address of the key the claim is of.\n"
+            "2. \"destination\"     (string, required) The address the claim pays, or its script as hex.\n"
+            "3. foreign             (boolean, optional, default=false) Sign for a destination that is not this wallet's.\n"
+            "\nResult:\n"
+            "\"signature\"          (string) The signature, base 64 encoded, for the opening output.\n"
+            "\nExamples:\n"
+            + HelpExampleCli("signpqopening", "\"DH9fPpKHLiP5eaAD3pXxxUZmPktGNGTFp6\" \"DBXu2kgc3xtvCUWFcxFE3r9hEYgmuaaCyD\"")
+        );
+
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+
+    EnsureWalletIsUnlocked();
+
+    CBitcoinAddress addr(request.params[0].get_str());
+    if (!addr.IsValid())
+        throw JSONRPCError(RPC_TYPE_ERROR, "Invalid address");
+
+    CKeyID keyID;
+    if (!addr.GetKeyID(keyID))
+        throw JSONRPCError(RPC_TYPE_ERROR, "Address does not refer to key");
+
+    CScript scriptDest;
+    const std::string strDest = request.params[1].get_str();
+    CBitcoinAddress dest(strDest);
+    if (dest.IsValid()) {
+        scriptDest = GetScriptForDestination(dest.Get());
+    } else if (IsHex(strDest)) {
+        const std::vector<unsigned char> data(ParseHex(strDest));
+        scriptDest = CScript(data.begin(), data.end());
+    } else {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "The destination is neither an address nor a script as hex");
+    }
+    const bool fForeign = request.params.size() > 2 && request.params[2].get_bool();
+    if (!fForeign && !(IsMine(*pwalletMain, scriptDest) & ISMINE_SPENDABLE))
+        throw JSONRPCError(RPC_WALLET_ERROR, "The destination is not this wallet's");
+
+    CKey key;
+    if (!pwalletMain->GetKey(keyID, key))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Private key not available");
+
+    // t is of the key in the form its signature recovers
+    const CPubKey pubkey = key.GetPubKey();
+    CPQClaim claim;
+    claim.tag = PQClaimTag(std::vector<unsigned char>(pubkey.begin(), pubkey.end()));
+    claim.dest = PQClaimDest(scriptDest);
+
+    vector<unsigned char> vchSig;
+    if (!key.SignCompact(PQOpeningHash(claim), vchSig))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Sign failed");
 
     return EncodeBase64(&vchSig[0], vchSig.size());
@@ -3264,6 +3332,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "setaccount",               &setaccount,               true,   {"address","account"} },
     { "wallet",             "settxfee",                 &settxfee,                 true,   {"amount"} },
     { "wallet",             "signmessage",              &signmessage,              true,   {"address","message"} },
+    { "wallet",             "signpqopening",            &signpqopening,            true,   {"address","destination","foreign"} },
     { "wallet",             "walletlock",               &walletlock,               true,   {} },
     { "wallet",             "walletpassphrasechange",   &walletpassphrasechange,   true,   {"oldpassphrase","newpassphrase"} },
     { "wallet",             "walletpassphrase",         &walletpassphrase,         true,   {"passphrase","timeout"} },

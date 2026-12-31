@@ -54,9 +54,11 @@ an opening is 79 bytes in an OP_RETURN output: the marker 0x50 0x52, the
 height of the block that carries a claim, the position of the claim's
 transaction in that block and of its output in the transaction, each four bytes
 little-endian, and a 65 byte compact signature. the signature is over the hash
-signmessage takes of the text "pq-rescue ", then the hex of the claim's t and
-d, so any wallet that signs messages can open a claim, and verifymessage checks
-it. a node recovers a key from the signature and that hash, and the opening is
+of the text "pq-rescue ", then the hex of the claim's t and d, in the form
+signmessage hashes a text but under the magic "Dogecoin PQ Rescue Opening:\n".
+a signed message is therefore not an opening, since d is not the signer's to
+choose and one signature over a text someone else supplied would open their
+claim. signpqopening makes one. a node recovers a key from the signature and that hash, and the opening is
 valid if the claim is in its block or an ancestor and the key has the claim's t
 and mac. only the holder of the private key can make one, and only a key can be
 opened: a redeem script has no single key to sign under.

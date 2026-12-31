@@ -135,6 +135,8 @@ bool PQWrappedKey(const CScript& scriptSig, const std::vector<unsigned char>& re
     return true;
 }
 
+const std::string strPQOpeningMagic = "Dogecoin PQ Rescue Opening:\n";
+
 std::string PQOpeningText(const CPQClaim& claim)
 {
     return "pq-rescue " + HexStr(claim.tag) + HexStr(claim.dest.begin(), claim.dest.end());
@@ -142,9 +144,11 @@ std::string PQOpeningText(const CPQClaim& claim)
 
 uint256 PQOpeningHash(const CPQClaim& claim)
 {
-    // as signmessage and verifymessage take it, so a wallet that signs messages can open a claim
+    // Its own magic, not the one signed messages take: an opening names a destination the signer
+    // does not choose, so under that magic whoever gets a key's holder to sign a text of their
+    // choosing opens a claim of their own.
     CHashWriter ss(SER_GETHASH, 0);
-    ss << strMessageMagic;
+    ss << strPQOpeningMagic;
     ss << PQOpeningText(claim);
     return ss.GetHash();
 }

@@ -79,12 +79,13 @@ class PQRescueOpeningTest(BitcoinTestFramework):
         assert_equal(len(vout), 1)
         return data, (block['height'], block['tx'].index(txid), vout[0])
 
-    def opening(self, node, address, data, position):
-        # what verifymessage checks for the text below, with the claim's position before it
+    def opening(self, node, address, dest, data, position, foreign=False):
+        # an opening is hashed under its own magic, so signmessage does not make one and
+        # signpqopening does, for the destination the claim pays
         text = "pq-rescue " + bytes_to_hex_str(data[2:16]) + bytes_to_hex_str(data[16:48])
         assert_equal(len(text), 102)
-        signature = node.signmessage(address, text)
-        assert node.verifymessage(address, signature, text)
+        signature = node.signpqopening(address, dest, foreign)
+        assert not node.verifymessage(address, signature, text)
         sig = base64.b64decode(signature)
         assert_equal(len(sig), 65)
         return b"PR" + struct.pack("<III", *position) + sig
@@ -124,21 +125,23 @@ class PQRescueOpeningTest(BitcoinTestFramework):
 
         # an opening less than the depth above its claim is relayed and mined, and opens nothing
         assert node0.getblockcount() - position[0] < CLAIM_DEPTH
-        self.send_data(node0, self.opening(node0, owner, data, position))
+        self.send_data(node0, self.opening(node0, owner, dest, data, position))
         self.sync_all()
         node1.generate(CLAIM_DEPTH)
         self.sync_all()
 
         # node 1 cannot make one: what it signs recovers another key, and the opening is nothing
-        assert_raises_jsonrpc(-4, "Private key not available", node1.signmessage, owner, "pq-rescue")
-        forged = self.opening(node1, node1.getnewaddress(), data, position)
+        assert_raises_jsonrpc(-4, "Private key not available", node1.signpqopening, owner, dest, True)
+        forged = self.opening(node1, node1.getnewaddress(), dest, data, position, True)
         self.send_data(node1, forged)
         self.sync_all()
         node1.generate(1)
         self.sync_all()
 
         # the owner's opening, relayed and mined below the height, counts from it
-        txid = self.send_data(node0, self.opening(node0, owner, data, position))
+        # the owner's wallet does not open a claim that pays someone else unless told to
+        assert_raises_jsonrpc(-4, "The destination is not this wallet's", node0.signpqopening, owner, thief)
+        txid = self.send_data(node0, self.opening(node0, owner, dest, data, position))
         self.sync_all()
         assert txid in node1.getrawmempool()
         node1.generate(1)

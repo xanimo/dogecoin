@@ -171,6 +171,7 @@ testScripts = [
     'pqrescue-forms.py',
     'pqrescue-early-confirm.py',
     'pqrescue-opening.py',
+    'pqrescue-opening-harvest.py',
     'pqrescue-opening-height.py',
     'nodehandling.py',
     'decodescript.py',
