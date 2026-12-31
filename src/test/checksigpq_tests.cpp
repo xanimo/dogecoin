@@ -999,8 +999,8 @@ BOOST_AUTO_TEST_CASE(standardness)
     }
 
     // nor for an algorithm that the chain doesn't accept, in a redeem script or in the output
-    const unsigned char algs[] = {PQ_ALG_FALCON512, PQ_ALG_SHRINCS};
-    for (unsigned int a = 0; a < 2; a++) {
+    const unsigned char algs[] = {PQ_ALG_FALCON512, PQ_ALG_SHRINCS, PQ_ALG_RACCOONG};
+    for (unsigned int a = 0; a < 3; a++) {
         valtype commit(33, 0);
         commit[0] = algs[a];
         const CScript redeem = GetScriptForPQ(commit);
@@ -1020,8 +1020,8 @@ BOOST_AUTO_TEST_CASE(standardness)
                 spend.vin[0].scriptSig << valtype(redeem.begin(), redeem.end());
             BOOST_CHECK(spend.vin[0].scriptSig.size() > 1650);
             BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins));
-            BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins, a != 0, a != 1));
-            BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins, a == 0, a == 1));
+            BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins, a == 0, a == 1, a == 2));
+            BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins, a != 0, a != 1, a != 2));
         }
     }
 
