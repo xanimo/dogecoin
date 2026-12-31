@@ -1375,9 +1375,9 @@ BOOST_AUTO_TEST_CASE(raccoong)
         BOOST_REQUIRE_EQUAL(s.pubkey.size(), PQ_RACCOONG_PUBKEY_SIZE);
         BOOST_REQUIRE_MESSAGE(s.raccoonSig.size() == PQ_RACCOONG_SIG_SIZE + 1, s.label << ": mu " << HexStr(s.Mu(nHashType)));
         const valtype commit(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34);
-        // eight signature pushes, four of the key and the commitment to clear
+        // eight signature pushes, five of the key and the commitment to clear
         BOOST_CHECK(s.redeemScript == (CScript() << commit << OP_CHECKSIGPQVERIFY << OP_2DROP << OP_2DROP << OP_2DROP << OP_2DROP
-                                                 << OP_2DROP << OP_2DROP << OP_DROP << OP_1));
+                                                 << OP_2DROP << OP_2DROP << OP_2DROP << OP_1));
 
         const CScript scriptSig = s.ScriptSig(s.raccoonSig);
         BOOST_CHECK_MESSAGE(s.Run(scriptSig, RACCOONG_FLAGS) == SCRIPT_ERR_OK, s.label);
@@ -1391,7 +1391,7 @@ BOOST_AUTO_TEST_CASE(raccoong)
         BOOST_CHECK_EQUAL(type, TX_PQ);
         BOOST_CHECK(IsStandard(s.redeemScript, type, false, true, false, false, true));
         BOOST_CHECK(!IsStandard(s.redeemScript, type, false, false, true, true, true));
-        BOOST_CHECK_EQUAL(scriptSig.size(), 5703U);
+        BOOST_CHECK_EQUAL(scriptSig.size(), 5880U);
         BOOST_CHECK(scriptSig.size() <= MAX_STANDARD_PQ_SCRIPTSIG_SIZE);
         BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, true), PQ_RACCOONG_SIGOPS);
         BOOST_CHECK_EQUAL(s.scriptPubKey.GetSigOpCount(scriptSig, false), 0U);

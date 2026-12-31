@@ -20,11 +20,12 @@ const int N = 256, K = 5, L = 4;
 const u64 Q = 531628033;
 const int QBITS = 29;
 const u64 PSI = 518790652, IPSI = 326088315, NINV = 529551361;
-const int NU_T = 17, NU_W = 19, TAU = 23;
-const u64 QT = 4056, QW = 1014;
-const int QTBITS = 12;
+const int NU_T = 16, NU_W = 19, TAU = 39;
+const int SEEDLEN = 32;
+const u64 QT = 8112, QW = 1014;
+const int QTBITS = 13;
 // squared bound on (z, 2^NU_W h). The largest sum the decoder can reach is under 2^61.
-const u64 B2SQ = 8204010870240025ULL;
+const u64 B2SQ = 8165702557732729ULL;
 const int ZK = 20, HK = 1;
 const unsigned ZMAX = 15, HMAX = 31;
 
@@ -145,7 +146,7 @@ void ExpandA(const unsigned char* seed, int i, int j, u64* out)
 {
     CShake h(CShake::SHAKE256_RATE);
     const unsigned char ij[2] = {(unsigned char)i, (unsigned char)j};
-    h.Absorb(seed, 16);
+    h.Absorb(seed, SEEDLEN);
     h.Absorb(ij, 2);
     const u64 mask = (1ULL << QBITS) - 1;
     for (int n = 0; n < N;) {
@@ -160,9 +161,11 @@ void Challenge(const unsigned char* ch, i64* c)
 {
     CShake h(CShake::SHAKE256_RATE);
     h.Absorb(ch, 32);
-    unsigned char buf[4];
+    // the placement of ML-DSA-44's SampleInBall: eight bytes of signs, then the positions
+    unsigned char buf[8];
     h.Squeeze(buf, sizeof(buf));
-    uint32_t signs = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 24;
+    u64 signs = 0;
+    for (size_t b = 0; b < sizeof(buf); b++) signs |= (u64)buf[b] << (8 * b);
     memset(c, 0, N * sizeof(i64));
     for (int i = N - TAU; i < N; i++) {
         // The next byte of the stream that is at most i, however many it takes.
@@ -186,7 +189,7 @@ bool RaccoonGVerify(const unsigned char* pk, size_t pklen, const unsigned char m
     i64 z[L][N], h[K][N], c[N];
 
     // the rounded key, scaled back
-    Bits kb(pk + 48, pklen - 48);
+    Bits kb(pk + SEEDLEN + 32, pklen - SEEDLEN - 32);
     for (int i = 0; i < K; i++)
         for (int n = 0; n < N; n++) {
             const u64 v = kb.Read(QTBITS);
@@ -232,7 +235,7 @@ bool RaccoonGVerify(const unsigned char* pk, size_t pklen, const unsigned char m
 
     // the commitment, and its hash under the key's identifier
     CShake hh(CShake::SHAKE256_RATE);
-    hh.Absorb(pk + 16, 32);
+    hh.Absorb(pk + SEEDLEN, 32);
     hh.Absorb(mu, RACCOONG_MU_BYTES);
     for (int i = 0; i < K; i++)
         for (int n = 0; n < N; n++) {

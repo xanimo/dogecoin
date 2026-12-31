@@ -39,7 +39,7 @@ static const unsigned int PQ_SHRINCS_SIG_SIZE_MAX = 5777;
 static const unsigned char PQ_ALG_MLDSA87 = 0x05;
 // Raccoon-G at one parameter set. Not a standard, so regtest only.
 static const unsigned char PQ_ALG_RACCOONG = 0x06;
-static const unsigned int PQ_RACCOONG_PUBKEY_SIZE = 1968;
+static const unsigned int PQ_RACCOONG_PUBKEY_SIZE = 2144;
 static const unsigned int PQ_RACCOONG_SIG_SIZE = 3656;
 /** A 33-byte commitment whose first byte is this or above is left for a soft fork to define. */
 static const unsigned char PQ_ALG_UPGRADE_MIN = 0x80;

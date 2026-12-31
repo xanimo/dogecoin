@@ -25,12 +25,12 @@ bool Verify(const Bytes& pk, const Bytes& mu, const Bytes& sig)
     return mu.size() == RACCOONG_MU_BYTES && RaccoonGVerify(pk.data(), pk.size(), mu.data(), sig.data(), sig.size());
 }
 
-// Coefficient i of the rounded key: 12 bits from bit 384 + 12 i, low bit first
+// Coefficient i of the rounded key: 13 bits from bit 512 + 13 i, low bit first
 unsigned int Coefficient(const Bytes& pk, unsigned int i)
 {
     unsigned int v = 0;
-    for (unsigned int b = 0; b < 12; b++) {
-        const unsigned int at = 384 + 12 * i + b;
+    for (unsigned int b = 0; b < 13; b++) {
+        const unsigned int at = 512 + 13 * i + b;
         v |= ((pk[at / 8] >> (at % 8)) & 1U) << b;
     }
     return v;
@@ -38,8 +38,8 @@ unsigned int Coefficient(const Bytes& pk, unsigned int i)
 
 void SetCoefficient(Bytes& pk, unsigned int i, unsigned int v)
 {
-    for (unsigned int b = 0; b < 12; b++) {
-        const unsigned int at = 384 + 12 * i + b;
+    for (unsigned int b = 0; b < 13; b++) {
+        const unsigned int at = 512 + 13 * i + b;
         pk[at / 8] = (unsigned char)((pk[at / 8] & ~(1U << (at % 8))) | (((v >> b) & 1U) << (at % 8)));
     }
 }
@@ -65,7 +65,7 @@ BOOST_AUTO_TEST_CASE(raccoong_vectors)
 }
 
 // The changes made here to a valid signature, its key and its message are rejected, as is any
-// other length. Not every change to a key is: raccoong_neighbour_key has two that are not.
+// other length. Not every change to a key is: raccoong_neighbour_key has ten that are not.
 BOOST_AUTO_TEST_CASE(raccoong_changed)
 {
     UniValue tests = read_json(std::string(json_tests::raccoong, json_tests::raccoong + sizeof(json_tests::raccoong)));
@@ -85,6 +85,9 @@ BOOST_AUTO_TEST_CASE(raccoong_changed)
             BOOST_CHECK_MESSAGE(!Verify(pk, mu, bad), "signature byte " << at);
         }
         for (size_t at = 0; at < pk.size(); at += 7) {
+            // the low bit of a rounded coefficient is a step of one, which a key may survive
+            const size_t bit = 8 * at + at % 8;
+            if (bit >= 512 && (bit - 512) % 13 == 0) continue;
             Bytes bad = pk;
             bad[at] ^= 1 << (at % 8);
             BOOST_CHECK_MESSAGE(!Verify(bad, mu, sig), "key byte " << at);
@@ -112,8 +115,8 @@ BOOST_AUTO_TEST_CASE(raccoong_changed)
 
         // a coefficient of the rounded key at or over its range
         other = pk;
-        other[48] = 0xff;
-        other[49] |= 0x0f;
+        other[64] = 0xff;
+        other[65] |= 0x1f;
         BOOST_CHECK(!Verify(other, mu, sig));
         // padding that is not zero
         other = sig;
@@ -127,11 +130,14 @@ BOOST_AUTO_TEST_CASE(raccoong_changed)
 
 // A signature also verifies under a key that differs from the signer's by one in one rounded
 // coefficient when that moves no coefficient of the commitment across a rounding step: the
-// change shifts 23 of them by a quarter of a step, so about (3/4)^23 of such keys accept. The
+// change shifts 39 of them by an eighth of a step, so about (7/8)^39 of such keys accept. The
 // identifier in the key is not recomputed by the verifier, which has only the rounded key. The
 // opcode commits to the bytes of the key, so a spend cannot put another key in its place.
 BOOST_AUTO_TEST_CASE(raccoong_neighbour_key)
 {
+    // the coefficients of the first vector's key that may move, and by what
+    static const int NEIGHBOUR[10][2] = {{8, -1}, {104, -1}, {192, 1}, {194, 1}, {796, -1},
+                                         {1000, 1}, {1012, -1}, {1045, -1}, {1104, -1}, {1238, 1}};
     UniValue tests = read_json(std::string(json_tests::raccoong, json_tests::raccoong + sizeof(json_tests::raccoong)));
     for (unsigned int idx = 0; idx < tests.size(); idx++) {
         const UniValue& test = tests[idx];
@@ -143,29 +149,30 @@ BOOST_AUTO_TEST_CASE(raccoong_neighbour_key)
         for (unsigned int i = 0; i < 1280; i++) {
             for (int d = -1; d <= 1; d += 2) {
                 const int v = (int)Coefficient(pk, i) + d;
-                if (v < 0 || v >= 4056) continue;
+                if (v < 0 || v >= 8112) continue;
                 Bytes other = pk;
                 SetCoefficient(other, i, (unsigned int)v);
                 BOOST_CHECK(other != pk);
                 tried++;
                 if (Verify(other, mu, sig)) {
+                    BOOST_REQUIRE_MESSAGE(accepted < 10, "coefficient " << i << " by " << d);
+                    BOOST_CHECK_MESSAGE((int)i == NEIGHBOUR[accepted][0] && d == NEIGHBOUR[accepted][1], "coefficient " << i << " by " << d);
                     accepted++;
-                    BOOST_CHECK_MESSAGE(d == -1 && (i == 504 || i == 1208), "coefficient " << i << " by " << d);
                 }
             }
         }
-        BOOST_CHECK_EQUAL(tried, 2559U);
-        BOOST_CHECK_EQUAL(accepted, 2U);
+        BOOST_CHECK_EQUAL(tried, 2560U);
+        BOOST_CHECK_EQUAL(accepted, 10U);
 
-        // Two steps away in one coefficient is refused. The two single steps are in different
+        // Two steps away in one coefficient is refused. Coefficients 8 and 796 are in different
         // polynomials of t and move different coefficients of the commitment, so the key with
-        // both verifies as well.
+        // both single steps verifies as well.
         Bytes other = pk;
-        SetCoefficient(other, 504, Coefficient(pk, 504) - 2);
+        SetCoefficient(other, 8, Coefficient(pk, 8) - 2);
         BOOST_CHECK(!Verify(other, mu, sig));
         other = pk;
-        SetCoefficient(other, 504, Coefficient(pk, 504) - 1);
-        SetCoefficient(other, 1208, Coefficient(pk, 1208) - 1);
+        SetCoefficient(other, 8, Coefficient(pk, 8) - 1);
+        SetCoefficient(other, 796, Coefficient(pk, 796) - 1);
         BOOST_CHECK(Verify(other, mu, sig));
         break;
     }
