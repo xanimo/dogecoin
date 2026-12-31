@@ -555,6 +555,10 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             ssValue >> nIssued;
             pwallet->LoadPQIssued(key.first.first, key.first.second, key.second, nIssued);
         }
+        else if (strType == "pqrescanfrom")
+        {
+            ssValue >> pwallet->nPQRescanFrom;
+        }
         else if (strType == "hdchain")
         {
             CHDChain chain;
@@ -988,6 +992,18 @@ bool CWalletDB::WritePQIssued(unsigned char alg, unsigned char chain, const CKey
 {
     nWalletDBUpdateCounter++;
     return Write(std::make_pair(std::string("pqissued"), std::make_pair(std::make_pair(alg, chain), masterKeyID)), nIssued);
+}
+
+bool CWalletDB::WritePQRescanFrom(int nHeight)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::string("pqrescanfrom"), nHeight);
+}
+
+bool CWalletDB::ErasePQRescanFrom()
+{
+    nWalletDBUpdateCounter++;
+    return Erase(std::string("pqrescanfrom"));
 }
 
 bool CWalletDB::WriteHDChain(const CHDChain& chain)

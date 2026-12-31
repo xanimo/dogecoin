@@ -732,6 +732,11 @@ public:
     std::set<std::vector<unsigned char> > setSigningChange;
     /** Set while a rescan reads the chain, so the change chain is derived -pqrescanlookahead ahead and not -pqlookahead. */
     bool fPQRescan = false;
+    /** Set when a locked rescan finds a key paid and cannot derive the keys after it. */
+    bool fPQRescanShort = false;
+    /** Lowest block a locked rescan started from that missed keys, or -1. An unlocked rescan from there clears it. */
+    int nPQRescanFrom = -1;
+    void NotePQRescan(int nStart);
 
     const CWalletTx* GetWalletTx(const uint256& hash) const;
 

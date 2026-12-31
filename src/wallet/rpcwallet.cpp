@@ -2621,6 +2621,8 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
             "  \"unlocked_until\": ttt,        (numeric) the timestamp in seconds since epoch (midnight Jan 1 1970 GMT) that the wallet is unlocked for transfers, or 0 if the wallet is locked\n"
             "  \"paytxfee\": x.xxxx,           (numeric) the transaction fee configuration, set in " + CURRENCY_UNIT + "/kB\n"
             "  \"hdmasterkeyid\": \"<hash160>\" (string) the Hash160 of the HD master pubkey\n"
+            "  \"pqrescanfrom\": n,           (numeric, optional) a rescan from this block ran while the wallet was locked and may have missed\n"
+            "                                  payments to post-quantum keys: run rescan from it after walletpassphrase\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("getwalletinfo", "")
@@ -2643,6 +2645,8 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
     CKeyID masterKeyID = pwalletMain->GetHDChain().masterKeyID;
     if (!masterKeyID.IsNull())
          obj.pushKV("hdmasterkeyid", masterKeyID.GetHex());
+    if (pwalletMain->nPQRescanFrom >= 0)
+        obj.pushKV("pqrescanfrom", pwalletMain->nPQRescanFrom);
     return obj;
 }
 

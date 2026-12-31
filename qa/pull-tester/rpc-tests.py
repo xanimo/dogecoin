@@ -162,6 +162,8 @@ testScripts = [
     'checksigpq-wallet-reorg.py',
     'checksigpq-wallet-deep-reorg.py',
     'checksigpq-wallet-deep-reorg.py --first',
+    'checksigpq-wallet-locked-rescan.py',
+    'checksigpq-wallet-locked-rescan.py --change',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',

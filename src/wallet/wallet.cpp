@@ -2217,11 +2217,13 @@ bool CWallet::AddPQKey(unsigned char alg, unsigned char chain, uint32_t index, s
 bool CWallet::TopUpPQKeys()
 {
     LOCK(cs_wallet);
-    if (IsLocked() || hdChain.masterKeyID.IsNull())
+    if (hdChain.masterKeyID.IsNull())
         return false;
     const Consensus::Params& consensus = Params().GetConsensus(0);
     if (!Params().GetConsensus(std::numeric_limits<uint32_t>::max()).fCheckSigPQ)
         return true;
+    // a locked wallet derives nothing, and fails only if a key it should have is missing
+    const bool fLocked = IsLocked();
     const uint64_t nAhead = std::max<int64_t>(GetArg("-pqlookahead", DEFAULT_PQ_LOOKAHEAD), 0);
     // A reorg past PQ_CHANGE_SETTLED_DEPTH takes change keys counted as settled out of the
     // chain, and the payments made while they were counted pay keys that far past the last one
@@ -2241,7 +2243,7 @@ bool CWallet::TopUpPQKeys()
             std::vector<unsigned char> commit;
             const uint64_t nGap = (fPQRescan && chain == BIP44_INTERNAL_CHAIN_VALUE) ? nRescan : nAhead;
             for (uint64_t index = nIssued; index < nIssued + nGap && !(index >> 31); index++)
-                if (!setHave.count((uint32_t)index) && !AddPQKey(alg, chain, (uint32_t)index, commit))
+                if (!setHave.count((uint32_t)index) && (fLocked || !AddPQKey(alg, chain, (uint32_t)index, commit)))
                     return false;
         }
     }
@@ -2333,8 +2335,8 @@ void CWallet::MarkPQUsed(const CTransaction& tx)
         mapPQIssued[key] = record.index + 1;
         fMoved = true;
     }
-    if (fMoved)
-        TopUpPQKeys();
+    if (fMoved && !TopUpPQKeys() && fPQRescan && IsLocked())
+        fPQRescanShort = true;
 }
 
 bool CWallet::GetPQKey(const std::vector<unsigned char>& commit, std::vector<unsigned char>& pubkey, std::vector<unsigned char>& seckey) const
@@ -2557,6 +2559,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool f
             Scanning(bool& b) : f(b) { f = true; }
             ~Scanning() { f = false; }
         } scanning(fPQRescan);
+        fPQRescanShort = false;
         // a reorg can strand the first change keys too, so widen the reach before the first block
         TopUpPQKeys();
 
@@ -2591,8 +2594,26 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, bool f
             pindex = chainActive.Next(pindex);
         }
         ShowProgress(_("Rescanning..."), 100); // hide progress dialog in GUI
+        if (pindexStart)
+            NotePQRescan(pindexStart->nHeight);
     }
     return ret;
+}
+
+void CWallet::NotePQRescan(int nStart)
+{
+    AssertLockHeld(cs_wallet);
+    if (fPQRescanShort) {
+        LogPrintf("Warning: a rescan from block %d found post-quantum keys paid while the wallet was locked and could not derive the keys after them, so payments to later keys may be missed. Run rescan after walletpassphrase.\n", nStart);
+        if (nPQRescanFrom < 0 || nStart < nPQRescanFrom) {
+            nPQRescanFrom = nStart;
+            CWalletDB(strWalletFile).WritePQRescanFrom(nStart);
+        }
+    } else if (nPQRescanFrom >= 0 && !IsLocked() && nStart <= nPQRescanFrom) {
+        nPQRescanFrom = -1;
+        CWalletDB(strWalletFile).ErasePQRescanFrom();
+    }
+    fPQRescanShort = false;
 }
 
 void CWallet::ReacceptWalletTransactions()
@@ -4981,6 +5002,8 @@ EXPERIMENTAL_FEATURE
 
     // the keys ahead have to be there before a scan looks for their outputs
     walletInstance->TopUpPQKeys();
+    if (walletInstance->nPQRescanFrom >= 0)
+        LogPrintf("Warning: a rescan from block %d ran while the wallet was locked and may have missed payments to post-quantum keys. Run rescan from there after walletpassphrase.\n", walletInstance->nPQRescanFrom);
 
     CBlockIndex *pindexRescan = chainActive.Tip();
     if (GetBoolArg("-rescan", false))

@@ -202,6 +202,8 @@ public:
     bool WritePQKey(const std::vector<unsigned char>& commit, const CPQKeyRecord& record);
     bool WritePQCachedKey(const std::vector<unsigned char>& commit, const std::vector<unsigned char>& vchCrypted);
     bool WritePQIssued(unsigned char alg, unsigned char chain, const CKeyID& masterKeyID, uint32_t nIssued);
+    bool WritePQRescanFrom(int nHeight);
+    bool ErasePQRescanFrom();
 
     static void IncrementUpdateCounter();
     static unsigned int GetUpdateCounter();
