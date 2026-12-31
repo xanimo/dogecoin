@@ -5,13 +5,10 @@
 #
 # The BIP174 test vectors in data/rpc_psbt.json, each given to the role it is for.
 #
-# rpc_psbt.py reads the same file at its end and does not get there: it is the test as
-# Bitcoin Core 0.17 has it, it is not in the list, and it stops at its first call of
-# getaddressinfo, which this tree does not have. Until this file the vectors were in the
-# branch and nothing ran them.
+# Until this file the vectors were in the branch and nothing ran them.
 #
 # The creator vector is left out. It pays two bech32 addresses, which this tree cannot
-# encode, and gives its outputs as an array where createpsbt here takes an object.
+# encode.
 #
 # data/rpc_psbt.json is the vectors as BIP174 had them when Bitcoin Core first read PSBTs: five
 # invalid and five valid. data/psbt-bip174.json is the BIP's list as it is now, twenty invalid,

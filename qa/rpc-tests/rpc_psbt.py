@@ -1,189 +1,97 @@
 #!/usr/bin/env python3
 # Copyright (c) 2018 The Bitcoin Core developers
+# Copyright (c) 2026 The Dogecoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test the Partially Signed Transaction RPCs.
-"""
+
+# The PSBT RPCs from creation to a mined transaction, for the inputs this wallet has: pay to
+# public key hash and pay to script hash multisig. psbt-bip174-vectors.py runs the BIP's vectors.
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
 
-# Create one-input, one-output, no-fee transaction:
-class PSBTTest(BitcoinTestFramework):
 
-    def set_test_params(self):
+class PSBTTest(BitcoinTestFramework):
+    def __init__(self):
+        super().__init__()
         self.setup_clean_chain = False
         self.num_nodes = 3
 
+    def setup_network(self, split=False):
+        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir)
+        connect_nodes_bi(self.nodes, 0, 1)
+        connect_nodes_bi(self.nodes, 1, 2)
+        connect_nodes_bi(self.nodes, 0, 2)
+        self.is_network_split = False
+        self.sync_all()
+
+    def mine(self, hexstr):
+        """Give a transaction to the miner and check the next block has it."""
+        miner = self.nodes[0]
+        txid = miner.sendrawtransaction(hexstr)
+        assert txid in miner.getblock(miner.generate(1)[0])['tx']
+        sync_blocks(self.nodes)
+        return txid
+
     def run_test(self):
-        # Create and fund a raw tx for sending 10 BTC
-        psbtx1 = self.nodes[0].walletcreatefundedpsbt([], {self.nodes[2].getnewaddress():10})['psbt']
+        funder, one, two = self.nodes
 
-        # Node 1 should not be able to add anything to it but still return the psbtx same as before
-        psbtx = self.nodes[1].walletprocesspsbt(psbtx1)['psbt']
-        assert_equal(psbtx1, psbtx)
+        # create and fund, and a wallet that holds none of the keys returns it as it was
+        created = funder.walletcreatefundedpsbt([], {two.getnewaddress(): 10})
+        unsigned = one.walletprocesspsbt(created['psbt'])
+        assert_equal(unsigned, {'psbt': created['psbt'], 'complete': False})
+        signed = funder.walletprocesspsbt(created['psbt'])
+        assert_equal(signed['complete'], True)
+        before = two.getbalance()
+        self.mine(funder.finalizepsbt(signed['psbt'])['hex'])
+        assert_equal(two.getbalance() - before, 10)
 
-        # Sign the transaction and send
-        signed_tx = self.nodes[0].walletprocesspsbt(psbtx)['psbt']
-        final_tx = self.nodes[0].finalizepsbt(signed_tx)['hex']
-        self.nodes[0].sendrawtransaction(final_tx)
+        # pay a key of node 1 and a 2-of-3 of the three nodes
+        pubkeys = [n.validateaddress(n.getnewaddress())['pubkey'] for n in self.nodes]
+        for n in self.nodes:
+            p2sh = n.addmultisigaddress(2, pubkeys)
+        p2pkh = one.getnewaddress()
+        raw = funder.fundrawtransaction(funder.createrawtransaction([], {p2sh: 10, p2pkh: 10}))
+        txid = self.mine(funder.signrawtransaction(raw['hex'])['hex'])
+        pos = {o['scriptPubKey']['addresses'][0]: o['n'] for o in funder.getrawtransaction(txid, 1)['vout']}
 
-        # Create p2sh, p2wpkh, and p2wsh addresses
-        pubkey0 = self.nodes[0].getaddressinfo(self.nodes[0].getnewaddress())['pubkey']
-        pubkey1 = self.nodes[1].getaddressinfo(self.nodes[1].getnewaddress())['pubkey']
-        pubkey2 = self.nodes[2].getaddressinfo(self.nodes[2].getnewaddress())['pubkey']
-        p2sh = self.nodes[1].addmultisigaddress(2, [pubkey0, pubkey1, pubkey2], "", "legacy")['address']
-        p2wsh = self.nodes[1].addmultisigaddress(2, [pubkey0, pubkey1, pubkey2], "", "bech32")['address']
-        p2sh_p2wsh = self.nodes[1].addmultisigaddress(2, [pubkey0, pubkey1, pubkey2], "", "p2sh-segwit")['address']
-        p2wpkh = self.nodes[1].getnewaddress("", "bech32")
-        p2pkh = self.nodes[1].getnewaddress("", "legacy")
-        p2sh_p2wpkh = self.nodes[1].getnewaddress("", "p2sh-segwit")
+        # one key: node 1 completes it alone
+        psbt = one.createpsbt([{'txid': txid, 'vout': pos[p2pkh]}], {two.getnewaddress(): 9})
+        assert_equal(one.decodepsbt(psbt)['inputs'], [{}])
+        done = one.walletprocesspsbt(psbt)
+        assert_equal(done['complete'], True)
+        self.mine(one.finalizepsbt(done['psbt'])['hex'])
 
-        # fund those addresses
-        rawtx = self.nodes[0].createrawtransaction([], {p2sh:10, p2wsh:10, p2wpkh:10, p2sh_p2wsh:10, p2sh_p2wpkh:10, p2pkh:10})
-        rawtx = self.nodes[0].fundrawtransaction(rawtx, {"changePosition":3})
-        signed_tx = self.nodes[0].signrawtransactionwithwallet(rawtx['hex'])['hex']
-        txid = self.nodes[0].sendrawtransaction(signed_tx)
-        self.nodes[0].generate(6)
-        self.sync_all()
+        # multisig: one signature does not complete it, the second does
+        psbt = one.createpsbt([{'txid': txid, 'vout': pos[p2sh]}], {two.getnewaddress(): 9})
+        half = one.walletprocesspsbt(psbt)
+        assert_equal(half['complete'], False)
+        assert_equal(len(one.decodepsbt(half['psbt'])['inputs'][0]['partial_signatures']), 1)
+        assert_equal(one.finalizepsbt(half['psbt'])['complete'], False)
+        done = two.walletprocesspsbt(half['psbt'])
+        assert_equal(done['complete'], True)
+        self.mine(two.finalizepsbt(done['psbt'])['hex'])
 
-        # Find the output pos
-        p2sh_pos = -1
-        p2wsh_pos = -1
-        p2wpkh_pos = -1
-        p2pkh_pos = -1
-        p2sh_p2wsh_pos = -1
-        p2sh_p2wpkh_pos = -1
-        decoded = self.nodes[0].decoderawtransaction(signed_tx)
-        for out in decoded['vout']:
-            if out['scriptPubKey']['addresses'][0] == p2sh:
-                p2sh_pos = out['n']
-            elif out['scriptPubKey']['addresses'][0] == p2wsh:
-                p2wsh_pos = out['n']
-            elif out['scriptPubKey']['addresses'][0] == p2wpkh:
-                p2wpkh_pos = out['n']
-            elif out['scriptPubKey']['addresses'][0] == p2sh_p2wsh:
-                p2sh_p2wsh_pos = out['n']
-            elif out['scriptPubKey']['addresses'][0] == p2sh_p2wpkh:
-                p2sh_p2wpkh_pos = out['n']
-            elif out['scriptPubKey']['addresses'][0] == p2pkh:
-                p2pkh_pos = out['n']
+        # a transaction that is not a PSBT is refused, and converted once it has no signatures
+        raw = funder.fundrawtransaction(funder.createrawtransaction([], {one.getnewaddress(): 10}))['hex']
+        assert_raises_jsonrpc(-22, "TX decode failed", one.walletprocesspsbt, raw)
+        assert_equal(funder.decodepsbt(funder.converttopsbt(raw))['tx']['hex'], raw)
 
-        # spend single key from node 1
-        rawtx = self.nodes[1].walletcreatefundedpsbt([{"txid":txid,"vout":p2wpkh_pos},{"txid":txid,"vout":p2sh_p2wpkh_pos},{"txid":txid,"vout":p2pkh_pos}], {self.nodes[1].getnewaddress():29.99})['psbt']
-        walletprocesspsbt_out = self.nodes[1].walletprocesspsbt(rawtx)
-        assert_equal(walletprocesspsbt_out['complete'], True)
-        self.nodes[1].sendrawtransaction(self.nodes[1].finalizepsbt(walletprocesspsbt_out['psbt'])['hex'])
-
-        # partially sign multisig things with node 1
-        psbtx = self.nodes[1].walletcreatefundedpsbt([{"txid":txid,"vout":p2wsh_pos},{"txid":txid,"vout":p2sh_pos},{"txid":txid,"vout":p2sh_p2wsh_pos}], {self.nodes[1].getnewaddress():29.99})['psbt']
-        walletprocesspsbt_out = self.nodes[1].walletprocesspsbt(psbtx)
-        psbtx = walletprocesspsbt_out['psbt']
-        assert_equal(walletprocesspsbt_out['complete'], False)
-
-        # partially sign with node 2. This should be complete and sendable
-        walletprocesspsbt_out = self.nodes[2].walletprocesspsbt(psbtx)
-        assert_equal(walletprocesspsbt_out['complete'], True)
-        self.nodes[2].sendrawtransaction(self.nodes[2].finalizepsbt(walletprocesspsbt_out['psbt'])['hex'])
-
-        # check that walletprocesspsbt fails to decode a non-psbt
-        rawtx = self.nodes[1].createrawtransaction([{"txid":txid,"vout":p2wpkh_pos}], {self.nodes[1].getnewaddress():9.99})
-        assert_raises_rpc_error(-22, "TX decode failed", self.nodes[1].walletprocesspsbt, rawtx)
-
-        # Convert a non-psbt to psbt and make sure we can decode it
-        rawtx = self.nodes[0].createrawtransaction([], {self.nodes[1].getnewaddress():10})
-        rawtx = self.nodes[0].fundrawtransaction(rawtx)
-        new_psbt = self.nodes[0].converttopsbt(rawtx['hex'])
-        self.nodes[0].decodepsbt(new_psbt)
-
-        # Make sure that a psbt with signatures cannot be converted
-        signedtx = self.nodes[0].signrawtransactionwithwallet(rawtx['hex'])
-        assert_raises_rpc_error(-22, "TX decode failed", self.nodes[0].converttopsbt, signedtx['hex'])
-
-        # Explicilty allow converting non-empty txs
-        new_psbt = self.nodes[0].converttopsbt(rawtx['hex'])
-        self.nodes[0].decodepsbt(new_psbt)
-
-        # Create outputs to nodes 1 and 2
-        node1_addr = self.nodes[1].getnewaddress()
-        node2_addr = self.nodes[2].getnewaddress()
-        txid1 = self.nodes[0].sendtoaddress(node1_addr, 13)
-        txid2 =self.nodes[0].sendtoaddress(node2_addr, 13)
-        self.nodes[0].generate(6)
-        self.sync_all()
-        vout1 = find_output(self.nodes[1], txid1, 13)
-        vout2 = find_output(self.nodes[2], txid2, 13)
-
-        # Create a psbt spending outputs from nodes 1 and 2
-        psbt_orig = self.nodes[0].createpsbt([{"txid":txid1,  "vout":vout1}, {"txid":txid2, "vout":vout2}], {self.nodes[0].getnewaddress():25.999})
-
-        # Update psbts, should only have data for one input and not the other
-        psbt1 = self.nodes[1].walletprocesspsbt(psbt_orig)['psbt']
-        psbt1_decoded = self.nodes[0].decodepsbt(psbt1)
-        assert psbt1_decoded['inputs'][0] and not psbt1_decoded['inputs'][1]
-        psbt2 = self.nodes[2].walletprocesspsbt(psbt_orig)['psbt']
-        psbt2_decoded = self.nodes[0].decodepsbt(psbt2)
-        assert not psbt2_decoded['inputs'][0] and psbt2_decoded['inputs'][1]
-
-        # Combine, finalize, and send the psbts
-        combined = self.nodes[0].combinepsbt([psbt1, psbt2])
-        finalized = self.nodes[0].finalizepsbt(combined)['hex']
-        self.nodes[0].sendrawtransaction(finalized)
-        self.nodes[0].generate(6)
-        self.sync_all()
-
-        # BIP 174 Test Vectors
-
-        # Check that unknown values are just passed through
-        unknown_psbt = "cHNidP8BAD8CAAAAAf//////////////////////////////////////////AAAAAAD/////AQAAAAAAAAAAA2oBAAAAAAAACg8BAgMEBQYHCAkPAQIDBAUGBwgJCgsMDQ4PAAA="
-        unknown_out = self.nodes[0].walletprocesspsbt(unknown_psbt)['psbt']
-        assert_equal(unknown_psbt, unknown_out)
-
-        # Open the data file
-        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'data/rpc_psbt.json'), encoding='utf-8') as f:
-            d = json.load(f)
-            invalids = d['invalid']
-            valids = d['valid']
-            creators = d['creator']
-            signers = d['signer']
-            combiners = d['combiner']
-            finalizers = d['finalizer']
-            extractors = d['extractor']
-
-        # Invalid PSBTs
-        for invalid in invalids:
-            assert_raises_rpc_error(-22, "TX decode failed", self.nodes[0].decodepsbt, invalid)
-
-        # Valid PSBTs
-        for valid in valids:
-            self.nodes[0].decodepsbt(valid)
-
-        # Creator Tests
-        for creator in creators:
-            created_tx = self.nodes[0].createpsbt(creator['inputs'], creator['outputs'])
-            assert_equal(created_tx, creator['result'])
-
-        # Signer tests
-        for i, signer in enumerate(signers):
-            for key in signer['privkeys']:
-                self.nodes[i].importprivkey(key)
-            signed_tx = self.nodes[i].walletprocesspsbt(signer['psbt'])['psbt']
-            assert_equal(signed_tx, signer['result'])
-
-        # Combiner test
-        for combiner in combiners:
-            combined = self.nodes[2].combinepsbt(combiner['combine'])
-            assert_equal(combined, combiner['result'])
-
-        # Finalizer test
-        for finalizer in finalizers:
-            finalized = self.nodes[2].finalizepsbt(finalizer['finalize'], False)['psbt']
-            assert_equal(finalized, finalizer['result'])
-
-        # Extractor test
-        for extractor in extractors:
-            extracted = self.nodes[2].finalizepsbt(extractor['extract'], True)['hex']
-            assert_equal(extracted, extractor['result'])
+        # two inputs of two wallets: each updates its own and the two combine
+        ids = [funder.sendtoaddress(n.getnewaddress(), 13) for n in (one, two)]
+        funder.generate(1)
+        sync_blocks(self.nodes)
+        inputs = [{'txid': t, 'vout': find_output(funder, t, 13)} for t in ids]
+        address = funder.getnewaddress()
+        psbt = funder.createpsbt(inputs, {address: 25})
+        assert_equal(funder.createpsbt(inputs, [{address: 25}]), psbt)
+        assert_raises_jsonrpc(-8, "outputs must be non-null", funder.createpsbt, inputs, "outputs")
+        parts = [n.walletprocesspsbt(psbt)['psbt'] for n in (one, two)]
+        for mine, part in enumerate(parts):
+            decoded = funder.decodepsbt(part)['inputs']
+            assert decoded[mine] and not decoded[1 - mine]
+            assert_equal(funder.finalizepsbt(part)['complete'], False)
+        self.mine(funder.finalizepsbt(funder.combinepsbt(parts))['hex'])
 
 
 if __name__ == '__main__':

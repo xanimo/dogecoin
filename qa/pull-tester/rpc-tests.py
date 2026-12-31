@@ -112,6 +112,7 @@ testScripts = [
     'auxpow.py',
     'getauxblock.py',
     'wallet.py',
+    'rpc_psbt.py',
     'psbt-index.py',
     'psbt-legacy-utxo.py',
     'psbt-witness-program.py',
