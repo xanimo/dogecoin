@@ -998,6 +998,33 @@ BOOST_AUTO_TEST_CASE(standardness)
         other.vin[0].prevout = s.tx.vin[0].prevout;
     }
 
+    // nor for an algorithm that the chain doesn't accept, in a redeem script or in the output
+    const unsigned char algs[] = {PQ_ALG_FALCON512, PQ_ALG_SHRINCS};
+    for (unsigned int a = 0; a < 2; a++) {
+        valtype commit(33, 0);
+        commit[0] = algs[a];
+        const CScript redeem = GetScriptForPQ(commit);
+        CMutableTransaction create;
+        create.nVersion = 1;
+        create.vin.resize(1);
+        create.vout.assign(1, CTxOut(1, GetScriptForDestination(CScriptID(redeem))));
+        create.vout.push_back(CTxOut(1, redeem));
+        CCoinsView dummy;
+        CCoinsViewCache coins(&dummy);
+        coins.ModifyCoins(create.GetHash())->FromTx(create, 0);
+        for (unsigned int n = 0; n < 2; n++) {
+            CMutableTransaction spend(s.tx);
+            spend.vin[0].prevout = COutPoint(create.GetHash(), n);
+            spend.vin[0].scriptSig = CScript() << valtype(520, 0) << valtype(520, 0) << valtype(520, 0) << valtype(520, 0);
+            if (n == 0)
+                spend.vin[0].scriptSig << valtype(redeem.begin(), redeem.end());
+            BOOST_CHECK(spend.vin[0].scriptSig.size() > 1650);
+            BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins));
+            BOOST_CHECK(!AreInputsStandard(CTransaction(spend), coins, a != 0, a != 1));
+            BOOST_CHECK(AreInputsStandard(CTransaction(spend), coins, a == 0, a == 1));
+        }
+    }
+
     // the redeem script matches the template whole, not by its opening bytes
     BOOST_CHECK(s.redeemScript == GetScriptForPQ(valtype(s.redeemScript.begin() + 1, s.redeemScript.begin() + 34)));
     CScript extended = CScript(s.redeemScript) << OP_NOP;

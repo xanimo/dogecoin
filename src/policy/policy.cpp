@@ -152,7 +152,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     return true;
 }
 
-bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
+bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs, const bool pqFalcon, const bool pqShrincs)
 {
     if (tx.IsCoinBase())
         return true; // Coinbases don't use vin normally
@@ -169,7 +169,9 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             return false;
 
         // Only a post-quantum spend has a scriptSig over the usual limit: of a bare output, or of the redeem script.
-        if (tx.vin[i].scriptSig.size() > 1650 && whichType != TX_PQ && !(whichType == TX_SCRIPTHASH && IsPQSpend(tx.vin[i].scriptSig)))
+        // Not one of an algorithm that this chain doesn't accept.
+        const bool pqOutput = whichType == TX_PQ && (pqFalcon || vSolutions[0][0] != PQ_ALG_FALCON512) && (pqShrincs || vSolutions[0][0] != PQ_ALG_SHRINCS);
+        if (tx.vin[i].scriptSig.size() > 1650 && !pqOutput && !(whichType == TX_SCRIPTHASH && IsPQSpend(tx.vin[i].scriptSig, pqFalcon, pqShrincs)))
             return false;
 
         if (whichType == TX_SCRIPTHASH)
