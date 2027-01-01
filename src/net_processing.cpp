@@ -2731,6 +2731,26 @@ bool static ProcessMessage(CNode* pfrom, const std::string& strCommand, CDataStr
         bool forceProcessing = pfrom->fWhitelisted && !IsInitialBlockDownload();
         const uint256 hash(pblock->GetHash());
         {
+            // So is a copy that fails the checks that need no context: the auxpow is not under
+            // the hash, and the ids of two transactions can be sent as one of 64 bytes.
+            CValidationState checked;
+            if (!CheckBlock(*pblock, checked)) {
+                LOCK(cs_main);
+                LogPrint("net", "received a damaged copy of block %s peer=%d: %s\n", hash.ToString(), pfrom->id, checked.GetRejectReason());
+                std::map<uint256, std::pair<NodeId, std::list<QueuedBlock>::iterator> >::iterator it = mapBlocksInFlight.find(hash);
+                if (it != mapBlocksInFlight.end() && it->second.first == pfrom->GetId())
+                    MarkBlockAsReceived(hash);
+                int nDoS = 0;
+                if (checked.IsInvalid(nDoS)) {
+                    CBlockReject reject = {(unsigned char)checked.GetRejectCode(), checked.GetRejectReason().substr(0, MAX_REJECT_MESSAGE_LENGTH), hash};
+                    State(pfrom->GetId())->rejects.push_back(reject);
+                    if (nDoS > 0)
+                        Misbehaving(pfrom->GetId(), nDoS);
+                }
+                return true;
+            }
+        }
+        {
             LOCK(cs_main);
             // A copy that differs from the block in what the hash does not cover is the doing
             // of the peer that sent it. Left to BlockChecked, it was put on whichever peer
