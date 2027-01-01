@@ -74,14 +74,20 @@ static bool CreateSig(const BaseSignatureCreator& creator, SignatureData& sigdat
 {
     const auto it = sigdata.signatures.find(keyid);
     if (it != sigdata.signatures.end()) {
-        sig_out = it->second.second;
-        return true;
+        // A signature a PSBT carries is whatever its last writer put there. One that does not
+        // verify, or that the flags the result is checked under refuse for its encoding, is
+        // passed over, so that it does not take the place of one that spends.
+        if (CheckSignatureEncoding(it->second.second, STANDARD_SCRIPT_VERIFY_FLAGS, NULL) &&
+            creator.Checker().CheckSig(it->second.second, ToByteVector(it->second.first), scriptcode, sigversion)) {
+            sig_out = it->second.second;
+            return true;
+        }
     }
     CPubKey pubkey;
     GetPubKey(provider, sigdata, keyid, pubkey);
     if (creator.CreateSig(provider, sig_out, keyid, scriptcode, sigversion)) {
-        auto i = sigdata.signatures.emplace(keyid, SigPair(pubkey, sig_out));
-        assert(i.second);
+        // in place of one that did not verify, if there was one
+        sigdata.signatures[keyid] = SigPair(pubkey, sig_out);
         return true;
     }
     return false;
@@ -549,7 +555,11 @@ void PSBTInput::FromSignatureData(const SignatureData& sigdata)
         return;
     }
 
-    partial_sigs.insert(sigdata.signatures.begin(), sigdata.signatures.end());
+    // Assigned and not inserted: where signing put a signature in place of one that did not
+    // verify, the PSBT is to carry the new one. Every other entry is the one it held.
+    for (const auto& sig : sigdata.signatures) {
+        partial_sigs[sig.first] = sig.second;
+    }
     if (redeem_script.empty() && !sigdata.redeem_script.empty()) {
         redeem_script = sigdata.redeem_script;
     }
