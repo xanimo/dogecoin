@@ -442,6 +442,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-checksigpqheight=<n>", "Enable OP_CHECKSIGPQVERIFY from this height and not before, 0 for genesis (regtest-only, default: 0)");
         strUsage += HelpMessageOpt("-checksigpqfalcon", "Accept Falcon-512 in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
         strUsage += HelpMessageOpt("-checksigpqshrincs", "Accept SHRINCS in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
+        strUsage += HelpMessageOpt("-checksigpqraccoong", "Accept Raccoon-G in OP_CHECKSIGPQVERIFY (regtest-only, default: 1)");
     }
     std::string debugCategories = "addrman, alert, bench, cmpctblock, coindb, db, http, libevent, lock, mempool, mempoolrej, net, proxy, prune, rand, reindex, rpc, selectcoins, tor, zmq"; // Don't translate these and qt below
     if (mode == HMM_BITCOIN_QT)
@@ -1153,6 +1154,13 @@ bool AppInitParameterInteraction()
             return InitError("-checksigpqshrincs may only be set on regtest.");
         }
         UpdateRegtestCheckSigPQShrincs(GetBoolArg("-checksigpqshrincs", true));
+    }
+
+    if (IsArgSet("-checksigpqraccoong")) {
+        if (!chainparams.MineBlocksOnDemand()) {
+            return InitError("-checksigpqraccoong may only be set on regtest.");
+        }
+        UpdateRegtestCheckSigPQRaccoonG(GetBoolArg("-checksigpqraccoong", true));
     }
 
     if (mapMultiArgs.count("-bip9params")) {

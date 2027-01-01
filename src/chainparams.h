@@ -140,4 +140,9 @@ void UpdateRegtestCheckSigPQFalcon(bool fFalcon);
  */
 void UpdateRegtestCheckSigPQShrincs(bool fShrincs);
 
+/**
+ * Sets whether regtest accepts Raccoon-G in OP_CHECKSIGPQVERIFY.
+ */
+void UpdateRegtestCheckSigPQRaccoonG(bool fRaccoonG);
+
 #endif // BITCOIN_CHAINPARAMS_H

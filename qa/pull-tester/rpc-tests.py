@@ -151,6 +151,7 @@ testScripts = [
     'checksigpq-expiry.py',
     'checksigpq-falcon.py',
     'checksigpq-shrincs.py',
+    'checksigpq-longsig.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',

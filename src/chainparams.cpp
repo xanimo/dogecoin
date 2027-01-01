@@ -392,6 +392,11 @@ public:
         consensus.fCheckSigPQShrincs = fShrincs;
     }
 
+    void UpdateCheckSigPQRaccoonG(bool fRaccoonG)
+    {
+        consensus.fCheckSigPQRaccoonG = fRaccoonG;
+    }
+
     // Enable OP_CHECKSIGPQVERIFY from a height above the last existing
     // parameter change, or from genesis again when the height is 0.
     void UpdateCheckSigPQHeight(uint32_t nHeight)
@@ -583,4 +588,9 @@ void UpdateRegtestCheckSigPQFalcon(bool fFalcon)
 void UpdateRegtestCheckSigPQShrincs(bool fShrincs)
 {
     regTestParams.UpdateCheckSigPQShrincs(fShrincs);
+}
+
+void UpdateRegtestCheckSigPQRaccoonG(bool fRaccoonG)
+{
+    regTestParams.UpdateCheckSigPQRaccoonG(fRaccoonG);
 }
