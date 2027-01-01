@@ -119,6 +119,7 @@ testScripts = [
     'psbt-bip174-vectors.py',
     'psbt-edges.py',
     'psbt-bad-partial-signature.py',
+    'psbt-hostile-combine.py',
     'wallet-accounts.py',
     # 'p2p-segwit.py',
     'wallet-dump.py',

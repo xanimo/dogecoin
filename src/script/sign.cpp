@@ -243,6 +243,15 @@ bool SignPSBTInput(const SigningProvider& provider, const CMutableTransaction& t
 {
     // if this input has a final scriptsig or scriptwitness, don't do anything with it
     if (!input.final_script_sig.empty() || !input.final_script_witness.IsNull()) {
+        // It is final only if it spends the output, where the PSBT says which that is.
+        if (input.non_witness_utxo && input.final_script_witness.IsNull()) {
+            const COutPoint& prevout = tx.vin[index].prevout;
+            if (input.non_witness_utxo->GetHash() != prevout.hash || prevout.n >= input.non_witness_utxo->vout.size()) {
+                return false;
+            }
+            const CTxOut& spent = input.non_witness_utxo->vout[prevout.n];
+            return VerifyScript(input.final_script_sig, spent.scriptPubKey, NULL, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker(&tx, index, spent.nValue));
+        }
         return true;
     }
 
@@ -488,10 +497,64 @@ bool PartiallySignedTransaction::IsNull() const
     return !tx && inputs.empty() && outputs.empty() && unknown.empty();
 }
 
+// The output an input spends, where the PSBT holds the transaction its outpoint names.
+static bool PSBTInputUTXO(const CMutableTransaction& tx, const PSBTInput& input, unsigned int index, CTxOut& utxo)
+{
+    if (!input.non_witness_utxo) return false;
+    const COutPoint& prevout = tx.vin[index].prevout;
+    if (input.non_witness_utxo->GetHash() != prevout.hash || prevout.n >= input.non_witness_utxo->vout.size()) return false;
+    utxo = input.non_witness_utxo->vout[prevout.n];
+    return true;
+}
+
+static bool RedeemScriptIsFor(const CScript& redeem_script, const CTxOut& utxo)
+{
+    return utxo.scriptPubKey == GetScriptForDestination(CScriptID(redeem_script));
+}
+
+// Whether a partial signature is one a finalizer takes: encoded as relay requires and good
+// for its key over this input.
+static bool PSBTSignatureVerifies(const CMutableTransaction& tx, const CTxOut& utxo, const CScript& redeem_script, unsigned int index, const SigPair& sig)
+{
+    const CScript& code = utxo.scriptPubKey.IsPayToScriptHash() ? redeem_script : utxo.scriptPubKey;
+    return CheckSignatureEncoding(sig.second, STANDARD_SCRIPT_VERIFY_FLAGS, NULL) &&
+           MutableTransactionSignatureChecker(&tx, index, utxo.nValue).CheckSig(sig.second, ToByteVector(sig.first), code, SIGVERSION_BASE);
+}
+
 void PartiallySignedTransaction::Merge(const PartiallySignedTransaction& psbt)
 {
     for (unsigned int i = 0; i < inputs.size(); ++i) {
-        inputs[i].Merge(psbt.inputs[i]);
+        PSBTInput& ours = inputs[i];
+        PSBTInput theirs = psbt.inputs[i];
+        if (!ours.non_witness_utxo && theirs.non_witness_utxo) ours.non_witness_utxo = theirs.non_witness_utxo;
+
+        // PSBTInput::Merge keeps what the first PSBT holds. Where the output is known, a
+        // final scriptSig that does not spend it is dropped, and a redeem script that is not
+        // the output's or a signature that does not verify gives way to the other PSBT's, so
+        // that no PSBT in the list puts the others' signatures aside.
+        CTxOut utxo;
+        if (tx && PSBTInputUTXO(*tx, ours, i, utxo)) {
+            for (CScript* final : {&ours.final_script_sig, &theirs.final_script_sig}) {
+                if (!final->empty() &&
+                    !VerifyScript(*final, utxo.scriptPubKey, NULL, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker(&*tx, i, utxo.nValue))) {
+                    final->clear();
+                }
+            }
+            if (!ours.redeem_script.empty() && !theirs.redeem_script.empty() &&
+                !RedeemScriptIsFor(ours.redeem_script, utxo) && RedeemScriptIsFor(theirs.redeem_script, utxo)) {
+                ours.redeem_script = theirs.redeem_script;
+            }
+            const CScript& redeem_script = ours.redeem_script.empty() ? theirs.redeem_script : ours.redeem_script;
+            for (const auto& sig : theirs.partial_sigs) {
+                auto held = ours.partial_sigs.find(sig.first);
+                if (held != ours.partial_sigs.end() && held->second.second != sig.second.second &&
+                    !PSBTSignatureVerifies(*tx, utxo, redeem_script, i, held->second) &&
+                    PSBTSignatureVerifies(*tx, utxo, redeem_script, i, sig.second)) {
+                    held->second = sig.second;
+                }
+            }
+        }
+        ours.Merge(theirs);
     }
     for (unsigned int i = 0; i < outputs.size(); ++i) {
         outputs[i].Merge(psbt.outputs[i]);
