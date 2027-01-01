@@ -7,6 +7,7 @@
 #include "consensus/validation.h"
 #include "crypto/mldsa.h"
 #include "crypto/raccoong.h"
+#include "crypto/raccoong_sign.h"
 #include "crypto/sha256.h"
 #include "crypto/shake.h"
 #include "crypto/shrincs.h"
@@ -1389,6 +1390,37 @@ struct RaccoonGSpend : PQSpend {
 };
 
 } // namespace
+
+// A key and a signature the reference signer gives for this seed, mu and randomness.
+BOOST_AUTO_TEST_CASE(raccoong_sign)
+{
+    const valtype seed = ParseHex("fa5fa364fbb545e235d956e145e213da8b7026e02df364811a13e5750cddae552673eaf328783f49f8c432e9393f6ec3e83b516f227281cddbc792b1dfba053e");
+    const valtype mu = ParseHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    valtype rnd = ParseHex("ab2854e4967a451c420b1ebd82fd7750cdfe62143501f61ec4691eceecf9368a");
+    valtype pk(RACCOONG_PUBLICKEY_BYTES), sig(RACCOONG_SIG_BYTES), other(RACCOONG_SIG_BYTES);
+    uint256 hash;
+    RaccoonGKeyGen(seed.data(), pk.data());
+    CSHA256().Write(pk.data(), pk.size()).Finalize(hash.begin());
+    BOOST_CHECK_EQUAL(HexStr(hash.begin(), hash.end()), "25587c5fb8df35f802023702c6e37c8796c7a8c4790a1c5a5cf65f0d5565ae41");
+    RaccoonGSign(seed.data(), mu.data(), rnd.data(), sig.data());
+    CSHA256().Write(sig.data(), sig.size()).Finalize(hash.begin());
+    BOOST_CHECK_EQUAL(HexStr(hash.begin(), hash.end()), "fdc1e66e3cd4c87502f055e1f7864b5b2076b936f8b585bf3a58f9d2bbf91753");
+    BOOST_CHECK(RaccoonGVerify(pk.data(), pk.size(), mu.data(), sig.data(), sig.size()));
+
+    // other randomness, other keys and other messages
+    for (int i = 0; i < 16; i++) {
+        valtype s(seed), m(mu);
+        s[i] ^= 1;
+        s[32 + i] ^= 1;
+        m[i] ^= 1;
+        rnd[0]++;
+        RaccoonGKeyGen(s.data(), pk.data());
+        RaccoonGSign(s.data(), m.data(), rnd.data(), other.data());
+        BOOST_CHECK(other != sig);
+        BOOST_CHECK(RaccoonGVerify(pk.data(), pk.size(), m.data(), other.data(), other.size()));
+        BOOST_CHECK(!RaccoonGVerify(pk.data(), pk.size(), mu.data(), other.data(), other.size()));
+    }
+}
 
 BOOST_AUTO_TEST_CASE(raccoong)
 {

@@ -7,7 +7,7 @@ import hashlib
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import *
-from test_framework.mininode import CTransaction, FromHex, ToHex
+from test_framework.mininode import CTransaction, FromHex
 from test_framework.script import CScript, OP_NOP9, OP_2DROP, OP_1
 
 
@@ -46,31 +46,26 @@ class CheckSigPQLongSigTest(BitcoinTestFramework):
         redeem = CScript([bytes([0x04]) + hashlib.sha256(pubkey).digest(), OP_NOP9] + [OP_2DROP] * 7 + [OP_1])
         shrincs_raw = self.fund(redeem)
 
-        # a Raccoon-G spend whose key and signature are zeros, in five pushes and eight
-        pubkey = bytes(2144)
+        # and a signed Raccoon-G spend
+        rkey = node.pqkeygen('raccoong')
+        pubkey = hex_str_to_bytes(rkey['pubkey'])
         redeem = CScript([bytes([0x06]) + hashlib.sha256(pubkey).digest(), OP_NOP9] + [OP_2DROP] * 7 + [OP_1])
-        tx = FromHex(CTransaction(), self.fund(redeem))
-        sig = bytes(3656) + bytes([1])
-        pushes = [sig[i:i + 520] for i in range(0, len(sig), 520)] + [pubkey[i:i + 520] for i in range(0, 2144, 520)]
-        tx.vin[0].scriptSig = bytes(CScript(pushes + [bytes(redeem)]))
-        raccoong = ToHex(tx)
-        assert_equal(len(tx.vin[0].scriptSig), 5880)
+        raccoong_raw = self.fund(redeem)
 
         node.generate(1)
         self.sync_all()
         shrincs = node.pqsignrawtransaction(shrincs_raw, 0, 'shrincs', key['pubkey'], key['seckey'])
         assert len(FromHex(CTransaction(), shrincs).vin[0].scriptSig) > 1650
+        raccoong = node.pqsignrawtransaction(raccoong_raw, 0, 'raccoong', rkey['pubkey'], rkey['seckey'])
+        assert_equal(len(FromHex(CTransaction(), raccoong).vin[0].scriptSig), 5880)
 
         # refused for its size where its algorithm is off
         assert_raises_jsonrpc(-26, "bad-txns-nonstandard-inputs", no_shrincs.sendrawtransaction, shrincs)
         assert_raises_jsonrpc(-26, "bad-txns-nonstandard-inputs", no_raccoong.sendrawtransaction, raccoong)
 
-        # and not for its size where it is on
-        assert_raises_jsonrpc(-26, "Post-quantum signature check failed", no_shrincs.sendrawtransaction, raccoong)
-        assert_raises_jsonrpc(-26, "Post-quantum signature check failed", every.sendrawtransaction, raccoong)
-        for on in (no_raccoong, every):
-            assert on.sendrawtransaction(shrincs) in on.getrawmempool()
-
+        # and accepted where it is on
+        for on, signed in ((no_shrincs, raccoong), (every, raccoong), (no_raccoong, shrincs), (every, shrincs)):
+            assert on.sendrawtransaction(signed) in on.getrawmempool()
 
 if __name__ == '__main__':
     CheckSigPQLongSigTest().main()

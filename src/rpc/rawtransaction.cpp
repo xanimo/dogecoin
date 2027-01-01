@@ -11,6 +11,8 @@
 #include "core_io.h"
 #include "chainparams.h"
 #include "crypto/falcon.h"
+#include "crypto/raccoong_sign.h"
+#include "crypto/shake.h"
 #include "crypto/sha256.h"
 #include "crypto/mldsa.h"
 #include "crypto/shrincs.h"
@@ -964,7 +966,13 @@ static unsigned char PQAlgFromName(const std::string& name, size_t& nSigSize)
         nSigSize = PQ_SHRINCS_SIG_SIZE_MAX;
         return PQ_ALG_SHRINCS;
     }
-    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs");
+    if (name == "raccoong") {
+        if (!Params().GetConsensus(0).fCheckSigPQRaccoonG)
+            throw JSONRPCError(RPC_MISC_ERROR, "Raccoon-G is not accepted on this chain");
+        nSigSize = PQ_RACCOONG_SIG_SIZE;
+        return PQ_ALG_RACCOONG;
+    }
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "algorithm is falcon512, slhdsa128s, mldsa44, mldsa87, shrincs or raccoong");
 }
 
 static void PushSplit(CScript& script, const std::vector<unsigned char>& data)
@@ -982,8 +990,9 @@ UniValue pqkeygen(const JSONRPCRequest& request)
             "pqkeygen \"algorithm\"\n"
             "\nGenerate a post-quantum key pair and the P2SH output that locks to it. Regtest only.\n"
             "\nArguments:\n"
-            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87 or shrincs. A shrincs key has\n"
-            "                                    no stateful leaves, and signs with the stateless path only.\n"
+            "1. \"algorithm\"    (string, required) falcon512, slhdsa128s, mldsa44, mldsa87, shrincs or raccoong. A shrincs\n"
+            "                                    key has no stateful leaves, and signs with the stateless path only. A\n"
+            "                                    raccoong secret is the 64-byte seed of the key.\n"
             "\nResult:\n"
             "{\n"
             "  \"pubkey\": \"hex\",\n"
@@ -1019,6 +1028,12 @@ UniValue pqkeygen(const JSONRPCRequest& request)
         seckey.resize(SHRINCS_SECRETKEY_BYTES);
         ShrincsKeyGen(seed, pubkey.data(), seckey.data());
         memory_cleanse(seed, sizeof(seed));
+    } else if (alg == PQ_ALG_RACCOONG) {
+        seckey.resize(RACCOONG_SEED_BYTES);
+        GetStrongRandBytes(seckey.data(), 32);
+        GetStrongRandBytes(seckey.data() + 32, 32);
+        pubkey.resize(RACCOONG_PUBLICKEY_BYTES);
+        RaccoonGKeyGen(seckey.data(), pubkey.data());
     } else {
         CSphincsKeyPair key;
         if (!key.Generate()) throw JSONRPCError(RPC_INTERNAL_ERROR, "key generation failed");
@@ -1116,6 +1131,19 @@ UniValue pqsignrawtransaction(const JSONRPCRequest& request)
         sig.resize(nSigSize);
         if (!ShrincsSignStateless(seckey.data(), hash.begin(), 32, ctx, PQ_SIG_CONTEXT.size(), rnd, sig.data()))
             throw JSONRPCError(RPC_INTERNAL_ERROR, "signing failed");
+    } else if (alg == PQ_ALG_RACCOONG) {
+        if (pubkey.size() != RACCOONG_PUBLICKEY_BYTES || seckey.size() != RACCOONG_SEED_BYTES)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");
+        // mu as the verifier makes it: SHAKE256 of the message Falcon-512 signs
+        const std::vector<unsigned char> msg = PQFalconMessage(hash);
+        unsigned char mu[RACCOONG_MU_BYTES], rnd[32];
+        CShake shake(CShake::SHAKE256_RATE);
+        shake.Absorb(msg.data(), msg.size());
+        shake.Squeeze(mu, sizeof(mu));
+        GetStrongRandBytes(rnd, sizeof(rnd));
+        sig.resize(nSigSize);
+        RaccoonGSign(seckey.data(), mu, rnd, sig.data());
+        memory_cleanse(rnd, sizeof(rnd));
     } else {
         if (pubkey.size() != SPHINCS_PUBLICKEY_BYTES || seckey.size() != SPHINCS_SECRETKEY_BYTES)
             throw JSONRPCError(RPC_INVALID_PARAMETER, "wrong key size");

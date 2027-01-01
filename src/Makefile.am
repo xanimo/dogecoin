@@ -217,6 +217,8 @@ libdogecoin_server_a_SOURCES = \
   rpc/misc.cpp \
   rpc/net.cpp \
   rpc/rawtransaction.cpp \
+  crypto/raccoong_sign.cpp \
+  crypto/raccoong_sign.h \
   rpc/server.cpp \
   script/sigcache.cpp \
   script/ismine.cpp \
@@ -520,7 +522,12 @@ CLEANFILES += zmq/*.gcda zmq/*.gcno
 
 DISTCLEANFILES = obj/build.h
 
-EXTRA_DIST = $(CTAES_DIST)
+CTGAUSS_DIST =  crypto/ctgauss/ctgauss.c
+CTGAUSS_DIST += crypto/ctgauss/ctgauss.h
+CTGAUSS_DIST += crypto/ctgauss/recip_table.h
+CTGAUSS_DIST += crypto/ctgauss/LICENSE
+
+EXTRA_DIST = $(CTAES_DIST) $(CTGAUSS_DIST)
 
 
 config/bitcoin-config.h: config/stamp-h1

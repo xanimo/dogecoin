@@ -152,6 +152,7 @@ testScripts = [
     'checksigpq-falcon.py',
     'checksigpq-shrincs.py',
     'checksigpq-longsig.py',
+    'checksigpq-raccoong.py',
     'nodehandling.py',
     'decodescript.py',
     'blockchain.py',
